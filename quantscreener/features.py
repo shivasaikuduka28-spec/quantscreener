@@ -49,12 +49,16 @@ def _common(df: pd.DataFrame, lags: list[int], vol_windows: list[int]) -> pd.Dat
     return f
 
 
-def intraday_features(df5: pd.DataFrame, vix_daily: pd.Series | None = None) -> pd.DataFrame:
-    f = _common(df5, lags=[1, 3, 6, 12, 24, 75], vol_windows=[12, 75])
+def intraday_features(df5: pd.DataFrame, vix_daily: pd.Series | None = None, open_minute: int = 9 * 60 + 15,
+                      session_minutes: int = 375) -> pd.DataFrame:
+    """5-minute bar features. df5 must be indexed in exchange time; the session
+    defaults are NSE's (09:15, 375 minutes), pass the calendar's for other markets."""
+    bars = max(session_minutes // 5, 1)
+    f = _common(df5, lags=[1, 3, 6, 12, 24, bars], vol_windows=[12, bars])
     idx = df5.index
     day = pd.Series(idx.date, index=idx)
-    minutes = idx.hour * 60 + idx.minute - (9 * 60 + 15)
-    f["tod"] = minutes / 375.0
+    minutes = idx.hour * 60 + idx.minute - open_minute
+    f["tod"] = minutes / float(session_minutes)
     f["tod_sin"] = np.sin(np.pi * f["tod"])
     c = df5["close"]
     first_open = df5.groupby(day)["open"].transform("first")

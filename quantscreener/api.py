@@ -1,4 +1,9 @@
-"""HTTP API + dashboard. Run with `python -m quantscreener serve`."""
+"""HTTP API + dashboard. Run with `python -m quantscreener serve`.
+
+Market-scoped routes take ?market=IN or ?market=US (default: the first market
+in the MARKETS setting). /api/nifty/forecast is kept as an alias of
+/api/forecast?market=IN.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .engine import Engine
+from .engine import DISCLAIMER, Engine, MarketDesk
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -47,54 +52,83 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
         yield
         eng.stop()
 
-    app = FastAPI(title="QuantScreener", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="QuantScreener", version="0.2.0", lifespan=lifespan)
     app.state.engine = eng
 
-    def need(key):
-        v = eng.state.get(key)
+    def D(market: str | None) -> MarketDesk:
+        try:
+            return eng.desk(market)
+        except KeyError:
+            raise HTTPException(404, f"unknown market {market!r}; enabled: {', '.join(eng.desks)}")
+
+    def need(d: MarketDesk, key: str):
+        v = d.state.get(key)
         if v is None:
-            raise HTTPException(503, f"{key} not ready yet: the first refresh is still running")
+            raise HTTPException(503, f"{d.m.id} {key} not ready yet: the first refresh is still running")
         return v
 
+    @app.get("/api/markets")
+    def markets():
+        return J({"default": eng.default, "markets": [d.summary() for d in eng.desks.values()]})
+
     @app.get("/api/status")
-    def status():
-        s = eng.state
-        return J({k: s.get(k) for k in ("status", "updated_at", "next_refresh", "market_open", "data_mode",
-                                        "cycle_seconds", "llm", "channels", "last_error", "disclaimer")})
+    def status(market: str | None = None):
+        d = D(market)
+        s = d.state
+        out = {k: s.get(k) for k in ("status", "updated_at", "next_refresh", "market_open", "cycle_seconds",
+                                     "last_error")}
+        out.update({"market": d.m.id, "data_mode": eng.p.name, "disclaimer": DISCLAIMER,
+                    "llm": {"grok": eng.llm.has_grok, "claude": eng.llm.has_claude, "last_error": eng.llm.last_error},
+                    "channels": eng.notifier.channels, "markets": [x.summary() for x in eng.desks.values()]})
+        return J(out)
+
+    @app.get("/api/forecast")
+    def forecast(market: str | None = None):
+        return J(need(D(market), "forecast"))
 
     @app.get("/api/nifty/forecast")
-    def forecast():
-        return J(need("forecast"))
+    def nifty_forecast():
+        return J(need(D("IN"), "forecast"))
 
     @app.get("/api/options")
-    def options():
-        return J(eng.state.get("options") or {"error": "option chain unavailable (NSE blocked or market data missing)"})
+    def options(market: str | None = None):
+        d = D(market)
+        if not d.m.has_options:
+            return J({"error": f"Options analytics cover the Nifty (India) only; the {d.m.name} side is equity-only."})
+        return J(d.state.get("options") or {"error": "option chain unavailable (NSE blocked or market data missing)"})
 
     @app.get("/api/market")
-    def market():
-        return J({"cues": eng.state.get("cues"), "flows": eng.state.get("flows")})
+    def cues(market: str | None = None):
+        d = D(market)
+        return J({"market": d.m.id, "cues": d.state.get("cues"), "flows": d.state.get("flows")})
 
     @app.get("/api/screener")
-    def screener():
-        if not eng.screener.last:
-            raise HTTPException(503, "screener not ready yet")
-        return J(eng.screener.last)
+    def screener(market: str | None = None):
+        d = D(market)
+        if not d.screener.last:
+            raise HTTPException(503, f"{d.m.id} screener not ready yet")
+        return J(d.screener.last)
 
     @app.get("/api/stock/{sym}")
-    def stock(sym: str):
-        return J(eng.stock_detail(sym))
+    async def stock(sym: str, market: str | None = None):
+        d = eng.desk_for_symbol(sym, market) if market is None else D(market)
+        return J(await asyncio.to_thread(d.stock_detail, sym))
 
     @app.post("/api/stock/{sym}/report")
-    async def report(sym: str):
-        return J(await asyncio.to_thread(eng.analyst_report, sym))
+    async def report(sym: str, market: str | None = None):
+        d = eng.desk_for_symbol(sym, market) if market is None else D(market)
+        return J(await asyncio.to_thread(d.analyst_report, sym))
 
     @app.get("/api/news")
-    def news():
-        return J(eng.news.snapshot())
+    def news(market: str | None = None):
+        d = D(market)
+        return J({"market": d.m.id, **d.news.snapshot()})
 
     @app.get("/api/alerts")
-    def alerts():
-        return J(eng.store.alerts())
+    def alerts(market: str | None = None):
+        if market:
+            D(market)
+        return J(eng.store.alerts(market=market.upper() if market else None))
 
     @app.post("/api/alerts/test")
     def test_alert():
@@ -102,17 +136,24 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
         return J({"delivered": d})
 
     @app.get("/api/backtests")
-    def backtests():
-        return J(eng.state.get("backtests") or eng.store.get("backtests") or {"status": "running, check back in a few minutes"})
+    def backtests(market: str | None = None):
+        d = D(market)
+        return J(d.state.get("backtests") or eng.store.get(f"backtests:{d.m.id}")
+                 or {"status": "running, check back in a few minutes"})
 
     @app.get("/api/track-record")
-    def track():
-        return J(eng.store.track_record())
+    def track(market: str | None = None):
+        d = D(market)
+        return J(eng.store.track_record(d.m.index_symbol))
 
     @app.post("/api/refresh")
-    async def refresh():
+    async def refresh(market: str | None = None):
+        if market:
+            d = D(market)
+            await asyncio.to_thread(d.cycle)
+            return J({"ok": True, "market": d.m.id, "updated_at": d.state.get("updated_at")})
         await asyncio.to_thread(eng.cycle)
-        return J({"ok": True, "updated_at": eng.state.get("updated_at")})
+        return J({"ok": True, "updated_at": {m: d.state.get("updated_at") for m, d in eng.desks.items()}})
 
     @app.get("/api/stream")
     async def stream(request: Request):

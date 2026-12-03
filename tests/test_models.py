@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+from quantscreener.compute import COMPUTE  # fit on the one compute thread, as the app does (see compute.py)
 from quantscreener.data.base import IST
 from quantscreener.features import daily_features
 from quantscreener.models.backtest import walk_forward
@@ -31,7 +32,8 @@ def test_features_have_no_lookahead():
 def test_random_walk_gets_no_fake_edge_and_calibrated_bands():
     df = _series(1600, ar=0.0, seed=1)
     f = daily_features(df)
-    res = walk_forward(f, df["close"], None, horizon=1, bars_per_year=250, halflife=20, min_train=700, step=126)
+    res = COMPUTE.run(walk_forward, f, df["close"], None, horizon=1, bars_per_year=250, halflife=20,
+                      min_train=700, step=126)
     # On pure noise the model must not claim skill...
     assert 0.44 < res["direction_hit_rate"] < 0.56 or np.isnan(res["direction_hit_rate"])
     # ...and the 90% band must cover roughly 90% of outcomes.
@@ -41,7 +43,7 @@ def test_random_walk_gets_no_fake_edge_and_calibrated_bands():
 def test_planted_signal_is_found():
     df = _series(1600, ar=0.25, seed=2)  # strong next-day autocorrelation
     f = daily_features(df)
-    m = MultiHorizonForecaster([1], 250, 20).fit(f, df["close"])
+    m = COMPUTE.run(MultiHorizonForecaster([1], 250, 20).fit, f, df["close"])
     met = m.fits[1].metrics
     assert met["shrink"] > 0 and met["val_hit_rate"] > 0.55 and met["val_ic"] > 0.1
 
@@ -49,8 +51,8 @@ def test_planted_signal_is_found():
 def test_forecast_quantiles_are_ordered():
     df = _series(900, seed=3)
     f = daily_features(df)
-    m = MultiHorizonForecaster([1, 5], 250, 20).fit(f, df["close"])
-    out = m.predict_last(f, df["close"])
+    m = COMPUTE.run(MultiHorizonForecaster([1, 5], 250, 20).fit, f, df["close"])
+    out = COMPUTE.run(m.predict_last, f, df["close"])
     for h, d in out.items():
         q = [d["q"][k] for k in (0.05, 0.25, 0.5, 0.75, 0.95)]
         assert q == sorted(q)

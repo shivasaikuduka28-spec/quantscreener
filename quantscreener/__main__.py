@@ -1,4 +1,4 @@
-"""CLI: python -m quantscreener {serve|once|backtest|screen|report SYMBOL}"""
+"""CLI: python -m quantscreener {serve|once|backtest|screen|report SYMBOL} [--market IN|US]"""
 from __future__ import annotations
 
 import argparse
@@ -9,12 +9,15 @@ import logging
 def main():
     ap = argparse.ArgumentParser(prog="quantscreener")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("serve", help="run the dashboard + background engine")
-    sub.add_parser("once", help="run one refresh cycle and print the Nifty headline forecast")
-    sub.add_parser("backtest", help="walk-forward backtests of the Nifty models and the stock screener")
-    sub.add_parser("screen", help="print the top of the equity screener")
-    rp = sub.add_parser("report", help="analyst report for one stock")
+    sub.add_parser("serve", help="run the dashboard + background engine (all markets in MARKETS)")
+    for name, help_ in (("once", "run one refresh cycle and print the index forecast (and Nifty options)"),
+                        ("backtest", "walk-forward backtests of the index models and the stock screener"),
+                        ("screen", "print the top of the equity screener")):
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("--market", "-m", help="IN or US (default: every enabled market)")
+    rp = sub.add_parser("report", help="analyst report for one stock (market detected from the symbol)")
     rp.add_argument("symbol")
+    rp.add_argument("--market", "-m", help="IN or US")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -28,35 +31,52 @@ def main():
         uvicorn.run(create_app(), host=s.host, port=s.port, log_level="info")
         return
 
+    from .compute import COMPUTE
+
+    COMPUTE.run(_command, args)  # every model fit on one thread (see compute.py)
+
+
+def _command(args):
     from .engine import Engine
 
-    eng = Engine()
-    if args.cmd == "once":
-        st = eng.cycle()
-        fc = st["forecast"]
-        print(f"Nifty spot {fc['spot']:,.1f}  (source: {fc['data_source']}, market open: {fc['market_open']})")
-        for r in fc["headline"]["rows"]:
-            print(f"  {r['name']:<20} {r['date']}  median {r['median']:>10,.1f} ({r['median_change_pct']:+.2f}%)  "
-                  f"50%: {r['low50']:,.0f}-{r['high50']:,.0f}  90%: {r['low90']:,.0f}-{r['high90']:,.0f}  "
-                  f"P(up) {100 * r['p_up']:.0f}%")
-        if st.get("options"):
-            o = st["options"]
-            sm = o["summary"]
-            print(f"Options {sm['expiry']}: PCR {sm['pcr_oi']:.2f} ({sm['oi_bias']}), max pain {sm['max_pain']:.0f}, "
-                  f"implied ±{o['implied_sd_points']:.0f} vs model ±{o['model_sd_points']:.0f} → {o['vol_view']}")
-            for x in o["strategies"][:3]:
-                print(f"  {x['name']:<26} EV ₹{x['expected_pnl_per_lot']:>8,.0f}/lot  POP {100 * x['prob_profit']:.0f}%")
-    elif args.cmd == "backtest":
-        print(json.dumps({"nifty": eng.nifty.run_backtests(), "screener": {
-            k: v for k, v in eng.screener.run_backtest().items() if k != "equity_curve"}}, indent=2, default=str))
-    elif args.cmd == "screen":
-        res = eng.screener.run()
-        for r in res["rows"][:15]:
-            print(f"{r['symbol']:<12} {r['score']:>5.1f}  {r['signal']:<22} price {r['price']:>9.1f}  "
-                  f"fair {r['fair_value'] or 0:>9.1f} ({r['upside_pct'] or 0:+.1f}%)  10d {100 * (r.get('pred_ret_10d') or 0):+.2f}%")
-    elif args.cmd == "report":
-        eng.screener.run()
-        print(eng.analyst_report(args.symbol)["text"])
+    eng = Engine(markets=args.market.upper() if getattr(args, "market", None) and args.cmd != "report" else None)
+    if args.cmd == "report":
+        d = eng.desk_for_symbol(args.symbol, args.market)
+        d.screener.run()
+        print(d.analyst_report(args.symbol)["text"])
+        return
+    for mid, d in eng.desks.items():
+        cur = d.m.currency_symbol
+        if args.cmd == "once":
+            st = d.cycle()
+            fc = st["forecast"]
+            print(f"\n{d.m.index_name} {fc['spot']:,.1f}  (source: {fc['data_source']}, market open: {fc['market_open']})")
+            for r in fc["headline"]["rows"]:
+                print(f"  {r['name']:<20} {r['date']}  median {r['median']:>10,.1f} ({r['median_change_pct']:+.2f}%)  "
+                      f"50%: {r['low50']:,.0f}-{r['high50']:,.0f}  90%: {r['low90']:,.0f}-{r['high90']:,.0f}  "
+                      f"P(up) {100 * r['p_up']:.0f}%")
+            if st.get("options"):
+                o = st["options"]
+                sm = o["summary"]
+                print(f"Nifty options {sm['expiry']}: PCR {sm['pcr_oi']:.2f} ({sm['oi_bias']}), max pain "
+                      f"{sm['max_pain']:.0f}, implied ±{o['implied_sd_points']:.0f} vs model ±{o['model_sd_points']:.0f}"
+                      f" → {o['vol_view']}")
+                for x in o["strategies"][:3]:
+                    print(f"  {x['name']:<26} EV ₹{x['expected_pnl_per_lot']:>8,.0f}/lot  POP {100 * x['prob_profit']:.0f}%")
+            top = (d.screener.last or {}).get("rows", [])[:5]
+            if top:
+                print(f"Top {d.m.universe_name}: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in top))
+        elif args.cmd == "backtest":
+            print(json.dumps({"market": mid, "index": d.index.run_backtests(), "screener": {
+                k: v for k, v in d.screener.run_backtest().items() if k != "equity_curve"}}, indent=2, default=str))
+        elif args.cmd == "screen":
+            res = d.screener.run()
+            print(f"\n{d.m.universe_name} ({mid})")
+            for r in res["rows"][:15]:
+                earn = f"  results in {r['earnings_in_sessions']}s" if r.get("earnings_in_sessions") is not None else ""
+                print(f"{r['symbol']:<12} {r['score']:>5.1f}  {r['signal']:<22} price {cur}{r['price']:>9,.2f}  "
+                      f"fair {cur}{r['fair_value'] or 0:>9,.2f} ({r['upside_pct'] or 0:+.1f}%)  "
+                      f"10d {100 * (r.get('pred_ret_10d') or 0):+.2f}%{earn}")
 
 
 if __name__ == "__main__":

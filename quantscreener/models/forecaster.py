@@ -5,7 +5,7 @@ distribution (5/25/50/75/95 % quantiles + P(up)). The design choices are
 deliberately conservative because markets are close to a random walk:
 
 * Targets are normalised by a volatility estimate (EWMA realised vol blended
-  with India VIX), so the learner predicts *risk-adjusted* moves and the bands
+  with the market's VIX: India VIX or CBOE VIX), so the learner predicts *risk-adjusted* moves and the bands
   scale automatically with regime.
 * The point forecast is an ensemble of a shallow, regularised gradient-boosted
   tree model and ridge regression, then *shrunk toward zero* by a factor chosen
@@ -28,6 +28,8 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
+
+from ..compute import COMPUTE
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +92,7 @@ class MultiHorizonForecaster:
         self.feature_names = list(feats.columns)
         X_all = feats.to_numpy(dtype=float)
         for h in self.horizons:
+            COMPUTE.service()  # let a waiting stock page or refresh run between horizons
             y = np.log(close.shift(-h) / close) / (sigma * np.sqrt(h))
             ok = y.notna().to_numpy() & sigma.notna().to_numpy() & (np.isnan(X_all).mean(axis=1) < 0.3)
             X, yv = X_all[ok], np.clip(y.to_numpy()[ok], -5, 5)

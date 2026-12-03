@@ -1,23 +1,42 @@
-"""Full pipeline against the synthetic market: one engine cycle, then every API route."""
+"""Full pipeline against the synthetic markets: one engine cycle per market
+(India and US), then every API route."""
+from datetime import date, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 
 from quantscreener.api import create_app
+from quantscreener.data.base import NSE, NYSE
 from quantscreener.engine import Engine
+
+BARS = {"IN": 75, "US": 78}
+CAL = {"IN": NSE, "US": NYSE}
 
 
 @pytest.fixture(scope="module")
 def client():
     eng = Engine()
-    eng._last["backtest"] = 1e18  # skip the slow background backtests here
+    for d in eng.desks.values():
+        d._last["backtest"] = 1e18  # skip the slow background backtests here
     eng.cycle()
     with TestClient(create_app(eng, start_loop=False)) as c:
         yield c
 
 
-def test_forecast_shape(client):
-    fc = client.get("/api/nifty/forecast").json()
-    assert fc["spot"] > 0 and len(fc["daily"]["path"]) == 10 and len(fc["intraday"]["path"]) == 75
+def test_markets(client):
+    r = client.get("/api/markets").json()
+    assert r["default"] == "IN" and [m["id"] for m in r["markets"]] == ["IN", "US"]
+    us = r["markets"][1]
+    assert us["currency_symbol"] == "$" and us["tz"] == "America/New_York" and us["has_options"] is False
+    assert us["index_name"] == "S&P 500" and us["bars_per_session"] == 78
+    assert client.get("/api/forecast?market=XX").status_code == 404
+
+
+@pytest.mark.parametrize("mid", ["IN", "US"])
+def test_forecast_shape(client, mid):
+    fc = client.get(f"/api/forecast?market={mid}").json()
+    assert fc["market"] == mid
+    assert fc["spot"] > 0 and len(fc["daily"]["path"]) == 10 and len(fc["intraday"]["path"]) == BARS[mid]
     rows = fc["headline"]["rows"]
     assert len(rows) == 3
     for r in rows:
@@ -25,30 +44,49 @@ def test_forecast_shape(client):
     # bands widen with horizon
     p = fc["daily"]["path"]
     assert p[-1]["q95"] - p[-1]["q05"] > p[1]["q95"] - p[1]["q05"]
+    # every forecast point sits inside that exchange's own sessions
+    cal = CAL[mid]
+    for pt in fc["intraday"]["path"]:
+        t = datetime.fromtimestamp(pt["t"], cal.tz)
+        assert cal.is_trading_day(t.date()) and cal.open <= t.time() < cal.close_time(t.date())
+    for pt in p:
+        d = datetime.fromtimestamp(pt["t"], cal.tz)
+        assert cal.is_trading_day(d.date()) and d.time() == cal.close_time(d.date())
 
 
-def test_options_and_market(client):
+def test_nifty_alias_and_options_are_india_only(client):
+    assert client.get("/api/nifty/forecast").json()["market"] == "IN"
     o = client.get("/api/options").json()
     assert o["summary"]["max_pain"] and o["strategies"] and o["lot_size"] == 65
-    assert client.get("/api/market").json()["cues"]
+    assert "India" in client.get("/api/options?market=US").json()["error"]
+    assert client.get("/api/market").json()["flows"] and client.get("/api/market?market=US").json()["flows"] is None
+    us_cues = {c["name"] for c in client.get("/api/market?market=US").json()["cues"]}
+    assert {"S&P 500", "Nasdaq Composite", "Dow Jones", "VIX"} <= us_cues
 
 
-def test_screener_and_stock(client):
-    s = client.get("/api/screener").json()
-    assert len(s["rows"]) >= 40
+@pytest.mark.parametrize("mid,n", [("IN", 40), ("US", 80)])
+def test_screener_and_stock(client, mid, n):
+    s = client.get(f"/api/screener?market={mid}").json()
+    assert s["market"] == mid and len(s["rows"]) >= n
     top = s["rows"][0]
     assert top["score"] >= s["rows"][-1]["score"]
     assert top["stop_loss"] < top["price"] <= top["entry_high"] + 1e-6
-    d = client.get(f"/api/stock/{top['symbol']}").json()
-    assert d["forecast"]["10"]["q05"] < d["forecast"]["10"]["q95"]
+    assert any(r.get("earnings_date") for r in s["rows"])
+    d = client.get(f"/api/stock/{top['symbol']}").json()  # market detected from the symbol
+    assert d["market"] == mid and d["forecast"]["10"]["q05"] < d["forecast"]["10"]["q95"]
+    nxt = [date.fromisoformat(x) for x in d["next_sessions"]]  # that exchange's sessions, holidays skipped
+    assert len(nxt) == 15 and all(CAL[mid].is_trading_day(x) for x in nxt) and nxt == sorted(nxt)
     rep = client.post(f"/api/stock/{top['symbol']}/report").json()
-    assert rep["by"] == "rules" and top["symbol"] in rep["text"]
+    assert rep["by"] == "rules" and top["symbol"] in rep["text"] and rep["market"] == mid
 
 
 def test_news_alerts_status(client):
-    assert client.get("/api/news").json()["items"]
+    for mid in ("IN", "US"):
+        n = client.get(f"/api/news?market={mid}").json()
+        assert n["market"] == mid and n["items"]
+        st = client.get(f"/api/status?market={mid}").json()
+        assert st["status"] == "ok" and st["data_mode"] == "synthetic" and st["market"] == mid
+        assert isinstance(client.get(f"/api/track-record?market={mid}").json(), dict)
     assert isinstance(client.get("/api/alerts").json(), list)
-    st = client.get("/api/status").json()
-    assert st["status"] == "ok" and st["data_mode"] == "synthetic"
     assert client.post("/api/alerts/test").json()["delivered"] == ["browser"]
     assert client.get("/").status_code == 200

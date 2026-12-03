@@ -9,13 +9,15 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ROOT / ".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ROOT / ".env", env_file_encoding="utf-8", extra="ignore",
+                                      populate_by_name=True)
 
     # "live" pulls Yahoo Finance / NSE / RSS. "synthetic" generates realistic
     # fake data so the whole pipeline can run offline (demos, tests, CI).
@@ -28,9 +30,16 @@ class Settings(BaseSettings):
     # Equity screener is heavier; refresh it less often.
     screener_refresh_seconds: int = 3600
 
-    # Universe for the screener: "nifty50" (built-in list) or a
-    # comma separated list of NSE symbols, e.g. "RELIANCE,TCS,INFY".
+    # Markets to run, in dashboard order. IN = NSE (Nifty forecasts, options,
+    # stock screener); US = NYSE/Nasdaq (S&P 500 outlook, stock screener; no options).
+    markets: str = "IN,US"
+
+    # India screener universe: "nifty50" (built-in list) or a comma separated
+    # list of NSE symbols, e.g. "RELIANCE,TCS,INFY".
     universe: str = "nifty50"
+    # US screener universe: "us_large_cap" (86 built-in large caps) or a comma
+    # separated list of tickers, e.g. "AAPL,MSFT,NVDA".
+    us_universe: str = "us_large_cap"
 
     # --- LLM / news -------------------------------------------------------
     xai_api_key: str = ""            # Grok (https://console.x.ai)
@@ -55,7 +64,10 @@ class Settings(BaseSettings):
     # --- Alert thresholds ---------------------------------------------------
     alert_min_buy_score: float = 70.0        # composite screener score (0-100)
     alert_min_upside_pct: float = 4.0        # predicted 10-day median upside
-    alert_nifty_move_pct: float = 0.8        # forecast move that triggers a Nifty alert
+    # forecast index move (Nifty / S&P 500) that triggers an alert; the old
+    # ALERT_NIFTY_MOVE_PCT name is still accepted
+    alert_index_move_pct: float = Field(0.8, validation_alias=AliasChoices("alert_index_move_pct",
+                                                                          "alert_nifty_move_pct"))
     alert_news_sentiment: float = 0.6        # |sentiment| of a high-impact headline
     alert_cooldown_minutes: int = 120
 

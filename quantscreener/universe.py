@@ -1,12 +1,17 @@
-"""Symbol universe. Index constituents change twice a year; override with the
-UNIVERSE setting (comma separated NSE symbols) if this list drifts."""
+"""Symbol universes and cue lists for each market.
+
+Index constituents change over time; override the screener universe with the
+UNIVERSE (India, NSE symbols) or US_UNIVERSE (US tickers) setting, as a comma
+separated list, if these lists drift.
+"""
 from __future__ import annotations
 
+# ---------------------------------------------------------------- India (NSE)
 NIFTY_INDEX = "^NSEI"
 BANKNIFTY_INDEX = "^NSEBANK"
 INDIA_VIX = "^INDIAVIX"
 
-# Global cues that lead the Indian open.
+# Global cues that lead the Indian open (shown live; some are model features).
 GLOBAL_CUES = {
     "S&P 500": "^GSPC",
     "Nasdaq": "^IXIC",
@@ -38,20 +43,86 @@ NIFTY50: dict[str, str] = {
     "ULTRACEMCO": "Construction Materials", "WIPRO": "IT",
 }
 
+# ---------------------------------------------------------------- United States
+SP500_INDEX = "^GSPC"
+US_VIX = "^VIX"
+
+# Indices shown alongside the S&P 500.
+US_CONTEXT = {"Nasdaq Composite": "^IXIC", "Dow Jones": "^DJI", "Russell 2000": "^RUT"}
+
+# Rates, dollar, commodities, futures and overseas markets (shown live; the
+# ones in markets.US.feature_cues are model features).
+US_CUES = {
+    "S&P 500 futures": "ES=F",
+    "Nasdaq 100 futures": "NQ=F",
+    "US 10Y": "^TNX",
+    "Dollar Index": "DX-Y.NYB",
+    "WTI crude": "CL=F",
+    "Gold": "GC=F",
+    "Bitcoin": "BTC-USD",
+    "DAX": "^GDAXI",
+    "FTSE 100": "^FTSE",
+    "Nikkei": "^N225",
+    "Hang Seng": "^HSI",
+}
+
+# 86 US large caps covering all 11 GICS sectors (Yahoo tickers; BRK-B uses a dash).
+US_LARGE_CAP: dict[str, str] = {
+    # Information Technology
+    "AAPL": "Information Technology", "MSFT": "Information Technology", "NVDA": "Information Technology",
+    "AVGO": "Information Technology", "ORCL": "Information Technology", "CRM": "Information Technology",
+    "ADBE": "Information Technology", "AMD": "Information Technology", "CSCO": "Information Technology",
+    "ACN": "Information Technology", "IBM": "Information Technology", "QCOM": "Information Technology",
+    "TXN": "Information Technology", "INTU": "Information Technology", "NOW": "Information Technology",
+    "AMAT": "Information Technology", "MU": "Information Technology", "INTC": "Information Technology",
+    # Communication Services
+    "GOOGL": "Communication Services", "META": "Communication Services", "NFLX": "Communication Services",
+    "DIS": "Communication Services", "CMCSA": "Communication Services", "T": "Communication Services",
+    "VZ": "Communication Services", "TMUS": "Communication Services",
+    # Consumer Discretionary
+    "AMZN": "Consumer Discretionary", "TSLA": "Consumer Discretionary", "HD": "Consumer Discretionary",
+    "MCD": "Consumer Discretionary", "NKE": "Consumer Discretionary", "SBUX": "Consumer Discretionary",
+    "LOW": "Consumer Discretionary", "BKNG": "Consumer Discretionary", "TJX": "Consumer Discretionary",
+    # Consumer Staples
+    "WMT": "Consumer Staples", "PG": "Consumer Staples", "KO": "Consumer Staples", "PEP": "Consumer Staples",
+    "COST": "Consumer Staples", "PM": "Consumer Staples", "MO": "Consumer Staples", "MDLZ": "Consumer Staples",
+    # Financials
+    "BRK-B": "Financials", "JPM": "Financials", "V": "Financials", "MA": "Financials", "BAC": "Financials",
+    "WFC": "Financials", "GS": "Financials", "MS": "Financials", "AXP": "Financials", "BLK": "Financials",
+    "C": "Financials", "SCHW": "Financials", "SPGI": "Financials",
+    # Health Care
+    "LLY": "Health Care", "UNH": "Health Care", "JNJ": "Health Care", "ABBV": "Health Care",
+    "MRK": "Health Care", "PFE": "Health Care", "TMO": "Health Care", "ABT": "Health Care",
+    "DHR": "Health Care", "AMGN": "Health Care", "ISRG": "Health Care", "GILD": "Health Care",
+    # Industrials
+    "CAT": "Industrials", "GE": "Industrials", "HON": "Industrials", "UNP": "Industrials",
+    "UPS": "Industrials", "RTX": "Industrials", "BA": "Industrials", "DE": "Industrials", "LMT": "Industrials",
+    # Energy, Utilities, Real Estate, Materials
+    "XOM": "Energy", "CVX": "Energy", "COP": "Energy",
+    "NEE": "Utilities", "DUK": "Utilities", "SO": "Utilities",
+    "PLD": "Real Estate", "AMT": "Real Estate",
+    "LIN": "Materials",
+}
+
 
 def yahoo_symbol(nse_symbol: str) -> str:
+    """NSE symbol -> Yahoo symbol (RELIANCE -> RELIANCE.NS). Kept for callers
+    that only deal with India; markets.Market.ysym is the general version."""
     if nse_symbol.startswith("^") or "=" in nse_symbol or nse_symbol.endswith(".NS"):
         return nse_symbol
     return f"{nse_symbol}.NS"
 
 
-def get_universe(spec: str) -> dict[str, str]:
-    spec = (spec or "nifty50").strip()
-    if spec.lower() == "nifty50":
-        return dict(NIFTY50)
+def get_universe(spec: str, builtin: dict[str, str] | None = None, builtin_names=("nifty50",)) -> dict[str, str]:
+    """A built-in universe by name, or a comma separated symbol list (sectors
+    are looked up in the built-in map, 'Other' when unknown)."""
+    base = NIFTY50 if builtin is None else builtin
+    spec = (spec or builtin_names[0]).strip()
+    if spec.lower() in builtin_names:
+        return dict(base)
     out = {}
     for sym in spec.split(","):
         sym = sym.strip().upper()
         if sym:
-            out[sym] = NIFTY50.get(sym, "Other")
+            out[sym] = base.get(sym, "Other")
     return out

@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QuantScreener: Nifty forecasts, options and equity research</title>
+<title>QuantScreener: India and US market forecasts and equity research</title>
 <link rel="stylesheet" href="/static/styles.css">
 <script src="/static/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
 <header>
   <h1>QuantScreener</h1>
+  <div class="mkt-switch" id="mkt-switch" role="group" aria-label="Market"></div>
   <div class="status" id="status">
     <span class="pill"><span class="dot off" id="mkt-dot"></span><span id="mkt-label">Connecting…</span></span>
     <span id="src-label"></span>
@@ -24,8 +25,8 @@
 </header>
 <div class="disclaimer" id="disclaimer">Model output for research and education. Not investment advice.</div>
 <nav class="tabs" role="tablist">
-  <button class="tab active" data-view="nifty" role="tab">Nifty forecast</button>
-  <button class="tab" data-view="options" role="tab">Options</button>
+  <button class="tab active" data-view="nifty" role="tab" id="tab-index">Nifty 50 forecast</button>
+  <button class="tab" data-view="options" role="tab" id="tab-options">Nifty options</button>
   <button class="tab" data-view="screener" role="tab">Stock screener</button>
   <button class="tab" data-view="news" role="tab">News</button>
   <button class="tab" data-view="alerts" role="tab">Alerts</button>
@@ -36,7 +37,7 @@
   <section class="view active" id="view-nifty">
     <div class="grid cols-4">
       <div class="card">
-        <div class="tile"><div class="label">Nifty 50 spot</div></div>
+        <div class="tile"><div class="label" id="spot-label">Nifty 50</div></div>
         <div class="hero"><span class="value" id="spot">–</span><span class="delta" id="spot-delta"></span></div>
         <div class="meta muted" id="spot-meta"></div>
       </div>
@@ -46,7 +47,7 @@
     </div>
 
     <div class="card mt">
-      <h2>Intraday: last 3 sessions and the next 75 five-minute bars</h2>
+      <h2 id="h-intraday">Intraday: last 3 sessions and the next 75 five-minute bars</h2>
       <p class="sub">Candles are actual prices. The line is the forecast median; shaded bands hold 50% and 90% of forecast outcomes. Updates every refresh.</p>
       <div class="legend">
         <span class="key"><i class="candle"></i>Price</span>
@@ -87,8 +88,8 @@
     <div class="grid cols-2 mt">
       <div class="card">
         <h2>Market cues</h2>
-        <p class="sub">Indian indices, VIX and the global markets that lead the open.</p>
-        <table id="tbl-cues"></table>
+        <p class="sub" id="cues-sub">Indian indices, VIX and the global markets that lead the open.</p>
+        <div class="table-wrap"><table id="tbl-cues"></table></div>
         <p class="sub mt" id="flows"></p>
       </div>
       <div class="card">
@@ -123,7 +124,7 @@
   <!-- SCREENER -->
   <section class="view" id="view-screener">
     <div class="card">
-      <h2>Equity screener: best risk-reward for the next 10–15 sessions</h2>
+      <h2 id="scr-title">Equity screener: best risk-reward for the next 10–15 sessions</h2>
       <p class="sub" id="scr-sub"></p>
       <div class="filters">
         <input id="scr-q" placeholder="Search symbol or name" aria-label="Search">
@@ -137,7 +138,7 @@
   <!-- NEWS -->
   <section class="view" id="view-news">
     <div class="card">
-      <h2>Market news</h2>
+      <h2 id="news-title">Market news</h2>
       <p class="sub" id="news-sub"></p>
       <div id="news-list"></div>
     </div>
@@ -146,7 +147,7 @@
   <!-- ALERTS -->
   <section class="view" id="view-alerts">
     <div class="card">
-      <h2>Alerts</h2>
+      <h2>Alerts (all markets)</h2>
       <p class="sub" id="alert-sub"></p>
       <div class="table-wrap"><table id="tbl-alerts"></table></div>
     </div>
@@ -155,7 +156,7 @@
   <!-- BACKTESTS -->
   <section class="view" id="view-backtests">
     <div class="card">
-      <h2>Nifty walk-forward backtests</h2>
+      <h2 id="bt-title">Nifty 50 walk-forward backtests</h2>
       <p class="sub">Every prediction comes from a model trained only on earlier data. Compare hit rate with 50% and band coverage with 90%.</p>
       <div class="table-wrap"><table id="tbl-bt"></table></div>
     </div>

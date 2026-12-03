@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS predictions (id INTEGER PRIMARY KEY AUTOINCREMENT, ma
 CREATE INDEX IF NOT EXISTS pred_target ON predictions(target, realised);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, updated TEXT);
 """
+# Columns added after the first release; created on old databases at startup.
+MIGRATIONS = {"news": {"market": "TEXT"}, "alerts": {"market": "TEXT"}}
 
 
 class Store:
@@ -28,6 +30,12 @@ class Store:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        for table, cols in MIGRATIONS.items():
+            have = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            for col, typ in cols.items():
+                if col not in have:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        self._conn.commit()
 
     def _exec(self, sql, args=()):
         with self._lock:
@@ -40,23 +48,28 @@ class Store:
             return [dict(r) for r in self._conn.execute(sql, args).fetchall()]
 
     # news
-    def save_news(self, it: dict):
-        self._exec("INSERT OR REPLACE INTO news VALUES (?,?,?,?,?,?,?,?,?)", (
-            it["id"], it["published"].isoformat(), it["source"], it["title"], it.get("link"),
-            it["sentiment"], it["impact"], json.dumps(it.get("symbols", [])), it.get("scored_by")))
+    def save_news(self, it: dict, market: str = "IN"):
+        self._exec("INSERT OR REPLACE INTO news (id, published, source, title, link, sentiment, impact, symbols, "
+                   "scored_by, market) VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                       it["id"], it["published"].isoformat(), it["source"], it["title"], it.get("link"),
+                       it["sentiment"], it["impact"], json.dumps(it.get("symbols", [])), it.get("scored_by"), market))
 
     # alerts
     def recent_alert(self, key: str, since_iso: str) -> bool:
         return bool(self._query("SELECT 1 FROM alerts WHERE key=? AND created>=? LIMIT 1", (key, since_iso)))
 
     def save_alert(self, a: dict, delivered: list[str]) -> int:
-        cur = self._exec("INSERT INTO alerts (created, kind, key, title, body, payload, delivered) VALUES (?,?,?,?,?,?,?)",
+        cur = self._exec("INSERT INTO alerts (created, kind, key, title, body, payload, delivered, market) "
+                         "VALUES (?,?,?,?,?,?,?,?)",
                          (a["created"], a["kind"], a["key"], a["title"], a["body"], json.dumps(a.get("payload", {})),
-                          ",".join(delivered)))
+                          ",".join(delivered), a.get("market")))
         return cur.lastrowid
 
-    def alerts(self, limit: int = 100) -> list[dict]:
-        rows = self._query("SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,))
+    def alerts(self, limit: int = 100, market: str | None = None) -> list[dict]:
+        if market:
+            rows = self._query("SELECT * FROM alerts WHERE market=? ORDER BY id DESC LIMIT ?", (market, limit))
+        else:
+            rows = self._query("SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,))
         for r in rows:
             r["payload"] = json.loads(r["payload"] or "{}")
         return rows
@@ -72,14 +85,22 @@ class Store:
                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                    (made_at, target, symbol, horizon, spot, q["q05"], q["q25"], q["q50"], q["q75"], q["q95"], p_up))
 
-    def pending_predictions(self, before_iso: str) -> list[dict]:
+    def pending_predictions(self, before_iso: str, symbol: str | None = None) -> list[dict]:
+        """Unscored predictions whose target time has passed. Targets are stored
+        in the symbol's exchange time, so compare within one symbol."""
+        if symbol:
+            return self._query("SELECT * FROM predictions WHERE realised IS NULL AND symbol=? AND target<=?",
+                               (symbol, before_iso))
         return self._query("SELECT * FROM predictions WHERE realised IS NULL AND target<=?", (before_iso,))
 
     def score_prediction(self, pid: int, realised: float):
         self._exec("UPDATE predictions SET realised=?, scored_at=? WHERE id=?", (realised, datetime.now().isoformat(), pid))
 
-    def track_record(self) -> dict:
-        rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL")
+    def track_record(self, symbol: str | None = None) -> dict:
+        if symbol:
+            rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL AND symbol=?", (symbol,))
+        else:
+            rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL")
         out: dict = {}
         for r in rows:
             g = out.setdefault(r["horizon"], {"n": 0, "dir_hits": 0, "in50": 0, "in90": 0, "abs_err_pct": 0.0})

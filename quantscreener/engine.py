@@ -1,8 +1,15 @@
-"""The engine: one background loop that refreshes data, models, options,
-screener, news and alerts on a market-hours-aware schedule, and keeps the
-latest snapshot in memory for the API/dashboard."""
+"""The engine: one refresh loop per market (India, US), each on its own
+exchange-hours schedule, refreshing data, models, options (India only),
+screener, news and alerts, and keeping the latest snapshot in memory for the
+API and dashboard. Storage, the LLM clients and notification channels are
+shared between markets.
+
+Each loop does its network I/O on its own thread and hands model fitting to
+the single compute thread (see compute.py), which also serves stock pages and
+the daily backtests."""
 from __future__ import annotations
 
+import json
 import logging
 import math
 import threading
@@ -13,96 +20,114 @@ from datetime import datetime, timedelta
 import pandas as pd
 
 from . import alerts as rules
+from .compute import BACKGROUND, COMPUTE, INTERACTIVE, REFRESH
 from .config import get_settings
 from .data import get_provider
-from .data.base import IST, MARKET_CLOSE, is_market_open, next_weekly_expiry, now_ist
+from .data.base import to_tz
 from .equity.screener import Screener
 from .features import daily_features
 from .llm.client import LLM
+from .markets import Market, get_markets
 from .models.forecaster import MultiHorizonForecaster
-from .models.nifty import NiftyService
+from .models.index import IndexService
 from .news.engine import NewsEngine
 from .notify.channels import Notifier
 from .options.strategies import rank_strategies
 from .storage import Store
-from .universe import GLOBAL_CUES, INDIA_VIX, NIFTY_INDEX, BANKNIFTY_INDEX
 
 log = logging.getLogger(__name__)
 
-DISCLAIMER = ("Model output for research and education. Not investment advice; QuantScreener is not a "
-              "SEBI-registered adviser. Forecasts are probabilistic and can be wrong; size positions accordingly.")
+DISCLAIMER = ("Model output for research and education. Not investment advice; QuantScreener is not a SEBI- or "
+              "SEC-registered investment adviser. Forecasts are probabilistic and can be wrong; size positions "
+              "accordingly.")
 
 
-class Engine:
-    def __init__(self, settings=None, provider=None):
-        self.s = settings or get_settings()
-        self.p = provider or get_provider()
-        self.store = Store(self.s.db_path)
-        self.llm = LLM(self.s)
-        self.notifier = Notifier(self.s)
-        self.news = NewsEngine(self.s, self.llm, self.store, synthetic=self.s.synthetic)
-        self.nifty = NiftyService(self.p, self.s)
-        self.screener = Screener(self.p, self.s)
-        self.state: dict = {"status": "starting"}
+class MarketDesk:
+    """Everything for one market: index forecaster, screener, news, options
+    (India) and alerts, with its own state snapshot."""
+
+    def __init__(self, m: Market, settings, provider, store: Store, llm: LLM, notifier: Notifier):
+        self.m, self.s, self.p = m, settings, provider
+        self.cal = m.cal
+        self.store, self.llm, self.notifier = store, llm, notifier
+        self.news = NewsEngine(settings, llm, store, m, synthetic=settings.synthetic)
+        self.index = IndexService(provider, settings, m)
+        self.screener = Screener(provider, settings, m)
+        self.state: dict = {"status": "starting", "market": m.id}
         self._stock_cache: dict[str, tuple[float, dict]] = {}
-        self._stop = threading.Event()
-        self._last = {"screener": 0.0, "backtest": 0.0}
+        self._last = {"screener": 0.0, "backtest": 0.0, "cycle": 0.0}
         self._cycle_lock = threading.Lock()
+        self.priority = REFRESH  # compute-queue priority of this market's refreshes (Engine sorts the default first)
 
-    # ------------------------------------------------------------------
-    def start(self):
-        threading.Thread(target=self._loop, name="engine", daemon=True).start()
+    # ------------------------------------------------------------------ schedule
+    def interval(self) -> int:
+        return self.s.refresh_seconds if self.cal.is_open() else self.s.offhours_refresh_seconds
 
-    def stop(self):
-        self._stop.set()
+    def due(self) -> bool:
+        return time.time() - self._last["cycle"] >= self.interval()
 
-    def _loop(self):
-        while not self._stop.is_set():
-            try:
-                self.cycle()
-            except Exception:
-                log.error("cycle failed:\n%s", traceback.format_exc())
-                self.state["last_error"] = traceback.format_exc(limit=3)
-            wait = self.s.refresh_seconds if is_market_open() else self.s.offhours_refresh_seconds
-            self.state["next_refresh"] = (now_ist() + timedelta(seconds=wait)).isoformat()
-            self._stop.wait(wait)
+    def _active(self) -> bool:
+        """Market open, or within the hour before the open (pre-market planning)."""
+        now = self.cal.now()
+        if self.cal.is_open(now):
+            return True
+        if not self.cal.is_trading_day(now.date()):
+            return False
+        opens = datetime.combine(now.date(), self.cal.open, self.cal.tz)
+        return timedelta(0) < opens - now <= timedelta(hours=1)
 
     def cycle(self) -> dict:
         with self._cycle_lock:
             t0 = time.time()
-            now = now_ist()
+            self._last["cycle"] = t0
+            now = self.cal.now()
             self.state["status"] = "refreshing"
+            # network I/O here; fitting and forecasting on the shared compute thread
             news = self.news.refresh()
-            self.nifty.train()
-            fc = self.nifty.forecast(news["sentiment"]["score"])
-            opt = self._options(fc)
-            cues = self._cues()
-            flows = self._safe(self.p.institutional_flows)
-            if time.time() - self._last["screener"] > self.s.screener_refresh_seconds or self.screener.last is None:
-                self.screener.run({**fc["daily"], "spot": fc.get("spot")} if fc.get("daily") else None)
+            inputs = self.index.inputs()
+            screen = time.time() - self._last["screener"] > self.s.screener_refresh_seconds or self.screener.last is None
+            data = self.screener.load() if screen else None
+            fc = COMPUTE.run(self._models, news["sentiment"]["score"], inputs, data, priority=self.priority)
+            if screen:
                 self._last["screener"] = time.time()
-            if time.time() - self._last["backtest"] > 24 * 3600:
-                threading.Thread(target=self._backtests, daemon=True).start()
-                self._last["backtest"] = time.time()
+            opt = self._options(fc) if self.m.has_options else None
+            cues = self._cues()
+            flows = self._safe(self.p.institutional_flows) if self.m.id == "IN" else None
             self._log_predictions(fc)
             self._score_predictions()
             self.state.update({
                 "status": "ok", "updated_at": now.isoformat(), "cycle_seconds": round(time.time() - t0, 2),
-                "market_open": is_market_open(), "data_mode": self.p.name,
+                "market_open": self.cal.is_open(), "data_mode": self.p.name,
                 "forecast": fc, "options": opt, "cues": cues, "flows": flows,
-                "llm": {"grok": self.llm.has_grok, "claude": self.llm.has_claude, "last_error": self.llm.last_error},
-                "channels": self.notifier.channels, "disclaimer": DISCLAIMER,
+                "next_refresh": (self.cal.now() + timedelta(seconds=self.interval())).isoformat(),
+                "last_error": None,
             })
             self._run_alerts(news, fc, opt)
-            self.notifier.broadcast("update", {"updated_at": now.isoformat()})
+            self.notifier.broadcast("update", {"market": self.m.id, "updated_at": now.isoformat()})
             return self.state
+
+    def _models(self, sentiment: float, inputs: dict, data) -> dict:
+        """The CPU-heavy part of a refresh (runs on the compute thread)."""
+        self.index.train(inputs=inputs)
+        fc = self.index.forecast(sentiment, inputs=inputs)
+        if data is not None:
+            self.screener.run({**fc["daily"], "spot": fc.get("spot")} if fc.get("daily") else None, data=data)
+        return fc
+
+    def maybe_backtest(self):
+        """Daily walk-forward backtests, queued behind everything else on the
+        compute thread (the engine only asks once every market has a snapshot)."""
+        if time.time() - self._last["backtest"] > 24 * 3600:
+            self._last["backtest"] = time.time()
+            COMPUTE.submit(self._backtests, priority=BACKGROUND)
 
     def _backtests(self):
         try:
-            self.state["backtests"] = {"nifty": self.nifty.run_backtests(), "screener": self.screener.run_backtest()}
-            self.store.put("backtests", self.state["backtests"])
+            res = {"index": self.index.run_backtests(), "screener": self.screener.run_backtest()}
+            self.state["backtests"] = res
+            self.store.put(f"backtests:{self.m.id}", res)
         except Exception:
-            log.error("backtests failed:\n%s", traceback.format_exc())
+            log.error("%s backtests failed:\n%s", self.m.id, traceback.format_exc())
 
     @staticmethod
     def _safe(fn, *a):
@@ -112,12 +137,12 @@ class Engine:
             log.info("%s failed: %s", getattr(fn, "__name__", fn), e)
             return None
 
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ market data
     def _cues(self) -> list[dict]:
-        out = []
-        syms = {"Nifty 50": NIFTY_INDEX, "Bank Nifty": BANKNIFTY_INDEX, "India VIX": INDIA_VIX}
+        syms = {self.m.index_name: self.m.index_symbol, **self.m.context, self.m.vix_name: self.m.vix_symbol}
         if not self.s.synthetic:
-            syms.update(GLOBAL_CUES)
+            syms.update(self.m.global_cues)
+        out = []
         for name, sym in syms.items():
             q = self._safe(self.p.quote, sym)
             if q:
@@ -126,16 +151,16 @@ class Engine:
         return out
 
     def _options(self, fc: dict) -> dict | None:
+        """Nifty weekly options ranked under the forecast (India only)."""
         chain = self._safe(self.p.option_chain, "NIFTY")
         if not chain or not fc.get("daily"):
             return None
-        now = now_ist()
+        now = self.cal.now()
         try:
             exp = datetime.strptime(chain["expiry"], "%d-%b-%Y").date()
         except (TypeError, ValueError):
-            exp = next_weekly_expiry(now.date(), self.s.weekly_expiry_weekday)
-        exp_close = datetime.combine(exp, MARKET_CLOSE, IST)
-        t_years = max((exp_close - now).total_seconds(), 1800) / (365 * 86400)
+            exp = self.cal.next_weekly_expiry(now.date(), self.s.weekly_expiry_weekday)
+        t_years = max((self.cal.session_close(exp) - now).total_seconds(), 1800) / (365 * 86400)
         path = fc["daily"]["path"]
         pt = next((p for p in path if p["date"] == exp.isoformat()), None)
         if pt is None:  # expiry beyond the daily path: scale the last point
@@ -152,144 +177,240 @@ class Engine:
         res["chain"] = [r for r in chain["rows"] if abs(r["strike"] - chain["spot"]) <= 800]
         return res
 
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ track record
     def _log_predictions(self, fc: dict):
-        made = now_ist().isoformat()
+        made = self.cal.now().isoformat()
         spot = fc.get("spot")
+        sym = self.m.index_symbol
         if not spot:
             return
         for p in (fc.get("daily") or {}).get("path", [])[:5]:
-            target = datetime.fromtimestamp(p["t"], IST).isoformat()
-            self.store.log_prediction(made, target, NIFTY_INDEX, "daily", spot, p, p["p_up"])
+            target = datetime.fromtimestamp(p["t"], self.cal.tz).isoformat()
+            self.store.log_prediction(made, target, sym, "daily", spot, p, p["p_up"])
         intr = (fc.get("intraday") or {}).get("path", [])
-        for k in (11, 74):  # ~1 hour and ~1 session ahead
+        n = self.index.session_bars
+        for k in (11, n - 1):  # ~1 hour and ~1 session ahead
             if len(intr) > k:
                 p = intr[k]
-                target = datetime.fromtimestamp(p["t"], IST).isoformat()
-                pu = fc["intraday"]["horizons"].get("12" if k == 11 else "75", {}).get("p_up", 0.5)
-                self.store.log_prediction(made, target, NIFTY_INDEX, f"intraday_{k + 1}bars", spot, p, pu)
+                target = datetime.fromtimestamp(p["t"], self.cal.tz).isoformat()
+                pu = fc["intraday"]["horizons"].get(str(k + 1), {}).get("p_up", 0.5)
+                self.store.log_prediction(made, target, sym, f"intraday_{k + 1}bars", spot, p, pu)
 
     def _score_predictions(self):
-        pend = self.store.pending_predictions((now_ist() - timedelta(minutes=10)).isoformat())
+        sym = self.m.index_symbol
+        pend = self.store.pending_predictions((self.cal.now() - timedelta(minutes=10)).isoformat(), sym)
         if not pend:
             return
-        bars = self.p.history(NIFTY_INDEX, "5m", "60d")
-        daily = self.p.history(NIFTY_INDEX, "1d", "1y")
+        bars = to_tz(self.p.history(sym, "5m", "60d"), self.cal.tz)
+        daily = to_tz(self.p.history(sym, "1d", "1y"), self.cal.tz)
+        today = self.cal.now().date()
         for r in pend:
-            t = pd.Timestamp(r["target"])
+            t = pd.Timestamp(r["target"]).tz_convert(self.cal.tz)
             if r["horizon"] == "daily":
                 d = daily[daily.index.date == t.date()]
-                if len(d) and (t.date() < now_ist().date() or not is_market_open()):
+                if len(d) and (t.date() < today or not self.cal.is_open()):
                     self.store.score_prediction(r["id"], float(d["close"].iloc[-1]))
-            else:
-                b = bars[(bars.index >= t - pd.Timedelta(minutes=5)) & (bars.index <= t + pd.Timedelta(minutes=5))]
+            else:  # the forecast is for the close of the bar that starts at t
+                b = bars[bars.index == t]
                 if len(b):
                     self.store.score_prediction(r["id"], float(b["close"].iloc[0]))
 
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ alerts
     def _run_alerts(self, news: dict, fc: dict, opt: dict | None):
         cands = []
-        cands += rules.nifty_alerts(fc, self.s)
-        cands += rules.options_alerts(opt, self.s) if is_market_open() else []
-        cands += rules.news_alerts(news, self.s)
-        if self.screener.last:
-            cands += rules.stock_alerts(self.screener.last, self.s)
-        since = (now_ist() - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
+        active = self._active()
+        if active:  # price-based alerts only around live trading, so prices are fresh
+            cands += rules.index_alerts(fc, self.s, self.m)
+            if self.screener.last:
+                cands += rules.stock_alerts(self.screener.last, self.s, self.m)
+        if self.m.has_options and self.cal.is_open():
+            cands += rules.options_alerts(opt, self.s, self.m)
+        cands += rules.news_alerts(news, self.s, self.m)
+        since = (self.cal.now() - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
         for key, kind, title, body, prio, payload in cands:
             if self.store.recent_alert(key, since):
                 continue
             body = body + "\n— model output, not investment advice."
-            delivered = self.notifier.send(title, body, prio, tags=[kind], payload=payload)
-            self.store.save_alert({"created": now_ist().isoformat(), "kind": kind, "key": key, "title": title,
-                                   "body": body, "payload": payload}, delivered)
+            delivered = self.notifier.send(title, body, prio, tags=[kind, self.m.id.lower()], payload=payload)
+            self.store.save_alert({"created": self.cal.now().isoformat(), "kind": kind, "key": key, "title": title,
+                                   "body": body, "payload": payload, "market": self.m.id}, delivered)
 
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ stock pages
     def stock_detail(self, sym: str) -> dict:
         sym = sym.upper()
         hit = self._stock_cache.get(sym)
         if hit and time.time() - hit[0] < 600:
             return hit[1]
-        hist = self.p.history(sym, "1d", "5y")
+        y = self.m.ysym(sym)
+        hist = to_tz(self.p.history(y, "1d", "5y"), self.cal.tz)
         if hist.empty:
             return {"error": f"no data for {sym}"}
-        fund = self.p.fundamentals(sym)
+        fund = self.p.fundamentals(y)
         row = next((r for r in (self.screener.last or {}).get("rows", []) if r["symbol"] == sym), None)
-        vix = self.p.history(INDIA_VIX, "1d", "5y")["close"]
-        f = daily_features(hist, vix)
-        vix_al = NiftyService._align_daily(vix, hist.index)
-        fc = {}
+        vix = to_tz(self.p.history(self.m.vix_symbol, "1d", "5y"), self.cal.tz)["close"]
+        tilt = 0.1 * self.news.symbol_sentiment(sym)["score"]
         try:
-            m = MultiHorizonForecaster([1, 2, 5, 10, 15], 250, 20, max_iter=80).fit(f, hist["close"], vix_al)
-            pred = m.predict_last(f, hist["close"], vix_al, 0.1 * self.news.symbol_sentiment(sym)["score"])
-            fc = {str(h): {"p_up": d["p_up"], **{f"q{int(q*100):02d}": v for q, v in d["q"].items()},
-                           "shrink": d["metrics"]["shrink"], "val_hit_rate": d["metrics"]["val_hit_rate"]}
-                  for h, d in pred.items()}
+            fc = COMPUTE.run(self._stock_forecast, hist, vix, tilt, priority=INTERACTIVE)
         except Exception as e:
             log.info("stock forecast %s failed: %s", sym, e)
+            fc = {}
         news = [it for it in self.news.snapshot(500)["items"] if sym in (it.get("symbols") or [])][:20]
         out = {
-            "symbol": sym, "fundamentals": {k: v for k, v in fund.items() if k != "longBusinessSummary"},
+            "symbol": sym, "market": self.m.id, "currency": self.m.currency,
+            "fundamentals": {k: v for k, v in fund.items() if k != "longBusinessSummary"},
             "summary": fund.get("longBusinessSummary"), "screen": row, "forecast": fc,
+            # the exchange's own next sessions (holidays skipped), for the forecast's time axis
+            "next_sessions": [x.isoformat() for x in self.cal.next_trading_days(hist.index[-1].date(), 15)],
             "history": [{"t": int(ts.timestamp()), "o": r.open, "h": r.high, "l": r.low, "c": r.close, "v": r.volume}
                         for ts, r in hist.tail(400).iterrows()],
             "news": news, "news_sentiment": self.news.symbol_sentiment(sym),
-            "report": self.store.get(f"report:{sym}"),
+            "report": self.store.get(f"report:{self.m.id}:{sym}"),
         }
         self._stock_cache[sym] = (time.time(), out)
         return out
 
+    def _stock_forecast(self, hist: pd.DataFrame, vix: pd.Series, tilt: float) -> dict:
+        """1-15 session forecast for one stock (runs on the compute thread)."""
+        f = daily_features(hist, vix)
+        vix_al = IndexService._align_daily(vix, hist.index)
+        m = MultiHorizonForecaster([1, 2, 5, 10, 15], self.m.days_per_year, 20, max_iter=80).fit(
+            f, hist["close"], vix_al)
+        pred = m.predict_last(f, hist["close"], vix_al, tilt)
+        return {str(h): {"p_up": d["p_up"], **{f"q{int(q*100):02d}": v for q, v in d["q"].items()},
+                         "shrink": d["metrics"]["shrink"], "val_hit_rate": d["metrics"]["val_hit_rate"]}
+                for h, d in pred.items()}
+
     def analyst_report(self, sym: str) -> dict:
+        sym = sym.upper()
         d = self.stock_detail(sym)
         if "error" in d:
             return d
-        sys_prompt = ("You are a top-ranked Indian equity research analyst. Write a crisp, evidence-based report "
-                      "for a swing trader with a 10-15 trading day horizon and a long-term investor. Use the data "
-                      "provided; if you search the web, cite sources. Be explicit about uncertainty and never "
-                      "promise returns. Sections: Verdict (Buy/Accumulate/Hold/Reduce/Avoid + conviction 1-5), "
-                      "Thesis, Valuation (vs sector and history), Earnings quality & balance sheet, Catalysts "
-                      "(next 2-4 weeks), Risks, Technical setup, Trade plan (entry zone, target, stop, position "
-                      "sizing note), What would change my mind.")
-        fund = d["fundamentals"]
+        sys_prompt = (f"You are {self.m.analyst_role}. Write a crisp, evidence-based report for a swing trader with a "
+                      "10-15 trading day horizon and a long-term investor. Prices are in "
+                      f"{self.m.currency}. Use the data provided; if you search the web, cite sources. Be explicit about "
+                      "uncertainty and never promise returns. Sections: Verdict (Buy/Accumulate/Hold/Reduce/Avoid + "
+                      "conviction 1-5), Thesis, Valuation (vs sector and history), Earnings quality & balance sheet, "
+                      "Catalysts (next 2-4 weeks, including the next results date), Risks, Technical setup, Trade plan "
+                      "(entry zone, target, stop, position sizing note), What would change my mind.")
         payload = {
-            "symbol": sym, "fundamentals": fund, "screener": d["screen"], "model_forecast_by_horizon_days": d["forecast"],
+            "symbol": sym, "market": self.m.name, "currency": self.m.currency, "fundamentals": d["fundamentals"],
+            "screener": d["screen"], "model_forecast_by_horizon_days": d["forecast"],
             "recent_headlines": [f"{n['published'][:16]} {n['title']} (sentiment {n['sentiment']:+.2f})" for n in d["news"]],
-            "nifty_outlook": (self.state.get("forecast") or {}).get("headline"),
+            f"{self.m.index_name}_outlook": (self.state.get("forecast") or {}).get("headline"),
             "price_last_60d": [round(x["c"], 2) for x in d["history"][-60:]],
         }
-        import json
         text, by = self.llm.analyst(sys_prompt, "Data (JSON):\n" + json.dumps(payload, default=str)[:60000])
         if not text:
-            text, by = self._rule_report(d), "rules"
-        rep = {"symbol": sym, "generated_at": now_ist().isoformat(), "by": by, "text": text}
-        self.store.put(f"report:{sym}", rep)
+            text, by = self._rule_report(d, self.m.currency_symbol), "rules"
+        rep = {"symbol": sym, "market": self.m.id, "generated_at": self.cal.now().isoformat(), "by": by, "text": text}
+        self.store.put(f"report:{self.m.id}:{sym}", rep)
         if sym in self._stock_cache:
             self._stock_cache[sym][1]["report"] = rep
         return rep
 
     @staticmethod
-    def _rule_report(d: dict) -> str:
+    def _rule_report(d: dict, cur: str = "") -> str:
         r, f, fc = d.get("screen") or {}, d["fundamentals"], d.get("forecast") or {}
         lines = [f"# {d['symbol']}: {r.get('signal', 'n/a')} (score {r.get('score', 'n/a')})", ""]
+
         def pct(x):
             return "n/a" if x is None else f"{100 * x:.1f}%"
+
+        def px(x):
+            return "n/a" if x is None else f"{cur}{x:,.2f}"
         lines += [
             "## Valuation",
             f"- P/E {f.get('trailingPE', 'n/a')} vs sector median {r.get('sector_pe', 'n/a')}; P/B {f.get('priceToBook', 'n/a')}",
-            f"- Blended fair value {r.get('fair_value', 'n/a')} → upside {r.get('upside_pct', 'n/a')}%",
-            f"- Analyst mean target {f.get('targetMeanPrice', 'n/a')} from {f.get('numberOfAnalystOpinions', 'n/a')} analysts",
+            f"- Blended fair value {px(r.get('fair_value'))} → upside {r.get('upside_pct', 'n/a')}%",
+            f"- Analyst mean target {px(f.get('targetMeanPrice'))} from {f.get('numberOfAnalystOpinions', 'n/a')} analysts",
             "## Quality",
             f"- ROE {pct(f.get('returnOnEquity'))}, net margin {pct(f.get('profitMargins'))}, D/E {f.get('debtToEquity', 'n/a')}",
             f"- Earnings growth {pct(f.get('earningsGrowth'))}, revenue growth {pct(f.get('revenueGrowth'))}",
-            "## Model forecast",
         ]
+        if r.get("earnings_date"):
+            n = r.get("earnings_in_sessions")
+            lines.append(f"- Next results {r['earnings_date']}" + (f" ({n} sessions away)" if n is not None else ""))
+        lines.append("## Model forecast")
         for h in ("5", "10", "15"):
             if h in fc:
                 x = fc[h]
-                lines.append(f"- {h}d: median {x['q50']:.1f} (90% {x['q05']:.1f}–{x['q95']:.1f}), P(up) {100 * x['p_up']:.0f}%"
+                lines.append(f"- {h}d: median {px(x['q50'])} (90% {px(x['q05'])}–{px(x['q95'])}), P(up) {100 * x['p_up']:.0f}%"
                              f"{' — no validated edge, treat as a range only' if x['shrink'] == 0 else ''}")
         if r:
             lines += ["## Trade plan",
-                      f"- Entry zone {r.get('entry_low', 0):.1f}–{r.get('entry_high', 0):.1f}, 10-day target "
-                      f"{r.get('target_10d', 0):.1f}, stop {r.get('stop_loss', 0):.1f}, reward/risk {r.get('reward_risk') or 0:.1f}"]
+                      f"- Entry zone {px(r.get('entry_low'))}–{px(r.get('entry_high'))}, 10-day target "
+                      f"{px(r.get('target_10d'))}, stop {px(r.get('stop_loss'))}, reward/risk {r.get('reward_risk') or 0:.1f}"]
         lines += ["", "_Set XAI_API_KEY or ANTHROPIC_API_KEY for a full LLM-written analyst report._"]
         return "\n".join(lines)
+
+    # ------------------------------------------------------------------ summary
+    def summary(self) -> dict:
+        s = self.state
+        return {**self.m.meta(), "open": self.cal.is_open(), "status": s.get("status"),
+                "updated_at": s.get("updated_at"), "next_refresh": s.get("next_refresh"),
+                "now": self.cal.now().isoformat(), "last_error": s.get("last_error")}
+
+
+class Engine:
+    """All enabled markets (MARKETS setting, default "IN,US")."""
+
+    def __init__(self, settings=None, provider=None, markets: str | list[str] | None = None):
+        self.s = settings or get_settings()
+        self.p = provider or get_provider()
+        self.store = Store(self.s.db_path)
+        self.llm = LLM(self.s)
+        self.notifier = Notifier(self.s)
+        self.markets = get_markets(self.s, markets)
+        self.desks = {mid: MarketDesk(m, self.s, self.p, self.store, self.llm, self.notifier)
+                      for mid, m in self.markets.items()}
+        self.default = next(iter(self.desks))
+        for mid, d in self.desks.items():  # when refreshes queue up together, the default market's runs first
+            d.priority = REFRESH if mid == self.default else REFRESH + 0.5
+        self._stop = threading.Event()
+
+    def desk(self, mid: str | None = None) -> MarketDesk:
+        mid = (mid or self.default).upper()
+        if mid not in self.desks:
+            raise KeyError(mid)
+        return self.desks[mid]
+
+    def desk_for_symbol(self, sym: str, mid: str | None = None) -> MarketDesk:
+        if mid:
+            return self.desk(mid)
+        sym = sym.upper()
+        for d in self.desks.values():
+            if sym in d.screener.universe:
+                return d
+        return self.desk()
+
+    # ------------------------------------------------------------------ loops
+    def start(self):
+        for mid, d in self.desks.items():
+            threading.Thread(target=self._loop, args=(d,), name=f"engine-{mid}", daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _loop(self, d: MarketDesk):
+        while not self._stop.is_set():
+            if d.due():
+                try:
+                    d.cycle()
+                except Exception:
+                    log.error("%s cycle failed:\n%s", d.m.id, traceback.format_exc())
+                    d.state["last_error"] = traceback.format_exc(limit=3)
+                    d.state["status"] = "ok" if d.state.get("updated_at") else "error"
+                    d.state["next_refresh"] = (d.cal.now() + timedelta(seconds=d.interval())).isoformat()
+            if all(x.state.get("updated_at") for x in self.desks.values()):
+                d.maybe_backtest()
+            self._stop.wait(15)
+
+    def cycle(self, mid: str | None = None) -> dict:
+        """Refresh one market, or all of them (returns {market: state})."""
+        if mid:
+            return self.desk(mid).cycle()
+        return {m: d.cycle() for m, d in self.desks.items()}
+
+    @property
+    def state(self) -> dict:  # the default market's snapshot
+        return self.desk().state

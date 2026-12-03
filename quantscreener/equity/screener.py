@@ -1,6 +1,8 @@
-"""Equity research engine: valuation, quality, momentum and a cross-sectional
-machine-learned 10/15-day return forecast, combined into a 0-100 score with an
-entry zone, target and stop for every stock in the universe.
+"""Equity research engine, one instance per market (Nifty 50 stocks, US large
+caps): valuation, quality, momentum and a cross-sectional machine-learned
+10/15-day return forecast, combined into a 0-100 score with an entry zone,
+target and stop for every stock in the universe, plus a flag when results
+(earnings) fall inside the holding window.
 
 The ML component is a *panel* model: one gradient-boosted model trained on
 every stock's history at once, predicting each stock's forward return relative
@@ -18,14 +20,14 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from ..data.base import now_ist
+from ..compute import COMPUTE
+from ..data.base import to_tz
 from ..features import _common, atr
-from ..universe import NIFTY_INDEX, get_universe
 
 log = logging.getLogger(__name__)
 
 HORIZONS = (10, 15)
-COST_ROUND_TRIP = 0.0025  # brokerage + STT + stamp + slippage on delivery trades
+COST_ROUND_TRIP = 0.0025  # India default; each market sets its own (Market.cost_round_trip)
 
 
 def stock_features(df: pd.DataFrame, mkt: pd.Series) -> pd.DataFrame:
@@ -51,26 +53,33 @@ def _pct_rank(s: pd.Series, higher_better: bool = True) -> pd.Series:
 
 
 class Screener:
-    def __init__(self, provider, settings):
+    def __init__(self, provider, settings, market):
         self.p = provider
         self.s = settings
-        self.universe = get_universe(settings.universe)
+        self.m = market
+        self.universe = dict(market.universe)
+        self.cost = market.cost_round_trip
         self.model: HistGradientBoostingRegressor | None = None
         self.model_meta: dict = {}
         self.last: dict | None = None
         self.backtest: dict | None = None
 
     # -------------------------------------------------------------
-    def _load(self):
+    def load(self):
+        """Prices and fundamentals for the whole universe (network I/O, so the
+        engine calls this on its own thread before the fit)."""
+        tz = self.m.cal.tz
+
         def one(sym):
             try:
-                return sym, self.p.history(sym, "1d", "5y"), self.p.fundamentals(sym)
+                y = self.m.ysym(sym)
+                return sym, to_tz(self.p.history(y, "1d", "5y"), tz), self.p.fundamentals(y)
             except Exception as e:
                 log.warning("load %s failed: %s", sym, e)
                 return sym, None, {}
         with ThreadPoolExecutor(max_workers=8) as ex:
             res = list(ex.map(one, self.universe))
-        mkt = self.p.history(NIFTY_INDEX, "1d", "5y")["close"]
+        mkt = to_tz(self.p.history(self.m.index_symbol, "1d", "5y"), tz)["close"]
         prices = {s: h for s, h, _ in res if h is not None and len(h) > 300}
         funds = {s: f for s, _, f in res}
         return prices, funds, mkt
@@ -112,6 +121,7 @@ class Screener:
         cut = dates[int(len(dates) * 0.8)]
         purge = dates[max(0, int(len(dates) * 0.8) - h)]
         tr, va = data[data.index < purge], data[data.index >= cut]
+        COMPUTE.service()
         mdl = HistGradientBoostingRegressor(max_depth=4, learning_rate=0.04, max_iter=300,
                                             min_samples_leaf=200, l2_regularization=2.0, random_state=3)
         mdl.fit(tr[cols], tr[f"y{h}"])
@@ -120,6 +130,7 @@ class Screener:
             lambda g: g["p"].corr(g["y"], method="spearman") if len(g) > 5 else np.nan)
         ic = float(ic_by_day.mean())
         shrink = float(np.clip(ic / 0.05, 0, 1))  # full weight only at IC >= 0.05
+        COMPUTE.service()
         mdl_full = HistGradientBoostingRegressor(max_depth=4, learning_rate=0.04, max_iter=300,
                                                  min_samples_leaf=200, l2_regularization=2.0, random_state=3)
         mdl_full.fit(data[cols], data[f"y{h}"])
@@ -127,8 +138,8 @@ class Screener:
                           "shrink": shrink, "train_rows": int(len(tr)), "horizon": h}
 
     # -------------------------------------------------------------
-    def run(self, nifty_daily_forecast: dict | None = None) -> dict:
-        prices, funds, mkt = self._load()
+    def run(self, index_daily_forecast: dict | None = None, data=None) -> dict:
+        prices, funds, mkt = data or self.load()
         if not prices:
             return {"error": "no price data"}
         panel = self._panel(prices, mkt)
@@ -150,9 +161,9 @@ class Screener:
         df["rsi"] = (df["rsi"] + 0.5) * 100
         # market expectation for the horizon (absolute); stock alpha comes from the panel model
         mkt_ret = {h: 0.0 for h in HORIZONS}
-        if nifty_daily_forecast:
-            path = nifty_daily_forecast.get("path", [])
-            base = nifty_daily_forecast.get("spot") or nifty_daily_forecast.get("base_close")
+        if index_daily_forecast:
+            path = index_daily_forecast.get("path", [])
+            base = index_daily_forecast.get("spot") or index_daily_forecast.get("base_close")
             if path and base:
                 mkt_ret[10] = math.log(path[min(9, len(path) - 1)]["q50"] / base)
                 mkt_ret[15] = mkt_ret[10] * 1.5  # beyond the daily path, scale the drift
@@ -166,11 +177,14 @@ class Screener:
             df[f"low_{h}d"] = df["price"] * np.exp(df[f"pred_ret_{h}d"] - 1.645 * sig_h)
             df[f"high_{h}d"] = df["price"] * np.exp(df[f"pred_ret_{h}d"] + 1.645 * sig_h)
         self._valuation(df, funds)
+        self._earnings(df, funds)
         self._score(df, models[10][1]["shrink"] if 10 in models else 0.0)
         self._plans(df, prices)
         rows = df.sort_values("score", ascending=False).reset_index(names="symbol")
         out = {
-            "generated_at": now_ist().isoformat(),
+            "generated_at": self.m.cal.now().isoformat(),
+            "market": self.m.id, "universe_name": self.m.universe_name, "currency": self.m.currency,
+            "cost_round_trip": self.cost,
             "data_source": self.p.name,
             "model": {h: meta for h, (_, meta) in models.items()},
             "rows": _records(rows),
@@ -209,6 +223,32 @@ class Screener:
         df["fair_value"] = fv.median(axis=1, skipna=True)
         df["upside_pct"] = 100 * (df["fair_value"] / df["price"] - 1)
         df["analyst_upside_pct"] = 100 * (df["analyst_target"] / df["price"] - 1)
+
+    def _earnings(self, df: pd.DataFrame, funds: dict[str, dict]):
+        """Next results date and the trading sessions before it (0 = the report
+        lands on the current or next session). A report inside the 10-15 session
+        holding window is a gap risk that the price model can't see."""
+        cal = self.m.cal
+        today = cal.now().date()
+        upcoming = cal.next_trading_days(today, 40, include_start=True)
+        dates, sessions = [], []
+        for s in df.index:
+            f = funds.get(s) or {}
+            ds = []
+            for k in ("earningsTimestampStart", "earningsTimestamp", "earningsTimestampEnd"):
+                try:
+                    if f.get(k):
+                        ds.append(pd.Timestamp(int(f[k]), unit="s", tz="UTC").tz_convert(cal.tz).date())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            ds = [d for d in ds if d >= today]
+            if not ds or min(ds) > upcoming[-1]:
+                dates.append(min(ds).isoformat() if ds else None), sessions.append(None)
+                continue
+            d = min(ds)
+            dates.append(d.isoformat()), sessions.append(sum(1 for x in upcoming if x < d))
+        df["earnings_date"] = dates
+        df["earnings_in_sessions"] = sessions
 
     def _score(self, df: pd.DataFrame, ml_skill: float = 1.0):
         value = (0.5 * _pct_rank(df["upside_pct"]) + 0.25 * _pct_rank(df["pe"] / df["sector_pe"], False)
@@ -260,7 +300,7 @@ class Screener:
         point-in-time on free data, so only the price-based ML component is
         tested here; that limitation is reported in the result."""
         if getattr(self, "_panel_cache", None) is None:
-            prices, _, mkt = self._load()
+            prices, _, mkt = self.load()
             self._panel_cache = self._panel(prices, mkt)
         panel = self._panel_cache
         dates = np.sort(panel.index.unique())
@@ -268,6 +308,7 @@ class Screener:
         model, meta, trained_i = None, None, -10**9
         rets, bench, hits, picks_log = [], [], [], []
         for i in range(start_i, len(dates) - h, h):
+            COMPUTE.service()
             d = dates[i]
             if i - trained_i >= retrain_every:
                 model, meta = self._fit(panel, end_date=dates[i - h], h=h)
@@ -280,25 +321,25 @@ class Screener:
             pred = model.predict(day[meta["features"]])
             day = day.assign(pred=pred).sort_values("pred", ascending=False)
             top = day.head(top_n)
-            r = float(np.expm1(top[f"raw{h}"]).mean()) - COST_ROUND_TRIP
+            r = float(np.expm1(top[f"raw{h}"]).mean()) - self.cost
             b = float(np.expm1(day[f"raw{h}"]).mean())
             rets.append(r), bench.append(b), hits.append(float((top[f"raw{h}"] > day[f"raw{h}"].median()).mean()))
             picks_log.append({"date": str(pd.Timestamp(d).date()), "picks": list(top["sym"]), "ret": r, "bench": b})
         if not rets:
             return {"error": "not enough history"}
         rets, bench = np.array(rets), np.array(bench)
-        years = len(rets) * h / 250
+        years = len(rets) * h / self.m.days_per_year
         eq, beq = np.cumprod(1 + rets), np.cumprod(1 + bench)
         res = {
             "horizon_days": h, "top_n": top_n, "periods": int(len(rets)),
             "start": picks_log[0]["date"], "end": picks_log[-1]["date"],
             "strategy_cagr": float(eq[-1] ** (1 / years) - 1), "benchmark_cagr": float(beq[-1] ** (1 / years) - 1),
-            "strategy_sharpe": float(rets.mean() / rets.std() * math.sqrt(250 / h)) if rets.std() else 0,
-            "benchmark_sharpe": float(bench.mean() / bench.std() * math.sqrt(250 / h)) if bench.std() else 0,
+            "strategy_sharpe": float(rets.mean() / rets.std() * math.sqrt(self.m.days_per_year / h)) if rets.std() else 0,
+            "benchmark_sharpe": float(bench.mean() / bench.std() * math.sqrt(self.m.days_per_year / h)) if bench.std() else 0,
             "win_rate_vs_benchmark": float((rets > bench).mean()),
             "pick_beats_median_rate": float(np.mean(hits)),
             "max_drawdown": float((eq / np.maximum.accumulate(eq) - 1).min()),
-            "cost_round_trip": COST_ROUND_TRIP,
+            "cost_round_trip": self.cost, "market": self.m.id, "universe_name": self.m.universe_name,
             "equity_curve": [{"date": p["date"], "strategy": float(e), "benchmark": float(b)} for p, e, b in zip(picks_log, eq, beq)],
             "recent_picks": picks_log[-5:],
             "note": "Tests the price/ML ranking only (fundamentals on free data are not point-in-time). "

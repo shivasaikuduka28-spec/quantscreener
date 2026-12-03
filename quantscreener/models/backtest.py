@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from ..compute import COMPUTE
 from .forecaster import MultiHorizonForecaster, vol_estimate
 
 
@@ -16,6 +17,7 @@ def walk_forward(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, h
     n = len(close)
     start = min_train
     while start < n - horizon:
+        COMPUTE.service()  # one fold at a time: urgent work can run in between
         end = min(start + step, n - horizon)
         tr_close = close.iloc[: start - horizon]  # purge: targets must be known at `start`
         m = MultiHorizonForecaster([horizon], bars_per_year, halflife, val_frac=0.25)

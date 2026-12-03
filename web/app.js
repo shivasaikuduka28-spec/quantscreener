@@ -1,7 +1,10 @@
 /* QuantScreener dashboard. Plain JS + TradingView lightweight-charts (Apache-2.0). */
 "use strict";
 const LC = window.LightweightCharts;
-const IST = 19800; // lightweight-charts renders UTC; shift so the axis reads in IST
+// The selected market's labels and formats (replaced from /api/markets on load).
+let MK = { id: "IN", name: "India", exchange: "NSE", index_symbol: "^NSEI", index_name: "Nifty 50", currency_symbol: "₹",
+  locale: "en-IN", tz: "Asia/Kolkata", tz_label: "IST", has_options: true, bars_per_session: 75 };
+let MARKETS = [];
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const C = {
   surface: css("--surface-1"), text: css("--text-secondary"), grid: css("--grid"), axis: css("--axis"),
@@ -14,14 +17,32 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (x) => (x === null || x === undefined || Number.isNaN(Number(x))) ? null : Number(x);
 const fmt = (x, d) => { x = num(x); if (x === null) return "–"; if (d === undefined) d = Math.abs(x) < 1000 ? 2 : 0;
-  return x.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }); };
+  return x.toLocaleString(MK.locale, { minimumFractionDigits: d, maximumFractionDigits: d }); };
 const pct = (x, d = 2) => { x = num(x); return x === null ? "–" : `${x >= 0 ? "+" : ""}${x.toFixed(d)}%`; };
 const pp = (x) => { x = num(x); return x === null ? "–" : `${Math.round(100 * x)}%`; };
 const cls = (x) => (num(x) === null ? "muted" : x > 0 ? "up" : x < 0 ? "down" : "muted");
-const inr = (x, d = 0) => { x = num(x); return x === null ? "–" : `${x < 0 ? "−" : ""}₹${fmt(Math.abs(x), d)}`; };
-const when = (iso, withDate = true) => iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata",
+const money = (x, d = 0, cur = MK.currency_symbol) => { x = num(x); return x === null ? "–" : `${x < 0 ? "−" : ""}${cur}${fmt(Math.abs(x), d)}`; };
+const inr = (x, d = 0) => money(x, d, "₹"); // options and FII/DII flows are India-only
+const when = (iso, withDate = true, m = MK) => iso ? new Date(iso).toLocaleString(m.locale, { timeZone: m.tz,
   ...(withDate ? { day: "numeric", month: "short" } : {}), hour: "numeric", minute: "2-digit" }) : "–";
-const istDate = (t) => new Date((t + IST) * 1000).toISOString().slice(0, 10);
+// lightweight-charts draws UTC; shift each timestamp by the exchange's UTC offset
+// at that instant, so axes read in IST or ET (with US daylight saving).
+const tzParts = {}, offCache = new Map();
+function tzOffset(t, tz = MK.tz) {
+  const key = `${tz}|${Math.floor(t / 3600)}`; // offsets only change on the hour
+  let v = offCache.get(key);
+  if (v === undefined) {
+    tzParts[tz] ??= new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const p = Object.fromEntries(tzParts[tz].formatToParts(new Date(t * 1000)).map((x) => [x.type, x.value]));
+    v = (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(t) * 1000) / 1000;
+    offCache.set(key, v);
+  }
+  return v;
+}
+const shift = (t) => t + tzOffset(t);
+const localDate = (t) => new Date(shift(t) * 1000).toISOString().slice(0, 10);
+const mq = (path) => `${path}${path.includes("?") ? "&" : "?"}market=${encodeURIComponent(MK.id)}`;
 
 async function api(path, opts) {
   const r = await fetch(path, opts);
@@ -100,7 +121,7 @@ function ensureCharts() {
   bindReadout(charts.daily, $("ro-daily"));
 }
 
-/* ---------------- Nifty view ---------------- */
+/* ---------------- Index forecast view ---------------- */
 function tile(el, row) {
   if (!row) { el.innerHTML = ""; return; }
   el.innerHTML = `
@@ -110,23 +131,23 @@ function tile(el, row) {
     <div class="prob"><span>P(up) ${pp(row.p_up)}</span><span class="meter" role="img" aria-label="Probability up ${pp(row.p_up)}"><span style="width:${100 * row.p_up}%"></span></span></div>`;
 }
 
-function renderNifty(fc, cues, flows, news) {
+function renderIndex(fc, cues, flows, news) {
   ensureCharts();
-  const spotCue = (cues || []).find((c) => c.symbol === "^NSEI");
+  const spotCue = (cues || []).find((c) => c.symbol === MK.index_symbol);
   $("spot").textContent = fmt(fc.spot, 1);
-  if (spotCue) { $("spot-delta").textContent = pct(spotCue.change_pct); $("spot-delta").className = `delta ${cls(spotCue.change_pct)}`; }
-  $("spot-meta").textContent = `Last bar ${when(fc.last_bar)} IST`;
+  $("spot-delta").textContent = spotCue ? pct(spotCue.change_pct) : ""; $("spot-delta").className = `delta ${cls(spotCue?.change_pct)}`;
+  $("spot-meta").textContent = `Last bar ${when(fc.last_bar)} ${MK.tz_label}`;
   const rows = fc.headline?.rows || [];
   ["h0", "h1", "h2"].forEach((id, i) => tile($(id), rows[i]));
 
   if (fc.intraday) {
-    const cand = fc.intraday.history.map((b) => ({ time: b.t + IST, open: b.o, high: b.h, low: b.l, close: b.c }));
-    const path = fc.intraday.path.map((p) => ({ ...p, t: p.t + IST }));
+    const cand = fc.intraday.history.map((b) => ({ time: shift(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
+    const path = fc.intraday.path.map((p) => ({ ...p, t: shift(p.t) }));
     setForecast(charts.intraday, cand, path, "t");
     fitOnce(charts.intraday, $("chart-intraday"));
   }
   if (fc.daily) {
-    const cand = fc.daily.history.map((b) => ({ time: istDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
+    const cand = fc.daily.history.map((b) => ({ time: localDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
     const path = fc.daily.path.map((p) => ({ ...p, d: p.date }));
     setForecast(charts.daily, cand, path, "d");
     fitOnce(charts.daily, $("chart-daily"));
@@ -146,11 +167,12 @@ function renderNifty(fc, cues, flows, news) {
 
   $("tbl-cues").innerHTML = `<thead><tr><th>Market</th><th>Last</th><th>Change</th></tr></thead><tbody>` + (cues || []).map((c) =>
     `<tr><td>${esc(c.name)}</td><td>${fmt(c.price)}</td><td class="${cls(c.change_pct)}">${pct(c.change_pct)}</td></tr>`).join("") + "</tbody>";
+  $("flows").hidden = MK.id !== "IN";
   $("flows").textContent = flows ? `FII net ${inr(flows.fii_net)} cr · DII net ${inr(flows.dii_net)} cr (${flows.date || "latest"})` : "FII/DII flows unavailable";
   if (news) {
     const s = news.sentiment;
     $("sent-sub").innerHTML = `Aggregate sentiment <b class="${cls(s.score)}">${s.score >= 0 ? "+" : ""}${s.score.toFixed(2)}</b> (−1 to +1, confidence ${pp(s.confidence)}, ${s.n} headlines). It nudges the 1-day median by up to 0.15σ.`;
-    $("brief").textContent = news.brief ? `${news.brief.text}\n\n— ${news.brief.by}, ${when(news.brief.at, false)} IST` :
+    $("brief").textContent = news.brief ? `${news.brief.text}\n\n— ${news.brief.by}, ${when(news.brief.at, false)} ${MK.tz_label}` :
       "Add XAI_API_KEY to .env for a live Grok market brief (web + X search). The top headlines are below.\n\n" +
       news.items.slice(0, 6).map((i) => `• ${i.title}`).join("\n");
   }
@@ -193,19 +215,28 @@ function renderOptions(o) {
 /* ---------------- Screener ---------------- */
 let screen = null, sortKey = "score", sortDir = -1;
 const SIG = { "Strong buy candidate": "good", "Buy candidate": "good", "Hold / watch": "off", "Avoid": "crit" };
-const sigTag = (s) => `<span class="tag"><span class="dot ${SIG[s] === "good" ? "good" : SIG[s] === "crit" ? "" : "off"}" style="${SIG[s] === "crit" ? "background:var(--critical)" : ""}"></span>${esc(s)}</span>`;
+const sigTag = (s, short = false) => `<span class="tag" title="${esc(s)}"><span class="dot ${SIG[s] === "good" ? "good" : SIG[s] === "crit" ? "" : "off"}" style="${SIG[s] === "crit" ? "background:var(--critical)" : ""}"></span>${esc(short ? String(s).replace(/ candidate$/, "") : s)}</span>`;
 const COLS = [
   ["symbol", "Stock", "l"], ["sector", "Sector", "l"], ["price", "Price"], ["score", "Score"], ["signal", "Signal", "l"],
-  ["score_value", "Value"], ["score_quality", "Quality"], ["score_momentum", "Momentum"], ["score_ml", "ML"],
+  ["earnings_in_sessions", "Results", "l"], ["score_value", "Value"], ["score_quality", "Quality"], ["score_momentum", "Momentum"], ["score_ml", "ML"],
   ["fair_value", "Fair value"], ["upside_pct", "Upside"], ["pe", "P/E"], ["pred_ret_10d", "10d forecast"], ["p_up_10d", "P(up) 10d"],
   ["entry_low", "Buy zone"], ["target_10d", "Target 10d"], ["stop_loss", "Stop"], ["reward_risk", "Reward/risk"],
 ];
+const results = (r) => {
+  if (!r.earnings_date) return '<span class="muted">–</span>';
+  const n = r.earnings_in_sessions, d = new Date(r.earnings_date + "T12:00:00Z").toLocaleDateString(MK.locale, { day: "numeric", month: "short", timeZone: "UTC" });
+  if (n === null || n === undefined) return `<span class="muted">${esc(d)}</span>`;
+  const label = n === 0 ? "next session" : `in ${n} session${n === 1 ? "" : "s"}`;
+  const sub = `<br><span class="muted" style="font-size:11px">${label}</span>`;
+  return n <= 15 ? `<span title="Results inside the 10–15 session holding window: expect a gap"><span class="dot warn" style="margin-right:6px"></span>${esc(d)}${sub}</span>`
+    : `<span class="muted">${esc(d)}</span>${sub}`;
+};
 function renderScreener(data) {
   if (data) {
     screen = data;
     const m = data.model?.["10"];
-    $("scr-sub").innerHTML = `Score = value 30% · quality 20% · momentum 20% · ML forecast 30%, with the ML weight scaled by its validated skill ` +
-      `(${m ? `cross-sectional IC ${fmt(m.val_ic, 3)}, edge used ${pp(m.shrink)}` : "not trained"}). Updated ${when(data.generated_at, false)} IST. Click a row for the full analysis.`;
+    $("scr-sub").innerHTML = `${data.rows.length} ${esc(data.universe_name || "stocks")}, prices in ${esc(MK.currency_symbol)}. Score = value 30% · quality 20% · momentum 20% · ML forecast 30%, with the ML weight scaled by its validated skill ` +
+      `(${m ? `cross-sectional IC ${fmt(m.val_ic, 3)}, edge used ${pp(m.shrink)}` : "not trained"}). A results date inside the holding window is flagged. Updated ${when(data.generated_at, false)} ${MK.tz_label}. Click a row for the full analysis.`;
     const fill = (sel, vals) => { const cur = sel.value; sel.innerHTML = sel.options[0].outerHTML + [...new Set(vals)].sort().map((v) => `<option>${esc(v)}</option>`).join(""); sel.value = cur; };
     fill($("scr-signal"), data.rows.map((r) => r.signal));
     fill($("scr-sector"), data.rows.map((r) => r.sector));
@@ -217,8 +248,8 @@ function renderScreener(data) {
   rows = rows.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; if (x === y) return 0; if (x === null || x === undefined) return 1; if (y === null || y === undefined) return -1; return (x > y ? 1 : -1) * sortDir; });
   $("tbl-screener").innerHTML = `<thead><tr>${COLS.map(([k, n, a]) => `<th class="sortable ${a || ""}" data-k="${k}">${n}${k === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr></thead><tbody>` +
     rows.map((r) => `<tr tabindex="0" data-sym="${esc(r.symbol)}">
-      <td><b>${esc(r.symbol)}</b><br><span class="muted" style="font-size:11px">${esc(String(r.name).slice(0, 28))}</span></td><td class="l">${esc(r.sector)}</td>
-      <td>${fmt(r.price)}</td><td><b>${fmt(r.score, 1)}</b></td><td class="l">${sigTag(r.signal)}</td>
+      <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td class="l wrap">${esc(r.sector)}</td>
+      <td>${fmt(r.price)}</td><td><b>${fmt(r.score, 1)}</b></td><td class="l">${sigTag(r.signal, true)}</td><td class="l">${results(r)}</td>
       <td>${fmt(r.score_value, 0)}</td><td>${fmt(r.score_quality, 0)}</td><td>${fmt(r.score_momentum, 0)}</td><td>${fmt(r.score_ml, 0)}</td>
       <td>${fmt(r.fair_value)}</td><td class="${cls(r.upside_pct)}">${pct(r.upside_pct, 1)}</td><td>${fmt(r.pe, 1)}</td>
       <td class="${cls(r.pred_ret_10d)}">${pct(100 * (r.pred_ret_10d ?? 0), 2)}</td><td>${pp(r.p_up_10d)}</td>
@@ -234,6 +265,21 @@ $("tbl-screener").addEventListener("keydown", (e) => { const tr = e.target.close
 
 /* ---------------- Stock drawer ---------------- */
 let stockChart = null, currentSym = null;
+/* The stock model forecasts horizons 1, 2, 5, 10 and 15 sessions; fill the sessions
+   in between (log-linear) so the cone spans its true width on the time axis. */
+function sessionPath(fc, spot, lastDate, sessions = []) {
+  const hs = Object.keys(fc).map(Number).sort((a, b) => a - b);
+  if (!hs.length || !spot || !lastDate) return [];
+  const Q = ["q05", "q25", "q50", "q75", "q95"];
+  const at = (h) => (h === 0 ? Object.fromEntries(Q.map((q) => [q, spot])) : fc[String(h)]);
+  const knots = [0, ...hs], out = [];
+  for (let k = 1; k <= hs[hs.length - 1]; k++) {
+    const hi = knots.find((h) => h >= k), lo = knots[knots.indexOf(hi) - 1] ?? hi;
+    const w = hi === lo ? 1 : (k - lo) / (hi - lo), a = at(lo), b = at(hi);
+    out.push({ d: sessions[k - 1] || addBusinessDays(lastDate, k), ...Object.fromEntries(Q.map((q) => [q, Math.exp((1 - w) * Math.log(a[q]) + w * Math.log(b[q]))])) });
+  }
+  return out;
+}
 function addBusinessDays(dateStr, n) {
   const d = new Date(dateStr + "T00:00:00Z");
   while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) n--; }
@@ -256,32 +302,36 @@ async function openStock(sym) {
   $("d-title").textContent = sym; $("d-sub").textContent = "Training this stock's forecast model… (a few seconds the first time)";
   $("d-report-body").innerHTML = '<span class="muted">Not generated yet.</span>';
   let d;
-  try { d = await api(`/api/stock/${encodeURIComponent(sym)}`); } catch (e) { $("d-sub").textContent = `Failed to load: ${e.message}`; return; }
+  try { d = await api(mq(`/api/stock/${encodeURIComponent(sym)}`)); } catch (e) { $("d-sub").textContent = `Failed to load: ${e.message}`; return; }
+  if (sym !== currentSym) return; // the user opened another stock meanwhile
   if (d.error) { $("d-sub").textContent = d.error; return; }
   const f = d.fundamentals || {}, r = d.screen || {};
   $("d-title").textContent = `${sym} · ${f.longName || ""}`;
-  $("d-sub").textContent = `${f.sector || r.sector || ""} ${f.industry ? "· " + f.industry : ""} · news sentiment ${d.news_sentiment.score.toFixed(2)} (${d.news_sentiment.n} items)`;
+  $("d-sub").textContent = `${f.sector || r.sector || ""} ${f.industry ? "· " + f.industry : ""} · ${MK.name}, prices in ${MK.currency_symbol} · news sentiment ${d.news_sentiment.score.toFixed(2)} (${d.news_sentiment.n} items)` +
+    (r.earnings_date ? ` · next results ${r.earnings_date}${r.earnings_in_sessions !== null && r.earnings_in_sessions !== undefined ? ` (${r.earnings_in_sessions} sessions)` : ""}` : "");
   const t = (label, value, meta = "") => `<div class="card tile"><div class="label">${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
   const fc10 = d.forecast?.["10"], fc15 = d.forecast?.["15"];
   $("d-tiles").innerHTML =
     t("Composite score", r.score !== undefined ? fmt(r.score, 1) : "–", r.signal ? sigTag(r.signal) : "") +
     t("Fair value", fmt(r.fair_value), `${pct(r.upside_pct, 1)} vs price ${fmt(r.price)}`) +
-    t("10-session forecast", fc10 ? fmt(fc10.q50) : "–", fc10 ? `90%: ${fmt(fc10.q05)}–${fmt(fc10.q95)} · P(up) ${pp(fc10.p_up)}${fc10.shrink === 0 ? " · no proven edge" : ""}` : "") +
+    t("10-session forecast", fc10 ? fmt(fc10.q50) : "–", (fc10 ? `This stock's own model: 90% ${fmt(fc10.q05)}–${fmt(fc10.q95)} · P(up) ${pp(fc10.p_up)}${fc10.shrink === 0 ? " · no proven edge" : ""}` : "") +
+      (r.pred_ret_10d !== undefined && r.pred_ret_10d !== null ? `<br>Screener model: ${pct(100 * r.pred_ret_10d, 2)} · P(up) ${pp(r.p_up_10d)}` : "")) +
     t("Trade plan", r.entry_low ? `${fmt(r.entry_low)}–${fmt(r.entry_high)}` : "–", r.target_10d ? `Target ${fmt(r.target_10d)} · stop ${fmt(r.stop_loss)} · R/R ${fmt(r.reward_risk, 2)}` : "");
   if (!stockChart) { stockChart = makeChart($("chart-stock"), { timeVisible: false }); bindReadout(stockChart, $("ro-stock")); }
-  const cand = d.history.map((b) => ({ time: istDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
+  const cand = d.history.map((b) => ({ time: localDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
   const lastDate = cand[cand.length - 1]?.time;
-  const path = Object.entries(d.forecast || {}).map(([h, x]) => ({ ...x, d: addBusinessDays(lastDate, Number(h)) })).sort((a, b) => (a.d > b.d ? 1 : -1));
+  const path = sessionPath(d.forecast || {}, cand[cand.length - 1]?.close, lastDate, d.next_sessions);
   setForecast(stockChart, cand, path, "d");
-  stockChart.chart.timeScale().setVisibleLogicalRange({ from: cand.length - 130, to: cand.length + path.length + 3 });
-  const F = [["Market cap", f.marketCap, (x) => "₹" + fmt(x / 1e7, 0) + " cr"], ["P/E (TTM)", f.trailingPE, (x) => fmt(x, 1)], ["Forward P/E", f.forwardPE, (x) => fmt(x, 1)],
+  stockChart.chart.timeScale().setVisibleLogicalRange({ from: cand.length - 110, to: cand.length + path.length + 2 });
+  const mcap = (x) => MK.id === "IN" ? `₹${fmt(x / 1e7, 0)} cr` : x >= 1e12 ? `$${fmt(x / 1e12, 2)}T` : `$${fmt(x / 1e9, 1)}B`;
+  const F = [["Market cap", f.marketCap, mcap], ["P/E (TTM)", f.trailingPE, (x) => fmt(x, 1)], ["Forward P/E", f.forwardPE, (x) => fmt(x, 1)],
     ["Price / book", f.priceToBook, (x) => fmt(x, 2)], ["EV / EBITDA", f.enterpriseToEbitda, (x) => fmt(x, 1)], ["ROE", f.returnOnEquity, pp], ["Net margin", f.profitMargins, pp],
     ["Operating margin", f.operatingMargins, pp], ["Debt / equity", f.debtToEquity, (x) => fmt(x, 0)], ["Revenue growth", f.revenueGrowth, pp], ["Earnings growth", f.earningsGrowth, pp],
     ["Dividend yield", f.dividendYield, (x) => fmt(x, 2) + "%"], ["Beta", f.beta, (x) => fmt(x, 2)], ["Analyst target", f.targetMeanPrice, (x) => fmt(x)],
     ["Analysts", f.numberOfAnalystOpinions, (x) => fmt(x, 0)], ["52-week range", f.fiftyTwoWeekLow, () => `${fmt(f.fiftyTwoWeekLow)}–${fmt(f.fiftyTwoWeekHigh)}`]];
   $("d-fund").innerHTML = F.filter(([, v]) => v !== undefined && v !== null).map(([n, v, g]) => `<div><span>${n}</span>${g(v)}</div>`).join("") +
     (d.summary ? `<div style="grid-column:1/-1"><span>Business</span>${esc(d.summary.slice(0, 600))}</div>` : "");
-  if (d.report) $("d-report-body").innerHTML = md(d.report.text) + `<p class="muted">Written by ${esc(d.report.by)}, ${when(d.report.generated_at)} IST</p>`;
+  if (d.report) $("d-report-body").innerHTML = md(d.report.text) + `<p class="muted">Written by ${esc(d.report.by)}, ${when(d.report.generated_at)} ${MK.tz_label}</p>`;
   $("d-news").innerHTML = newsList(d.news) || '<div class="empty">No recent headlines matched this stock.</div>';
 }
 function closeDrawer() { $("drawer").classList.remove("open"); $("drawer-bg").classList.remove("open"); }
@@ -290,7 +340,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawe
 $("d-report").onclick = async () => {
   if (!currentSym) return;
   $("d-report-body").innerHTML = '<span class="muted">Writing report… this can take up to a minute with an LLM.</span>';
-  try { const r = await api(`/api/stock/${encodeURIComponent(currentSym)}/report`, { method: "POST" });
+  try { const r = await api(mq(`/api/stock/${encodeURIComponent(currentSym)}/report`), { method: "POST" });
     $("d-report-body").innerHTML = md(r.text) + `<p class="muted">Written by ${esc(r.by)}</p>`; }
   catch (e) { $("d-report-body").textContent = `Failed: ${e.message}`; }
 };
@@ -308,13 +358,14 @@ function renderNews(n) {
 }
 function renderAlerts(a, channels) {
   $("alert-sub").textContent = `Delivery channels: ${(channels || ["browser"]).join(", ")}. Configure ntfy / Telegram / email / webhook in .env.`;
-  $("tbl-alerts").innerHTML = `<thead><tr><th>Time (IST)</th><th class="l">Type</th><th class="l">Alert</th><th class="l">Delivered</th></tr></thead><tbody>` +
-    (a || []).map((x) => `<tr><td>${when(x.created)}</td><td class="l">${esc(x.kind)}</td>
+  const meta = (id) => MARKETS.find((m) => m.id === id) || MK;
+  $("tbl-alerts").innerHTML = `<thead><tr><th>Time</th><th class="l">Market</th><th class="l">Type</th><th class="l">Alert</th><th class="l">Delivered</th></tr></thead><tbody>` +
+    (a || []).map((x) => `<tr><td>${when(x.created, true, meta(x.market))} ${esc(meta(x.market).tz_label)}</td><td class="l">${esc(x.market ? meta(x.market).name : "–")}</td><td class="l">${esc(x.kind)}</td>
       <td class="l" style="white-space:normal"><b>${esc(x.title)}</b><br><span class="muted">${esc(x.body)}</span></td><td class="l">${esc(x.delivered)}</td></tr>`).join("") + "</tbody>";
 }
 let sbtChart = null;
 function renderBacktests(bt, track) {
-  const res = bt?.nifty?.results;
+  const res = bt?.index?.results;
   if (res) {
     const rows = Object.entries(res).filter(([, v]) => !v.error);
     $("tbl-bt").innerHTML = `<thead><tr><th>Test</th><th>Predictions</th><th>Hit rate</th><th>Hit rate when confident</th><th>Confident share</th>
@@ -350,31 +401,70 @@ function renderBacktests(bt, track) {
 
 /* ---------------- status, loading, live updates ---------------- */
 function renderStatus(st) {
-  const open = st.market_open;
+  if (st.markets) { MARKETS = st.markets; renderSwitch(); }
+  const me = MARKETS.find((m) => m.id === MK.id);
+  const open = me ? me.open : st.market_open;
   $("mkt-dot").className = `dot ${st.status === "ok" ? (open ? "good" : "off") : "warn"}`;
-  $("mkt-label").textContent = st.status === "ok" ? (open ? "Market open" : "Market closed") : st.status === "refreshing" ? "Refreshing…" : "Warming up models…";
+  $("mkt-label").textContent = st.status === "ok" ? `${MK.exchange} ${open ? "open" : "closed"}` : st.status === "refreshing" ? "Refreshing…" : st.status === "error" ? "Refresh failed, retrying" : "Warming up models…";
   $("src-label").textContent = st.data_mode ? `Data: ${st.data_mode}${st.llm?.grok ? " · Grok on" : ""}${st.llm?.claude ? " · Claude on" : ""}` : "";
-  $("upd-label").textContent = st.updated_at ? `Updated ${when(st.updated_at, false)} IST` + (st.next_refresh ? ` · next ${when(st.next_refresh, false)}` : "") : "";
+  $("upd-label").textContent = st.updated_at ? `Updated ${when(st.updated_at, false)} ${MK.tz_label}` + (st.next_refresh ? ` · next ${when(st.next_refresh, false)}` : "") : "";
   if (st.disclaimer) $("disclaimer").textContent = st.disclaimer;
 }
 
-let loading = false;
-async function loadAll() {
-  if (loading) return; loading = true;
+/* ---------------- market switch ---------------- */
+function renderSwitch() {
+  $("mkt-switch").innerHTML = MARKETS.map((m) => `<button class="seg" data-m="${esc(m.id)}" aria-pressed="${m.id === MK.id}"
+    title="${esc(m.exchange)} ${m.open ? "open" : "closed"} · ${esc(m.open_time)}–${esc(m.close_time)} ${esc(m.tz_label)}">
+    <span class="dot ${m.open ? "good" : "off"}" aria-hidden="true"></span>${esc(m.id === "IN" ? "India" : m.id)} · ${esc(m.index_name)}</button>`).join("");
+}
+function applyMarket(m) {
+  MK = m;
+  localStorage.setItem("qs.market", m.id);
+  const u = new URL(location.href); u.searchParams.set("market", m.id); history.replaceState(null, "", u);
+  document.title = `QuantScreener · ${m.index_name}`;
+  $("tab-index").textContent = `${m.index_name} forecast`;
+  $("tab-options").hidden = !m.has_options;
+  $("spot-label").textContent = m.index_name;
+  $("h-intraday").textContent = `Intraday: last 3 sessions and the next ${m.bars_per_session} five-minute bars`;
+  $("cues-sub").textContent = m.cues_blurb || "";
+  $("scr-title").textContent = `Equity screener, ${m.universe_name}: best risk-reward for the next 10–15 sessions`;
+  $("news-title").textContent = `${m.name} market news`;
+  $("bt-title").textContent = `${m.index_name} walk-forward backtests`;
+  $("flows").hidden = m.id !== "IN";
+  if (!m.has_options && document.querySelector('.tab.active')?.dataset.view === "options") $("tab-index").click();
+  screen = null; ["scr-q", "scr-signal", "scr-sector"].forEach((id) => { $(id).value = ""; });
+  for (const ch of [charts.intraday, charts.daily, sbtChart, stockChart]) if (ch) ch.fitted = false;
+  renderSwitch();
+}
+$("mkt-switch").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-m]"); if (!b || b.dataset.m === MK.id) return;
+  const m = MARKETS.find((x) => x.id === b.dataset.m); if (!m) return;
+  closeDrawer(); applyMarket(m); loadAll(true);
+});
+
+let loading = false, again = false, warmTimer = null;
+async function loadAll(force = false) {
+  if (loading) { again = again || force; return; }
+  loading = true; clearTimeout(warmTimer);
+  const id = MK.id;
   document.querySelector("main").classList.add("stale"); // hold the previous render, no skeleton flash
   try {
-    const st = await api("/api/status"); renderStatus(st);
-    if (st.status !== "ok" && !st.updated_at) { setTimeout(() => { loading = false; loadAll(); }, 4000); return; }
+    const st = await api(mq("/api/status")); renderStatus(st);
+    if (st.status !== "ok" && !st.updated_at) { warmTimer = setTimeout(() => loadAll(), 4000); return; }
     const [fc, opt, mkt, news, alerts, bt, track] = await Promise.all([
-      api("/api/nifty/forecast"), api("/api/options"), api("/api/market"), api("/api/news"), api("/api/alerts"),
-      api("/api/backtests"), api("/api/track-record")]);
-    renderNifty(fc, mkt.cues, mkt.flows, news); renderOptions(opt); renderNews(news); renderAlerts(alerts, st.channels); renderBacktests(bt, track);
-    try { renderScreener(await api("/api/screener")); } catch (e) { $("scr-sub").textContent = "Screener is still computing…"; }
+      api(mq("/api/forecast")), MK.has_options ? api(mq("/api/options")) : null, api(mq("/api/market")), api(mq("/api/news")),
+      api("/api/alerts"), api(mq("/api/backtests")), api(mq("/api/track-record"))]);
+    if (id !== MK.id) return; // the user switched markets while this was loading
+    renderIndex(fc, mkt.cues, mkt.flows, news); if (MK.has_options) renderOptions(opt); renderNews(news);
+    renderAlerts(alerts, st.channels); renderBacktests(bt, track);
+    try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
+    catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }
   } catch (e) {
     console.error(e);
   } finally {
     document.querySelector("main").classList.remove("stale");
     loading = false;
+    if (again) { again = false; loadAll(); }
   }
 }
 
@@ -383,9 +473,15 @@ function toast(title, body) {
   el.innerHTML = `<b>${esc(title)}</b>${esc(body)}`; $("toasts").appendChild(el);
   setTimeout(() => el.remove(), 15000);
 }
+async function refreshMarkets() {
+  try { MARKETS = (await api("/api/markets")).markets; renderSwitch(); } catch (e) { /* keep the last state */ }
+}
 function connectStream() {
   const es = new EventSource("/api/stream");
-  es.addEventListener("update", () => loadAll());
+  es.addEventListener("update", (e) => {
+    const d = JSON.parse(e.data || "{}");
+    if (!d.market || d.market === MK.id) loadAll(); else refreshMarkets();
+  });
   es.addEventListener("alert", (e) => {
     const d = JSON.parse(e.data); toast(d.title, d.body);
     if ("Notification" in window && Notification.permission === "granted") new Notification(d.title, { body: d.body });
@@ -398,11 +494,20 @@ document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () 
   document.querySelectorAll("section.view").forEach((s) => s.classList.toggle("active", s.id === `view-${b.dataset.view}`));
   requestAnimationFrame(flushFits);
 }));
-$("btn-refresh").onclick = async () => { $("btn-refresh").disabled = true; try { await api("/api/refresh", { method: "POST" }); await loadAll(); } finally { $("btn-refresh").disabled = false; } };
+$("btn-refresh").onclick = async () => { $("btn-refresh").disabled = true; try { await api(mq("/api/refresh"), { method: "POST" }); await loadAll(); } finally { $("btn-refresh").disabled = false; } };
 $("btn-test").onclick = async () => { const r = await api("/api/alerts/test", { method: "POST" }); toast("Test alert sent", `Delivered via: ${r.delivered.join(", ")}`); };
 $("btn-notify").onclick = async () => {
   if (!("Notification" in window)) { toast("Notifications unavailable", "This browser does not support desktop notifications."); return; }
   const p = await Notification.requestPermission(); toast("Notifications", p === "granted" ? "Desktop notifications enabled." : "Permission was not granted.");
 };
-loadAll(); connectStream();
+async function boot() {
+  try {
+    const r = await api("/api/markets");
+    MARKETS = r.markets;
+    const want = (new URLSearchParams(location.search).get("market") || localStorage.getItem("qs.market") || r.default).toUpperCase();
+    applyMarket(MARKETS.find((m) => m.id === want) || MARKETS.find((m) => m.id === r.default) || MARKETS[0]);
+  } catch (e) { console.error(e); }
+  loadAll(); connectStream();
+}
+boot();
 setInterval(loadAll, 120000); // fallback in case the event stream drops

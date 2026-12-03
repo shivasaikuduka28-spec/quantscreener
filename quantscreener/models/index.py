@@ -1,43 +1,43 @@
-"""Nifty forecasting service: intraday (5-minute) path for the rest of today,
-daily path for the next 10 sessions, and the headline numbers an options
-trader needs: today's close, tomorrow's close, expiry-day range."""
+"""Index forecasting service, one instance per market (Nifty 50 on NSE, S&P 500
+on NYSE): intraday (5-minute) path for the rest of today and the next session,
+daily path for the next 10 sessions, and the headline numbers a trader needs:
+today's close, tomorrow's close, next week. All times are exchange times."""
 from __future__ import annotations
 
 import logging
 import math
 import threading
 import time
-from datetime import datetime
 
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
-from ..data.base import (IST, MARKET_CLOSE, is_market_open, next_trading_days,
-                         now_ist, session_bar_times)
+from ..data.base import Calendar, to_tz
 from ..features import daily_features, intraday_features
-from ..universe import GLOBAL_CUES, INDIA_VIX, NIFTY_INDEX
 from .backtest import walk_forward
 from .forecaster import QUANTILES, MultiHorizonForecaster
 
 log = logging.getLogger(__name__)
 
-INTRADAY_H = [1, 3, 6, 12, 24, 48, 75]
 DAILY_H = [1, 2, 3, 4, 5, 6, 10, 11]
-INTRADAY_BPY = 75 * 250
-DAILY_BPY = 250
 Z90 = norm.ppf(0.95)
 Z50 = norm.ppf(0.75)
 
 
-def future_bar_times(last: pd.Timestamp, n: int) -> list[pd.Timestamp]:
+def intraday_horizons(session_bars: int) -> list[int]:
+    """1 bar to one full session ahead (75 bars on NSE, 78 on NYSE)."""
+    return [1, 3, 6, 12, 24, 48, session_bars]
+
+
+def future_bar_times(last: pd.Timestamp, n: int, cal: Calendar) -> list[pd.Timestamp]:
     out: list[pd.Timestamp] = []
     d = last.date()
-    times = [t for t in session_bar_times(d) if t > last]
+    times = [t for t in cal.session_bar_times(d) if t > last]
     while len(out) < n:
         out.extend(times)
-        d = next_trading_days(d, 1)[0]
-        times = list(session_bar_times(d))
+        d = cal.next_trading_days(d, 1)[0]
+        times = list(cal.session_bar_times(d))
     return out[:n]
 
 
@@ -73,10 +73,16 @@ def _p_up_from_q(q: dict[float, float]) -> float:
     return float(norm.cdf(med / hw))
 
 
-class NiftyService:
-    def __init__(self, provider, settings):
+class IndexService:
+    def __init__(self, provider, settings, market):
         self.p = provider
         self.s = settings
+        self.m = market
+        self.cal: Calendar = market.cal
+        self.session_bars = self.cal.bars_per_session(5)
+        self.intraday_h = intraday_horizons(self.session_bars)
+        self.daily_bpy = market.days_per_year
+        self.intraday_bpy = self.session_bars * market.days_per_year
         self.intraday_model: MultiHorizonForecaster | None = None
         self.daily_model: MultiHorizonForecaster | None = None
         self.trained_at: dict[str, float] = {}
@@ -84,21 +90,32 @@ class NiftyService:
         self._lock = threading.Lock()
 
     # ---------------- data ----------------
+    def _hist(self, sym: str, interval: str, period: str) -> pd.DataFrame:
+        return to_tz(self.p.history(sym, interval, period), self.cal.tz)
+
     def _daily_inputs(self):
-        nifty = self.p.history(NIFTY_INDEX, "1d", "10y")
-        vix = self.p.history(INDIA_VIX, "1d", "10y")["close"]
+        idx = self._hist(self.m.index_symbol, "1d", "10y")
+        vix = self._hist(self.m.vix_symbol, "1d", "10y")["close"]
         cues = {}
         if not self.s.synthetic:
-            for name in ("S&P 500", "Nasdaq", "Nikkei", "USD/INR", "Brent", "US 10Y"):
-                h = self.p.history(GLOBAL_CUES[name], "1d", "10y")
+            for name in self.m.feature_cues:
+                h = self._hist(self.m.global_cues[name], "1d", "10y")
                 if not h.empty:
                     cues[name] = h["close"]
-        return nifty, vix, cues
+        return idx, vix, cues
 
     def _intraday_inputs(self):
-        bars = self.p.history(NIFTY_INDEX, "5m", "60d")
-        vix = self.p.history(INDIA_VIX, "1d", "1y")["close"]
+        bars = self._hist(self.m.index_symbol, "5m", "60d")
+        vix = self._hist(self.m.vix_symbol, "1d", "1y")["close"]
         return bars, vix
+
+    def inputs(self) -> dict:
+        """Everything train() and forecast() read, fetched in one go (network I/O,
+        so the engine calls this on its own thread and passes the result in)."""
+        return {"daily": self._daily_inputs(), "intraday": self._intraday_inputs()}
+
+    def _ifeat(self, bars: pd.DataFrame, vix: pd.Series) -> pd.DataFrame:
+        return intraday_features(bars, vix, self.cal.open_minute, self.cal.session_minutes)
 
     @staticmethod
     def _vix_on_index(vix: pd.Series, idx: pd.DatetimeIndex) -> pd.Series:
@@ -109,26 +126,28 @@ class NiftyService:
         return pd.Series(pd.Index(idx.date).map(v), index=idx, dtype=float).ffill()
 
     # ---------------- training ----------------
-    def train(self, force: bool = False) -> None:
+    def train(self, force: bool = False, inputs: dict | None = None) -> None:
+        inputs = inputs or {}
         with self._lock:
             now = time.time()
             if force or now - self.trained_at.get("daily", 0) > 6 * 3600:
-                nifty, vix, cues = self._daily_inputs()
-                if len(nifty) > 400:
-                    nifty = self._complete_daily(nifty)
-                    f = daily_features(nifty, vix, cues)
-                    vix_al = self._align_daily(vix, nifty.index)
-                    self.daily_model = MultiHorizonForecaster(DAILY_H, DAILY_BPY, 20).fit(f, nifty["close"], vix_al)
+                idx, vix, cues = inputs.get("daily") or self._daily_inputs()
+                if len(idx) > 400:
+                    idx = self._complete_daily(idx)
+                    f = daily_features(idx, vix, cues)
+                    vix_al = self._align_daily(vix, idx.index)
+                    self.daily_model = MultiHorizonForecaster(DAILY_H, self.daily_bpy, 20).fit(f, idx["close"], vix_al)
                     self.trained_at["daily"] = now
-                    log.info("daily model trained on %d rows", len(nifty))
+                    log.info("%s daily model trained on %d rows", self.m.id, len(idx))
             if force or now - self.trained_at.get("intraday", 0) > 1800:
-                bars, vix = self._intraday_inputs()
+                bars, vix = inputs.get("intraday") or self._intraday_inputs()
                 if len(bars) > 600:
-                    f = intraday_features(bars, vix)
+                    f = self._ifeat(bars, vix)
                     v = self._vix_on_index(vix, bars.index)
-                    self.intraday_model = MultiHorizonForecaster(INTRADAY_H, INTRADAY_BPY, 36).fit(f, bars["close"], v)
+                    self.intraday_model = MultiHorizonForecaster(self.intraday_h, self.intraday_bpy, 36).fit(
+                        f, bars["close"], v)
                     self.trained_at["intraday"] = now
-                    log.info("intraday model trained on %d bars", len(bars))
+                    log.info("%s intraday model trained on %d bars", self.m.id, len(bars))
 
     @staticmethod
     def _align_daily(series: pd.Series, idx: pd.DatetimeIndex) -> pd.Series:
@@ -137,26 +156,28 @@ class NiftyService:
         s = s[~s.index.duplicated(keep="last")]
         return pd.Series(pd.Index(idx.date).map(s), index=idx, dtype=float).ffill()
 
-    @staticmethod
-    def _complete_daily(df: pd.DataFrame) -> pd.DataFrame:
+    def _complete_daily(self, df: pd.DataFrame) -> pd.DataFrame:
         """Drop today's still-forming daily bar while the market is open."""
-        if len(df) and is_market_open() and df.index[-1].date() == now_ist().date():
+        if len(df) and self.cal.is_open() and df.index[-1].date() == self.cal.now().date():
             return df.iloc[:-1]
         return df
 
     # ---------------- forecasting ----------------
-    def forecast(self, news_sentiment: float = 0.0) -> dict:
+    def forecast(self, news_sentiment: float = 0.0, inputs: dict | None = None) -> dict:
+        inputs = inputs or {}
         if self.daily_model is None or self.intraday_model is None:
-            self.train()
-        now = now_ist()
+            self.train(inputs=inputs)
+        now = self.cal.now()
         # Sentiment overlay: |s|<=1 shifts the 1-day median by at most 0.15 sigma.
         # This is a deliberately small, hand-set prior until enough logged
         # sentiment history exists to fit it (see storage.prediction_log).
         news_shift = 0.15 * float(np.clip(news_sentiment, -1, 1))
-        out: dict = {"generated_at": now.isoformat(), "market_open": is_market_open(now),
-                     "data_source": self.p.name, "news_shift_sigma": news_shift}
+        out: dict = {"generated_at": now.isoformat(), "market": self.m.id, "index_name": self.m.index_name,
+                     "symbol": self.m.index_symbol, "market_open": self.cal.is_open(now),
+                     "data_source": self.p.name, "news_shift_sigma": news_shift,
+                     "session_bars": self.session_bars}
 
-        bars, vix = self._intraday_inputs()
+        bars, vix = inputs.get("intraday") or self._intraday_inputs()
         spot = float(bars["close"].iloc[-1]) if len(bars) else None
         out["spot"] = spot
         out["last_bar"] = bars.index[-1].isoformat() if len(bars) else None
@@ -164,15 +185,15 @@ class NiftyService:
         # ---- intraday path -----
         intraday_fc = None
         if self.intraday_model and self.intraday_model.fits and len(bars):
-            f = intraday_features(bars, vix)
+            f = self._ifeat(bars, vix)
             v = self._vix_on_index(vix, bars.index)
             intraday_fc = self.intraday_model.predict_last(f, bars["close"], v, news_shift / 2)
-            n = 75
+            n = self.session_bars
             paths = _interp_paths(intraday_fc, n)
-            times = future_bar_times(bars.index[-1], n)
+            times = future_bar_times(bars.index[-1], n, self.cal)
             out["intraday"] = {
                 "history": [{"t": int(ts.timestamp()), "o": r.open, "h": r.high, "l": r.low, "c": r.close}
-                            for ts, r in bars.tail(75 * 3).iterrows()],
+                            for ts, r in bars.tail(n * 3).iterrows()],
                 "path": [{"t": int(ts.timestamp()), **{f"q{int(q*100):02d}": float(spot * np.exp(paths[q][i])) for q in QUANTILES}}
                          for i, ts in enumerate(times)],
                 "horizons": {str(h): self._fmt(d, spot) for h, d in intraday_fc.items()},
@@ -180,8 +201,8 @@ class NiftyService:
             }
 
         # ---- daily path -----
-        nifty, dvix, cues = self._daily_inputs()
-        complete = self._complete_daily(nifty)
+        idx, dvix, cues = inputs.get("daily") or self._daily_inputs()
+        complete = self._complete_daily(idx)
         if self.daily_model and self.daily_model.fits and len(complete):
             f = daily_features(complete, dvix, cues)
             vix_al = self._align_daily(dvix, complete.index)
@@ -189,12 +210,12 @@ class NiftyService:
             base_close = float(complete["close"].iloc[-1])
             base_date = complete.index[-1].date()
             open_today = out["market_open"]
-            days = next_trading_days(base_date, 10)
+            days = self.cal.next_trading_days(base_date, 10)
             daily_points = []
             today_q = None
             if open_today and intraday_fc and spot:
                 # anchor on the intraday model's view of today's close
-                bars_left = max(1, len([t for t in session_bar_times(now.date()) if t > bars.index[-1]]))
+                bars_left = max(1, len([t for t in self.cal.session_bar_times(now.date()) if t > bars.index[-1]]))
                 ip = _interp_paths(intraday_fc, bars_left)
                 today_q = {q: float(np.log(spot / base_close) + ip[q][-1]) for q in QUANTILES}
             # P(up) is quoted against the live spot (what a trader compares with now)
@@ -210,7 +231,7 @@ class NiftyService:
                     q = self._ret_q_at(dfc, k)
                 daily_points.append({
                     "date": d.isoformat(),
-                    "t": int(datetime.combine(d, MARKET_CLOSE, IST).timestamp()),
+                    "t": int(self.cal.session_close(d).timestamp()),
                     **{f"q{int(qq*100):02d}": float(base_close * np.exp(q[qq])) for qq in QUANTILES},
                     "p_up": _p_up_from_q({qq: v - to_spot for qq, v in q.items()}),
                     "label": "today" if (open_today and k == 1) else None,
@@ -218,7 +239,7 @@ class NiftyService:
             out["daily"] = {
                 "base_date": base_date.isoformat(), "base_close": base_close,
                 "history": [{"t": int(ts.timestamp()), "o": r.open, "h": r.high, "l": r.low, "c": r.close}
-                            for ts, r in nifty.tail(180).iterrows()],
+                            for ts, r in idx.tail(180).iterrows()],
                 "path": daily_points,
                 "skill": self.daily_model.skill_summary(),
             }
@@ -274,22 +295,24 @@ class NiftyService:
     # ---------------- backtests ----------------
     def run_backtests(self) -> dict:
         res = {}
-        nifty, vix, cues = self._daily_inputs()
-        nifty = self._complete_daily(nifty)
-        if len(nifty) > 600:
-            f = daily_features(nifty, vix, cues)
-            v = self._align_daily(vix, nifty.index)
+        idx, vix, cues = self._daily_inputs()
+        idx = self._complete_daily(idx)
+        if len(idx) > 600:
+            f = daily_features(idx, vix, cues)
+            v = self._align_daily(vix, idx.index)
             for h in (1, 2, 5):
-                r = walk_forward(f, nifty["close"], v, h, DAILY_BPY, 20, min_train=500, step=63)
+                r = walk_forward(f, idx["close"], v, h, self.daily_bpy, 20, min_train=500, step=63)
                 r.pop("_frame", None)
                 res[f"daily_h{h}"] = r
         bars, dvix = self._intraday_inputs()
         if len(bars) > 1500:
-            f = intraday_features(bars, dvix)
+            f = self._ifeat(bars, dvix)
             v = self._vix_on_index(dvix, bars.index)
-            for h in (12, 75):
-                r = walk_forward(f, bars["close"], v, h, INTRADAY_BPY, 36, min_train=900, step=375)
+            for h in (12, self.session_bars):
+                r = walk_forward(f, bars["close"], v, h, self.intraday_bpy, 36, min_train=900,
+                                 step=5 * self.session_bars)
                 r.pop("_frame", None)
                 res[f"intraday_h{h}"] = r
-        self.backtests = {"generated_at": now_ist().isoformat(), "results": res}
+        self.backtests = {"generated_at": self.cal.now().isoformat(), "market": self.m.id,
+                          "index_name": self.m.index_name, "results": res}
         return self.backtests

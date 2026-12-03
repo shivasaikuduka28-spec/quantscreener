@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from quantscreener.data.base import is_trading_day, next_trading_days, next_weekly_expiry
 from quantscreener.news.engine import lexicon_sentiment, match_symbols
 from quantscreener.storage import Store
@@ -47,3 +49,75 @@ def test_track_record_scoring(tmp_path):
     st.score_prediction(pend[0]["id"], 102.0)
     tr = st.track_record()["daily"]
     assert tr["n"] == 1 and tr["direction_hit_rate"] == 1.0 and tr["band50_coverage"] == 0.0 and tr["band90_coverage"] == 1.0
+
+
+def test_nyse_calendar_holidays_half_days_and_dst():
+    from datetime import datetime, time
+
+    from quantscreener.data.base import ET, NYSE, nyse_holidays
+
+    assert sorted(d.isoformat() for d in nyse_holidays(2026)) == [
+        "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03",
+        "2026-09-07", "2026-11-26", "2026-12-25"]
+    assert date(2027, 3, 26) in nyse_holidays(2027)          # Good Friday from the Easter rule
+    assert date(2027, 6, 18) in nyse_holidays(2027)          # Juneteenth on a Saturday -> Friday
+    assert NYSE.is_trading_day(date(2027, 12, 31))           # Saturday New Year's Day is not observed
+    # half-day after Thanksgiving: 13:00 close, 42 five-minute bars instead of 78
+    assert NYSE.close_time(date(2026, 11, 27)) == time(13, 0)
+    assert len(NYSE.session_bar_times(date(2026, 11, 27))) == 42 and len(NYSE.session_bar_times(date(2026, 12, 1))) == 78
+    assert not NYSE.is_open(datetime(2026, 11, 27, 13, 30, tzinfo=ET))
+    # the 09:30 ET open is 13:30 UTC in summer and 14:30 UTC in winter
+    assert NYSE.session_bar_times(date(2026, 7, 1))[0].tz_convert("UTC").hour == 13
+    assert NYSE.session_bar_times(date(2026, 12, 1))[0].tz_convert("UTC").hour == 14
+    assert NYSE.next_trading_days(date(2026, 11, 25), 2) == [date(2026, 11, 27), date(2026, 11, 30)]
+    assert NYSE.is_open(datetime(2026, 12, 3, 15, 59, tzinfo=ET)) and not NYSE.is_open(datetime(2026, 12, 3, 16, 1, tzinfo=ET))
+
+
+def test_us_news_rules_and_tickers():
+    assert lexicon_sentiment("Apple cuts revenue guidance, stock slides", "US") < -0.3
+    assert lexicon_sentiment("Microsoft raises full-year outlook", "US") > 0.3
+    # rising oil hurts India (an importer) much more than the S&P 500
+    t = "Oil prices rise on supply worries"
+    assert lexicon_sentiment(t, "IN") < -0.3 and abs(lexicon_sentiment(t, "US")) < 0.25
+    assert set(match_symbols("Shares of $NVDA and (NASDAQ: AMD) rally; NYSE:KO flat", "US")) == {"NVDA", "AMD", "KO"}
+    assert set(match_symbols("Nvidia and Berkshire lead; META, TSLA lag", "US")) == {"NVDA", "BRK-B", "META", "TSLA"}
+    assert match_symbols("Now is the time to buy LOW and sell high", "US") == []
+    assert match_symbols("A meta-analysis of start-ups", "US") == []
+    assert match_symbols("Student visa rules tighten", "US") == []
+
+
+def test_compute_queue_runs_urgent_work_inside_long_jobs():
+    """All model fits share one thread (see compute.py). A long background job
+    yields at COMPUTE.service() to queued work that is more urgent, most urgent
+    first; nested calls run inline; errors reach the caller."""
+    import threading
+
+    from quantscreener.compute import BACKGROUND, INTERACTIVE, REFRESH, Compute
+
+    c, order, go = Compute(), [], threading.Event()
+
+    def backtest():
+        order.append("backtest")
+        go.wait(5)
+        for i in range(2):
+            c.service()
+            order.append(f"backtest-{i}")
+        return threading.current_thread().name
+
+    def job(name):
+        order.append(name)
+        assert c.run(lambda: "inline", priority=BACKGROUND) == "inline"  # re-entrant, no deadlock
+        return name
+
+    bt = c.submit(backtest, priority=BACKGROUND)
+    while not order:  # wait until the backtest is running
+        go.wait(0.01)
+    other = c.submit(job, "US refresh", priority=REFRESH + 0.5)
+    first = c.submit(job, "IN refresh", priority=REFRESH)
+    page = c.submit(job, "stock page", priority=INTERACTIVE)
+    go.set()
+    assert bt.result(10) == "compute" and page.result(10) == "stock page"
+    assert first.result(10) and other.result(10)
+    assert order == ["backtest", "stock page", "IN refresh", "US refresh", "backtest-0", "backtest-1"]
+    with pytest.raises(ZeroDivisionError):
+        c.run(lambda: 1 / 0)

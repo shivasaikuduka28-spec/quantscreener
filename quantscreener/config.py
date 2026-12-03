@@ -1,0 +1,84 @@
+"""Central configuration, read from environment variables / a .env file.
+
+Every external service is optional. Anything without a key is skipped and the
+app degrades gracefully (e.g. news sentiment falls back to the built-in lexicon
+when no Grok key is set).
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ROOT / ".env", env_file_encoding="utf-8", extra="ignore")
+
+    # "live" pulls Yahoo Finance / NSE / RSS. "synthetic" generates realistic
+    # fake data so the whole pipeline can run offline (demos, tests, CI).
+    data_mode: str = "live"
+
+    # Refresh cadence of the engine during market hours (seconds).
+    refresh_seconds: int = 300
+    # Cadence outside market hours (news + overnight cues only).
+    offhours_refresh_seconds: int = 1800
+    # Equity screener is heavier; refresh it less often.
+    screener_refresh_seconds: int = 3600
+
+    # Universe for the screener: "nifty50" (built-in list) or a
+    # comma separated list of NSE symbols, e.g. "RELIANCE,TCS,INFY".
+    universe: str = "nifty50"
+
+    # --- LLM / news -------------------------------------------------------
+    xai_api_key: str = ""            # Grok (https://console.x.ai)
+    xai_model: str = "grok-4"
+    xai_base_url: str = "https://api.x.ai/v1"
+    anthropic_api_key: str = ""      # optional second LLM for analyst notes
+    anthropic_model: str = "claude-opus-5-5"
+    llm_max_calls_per_hour: int = 30
+
+    # --- Notifications ------------------------------------------------------
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    ntfy_topic: str = ""             # push to phone via the free ntfy.sh app
+    ntfy_server: str = "https://ntfy.sh"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    alert_email_to: str = ""
+    webhook_url: str = ""            # generic JSON webhook (Slack/Discord/etc.)
+
+    # --- Alert thresholds ---------------------------------------------------
+    alert_min_buy_score: float = 70.0        # composite screener score (0-100)
+    alert_min_upside_pct: float = 4.0        # predicted 10-day median upside
+    alert_nifty_move_pct: float = 0.8        # forecast move that triggers a Nifty alert
+    alert_news_sentiment: float = 0.6        # |sentiment| of a high-impact headline
+    alert_cooldown_minutes: int = 120
+
+    # --- Options ------------------------------------------------------------
+    nifty_lot_size: int = 65                 # verify against the current NSE circular
+    risk_free_rate: float = 0.065
+    weekly_expiry_weekday: int = 1           # 0=Mon ... 1=Tue (NSE Nifty weekly expiry)
+
+    # --- Storage ------------------------------------------------------------
+    db_path: str = str(ROOT / "data" / "quantscreener.db")
+    cache_dir: str = str(ROOT / "data" / "cache")
+
+    host: str = "0.0.0.0"
+    port: int = 8000
+
+    @property
+    def synthetic(self) -> bool:
+        return self.data_mode.lower() == "synthetic"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    s = Settings()
+    Path(s.db_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(s.cache_dir).mkdir(parents=True, exist_ok=True)
+    return s

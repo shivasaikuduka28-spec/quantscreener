@@ -81,6 +81,9 @@ def test_screener_and_stock(client, mid, n):
     assert len(nxt) == 15 and all(CAL[mid].is_trading_day(x) for x in nxt) and nxt == sorted(nxt)
     rep = client.post(f"/api/stock/{top['symbol']}/report").json()
     assert rep["by"] == "rules" and top["symbol"] in rep["text"] and rep["market"] == mid
+    if mid == "IN":  # the Yahoo symbol opens the same page, screener row included
+        d2 = client.get(f"/api/stock/{top['symbol']}.NS").json()
+        assert d2["symbol"] == top["symbol"] and d2["screen"]["score"] == top["score"]
 
 
 def test_news_alerts_status(client):

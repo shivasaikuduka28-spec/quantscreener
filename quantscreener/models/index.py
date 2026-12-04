@@ -16,7 +16,7 @@ from scipy.stats import norm
 
 from ..data.base import Calendar, to_tz
 from ..features import cue_known_at, daily_features, intraday_features
-from .backtest import walk_forward
+from .backtest import walk_forward, walk_forward_to_close
 from .forecaster import QUANTILES, MultiHorizonForecaster
 
 log = logging.getLogger(__name__)
@@ -40,20 +40,6 @@ def future_bar_times(last: pd.Timestamp, n: int, cal: Calendar) -> list[pd.Times
         d = cal.next_trading_days(d, 1)[0]
         times = list(cal.session_bar_times(d))
     return out[:n]
-
-
-def _interp_paths(fc: dict[int, dict], n: int) -> dict[float, np.ndarray]:
-    """Interpolate quantile log-returns between horizons in sqrt-time."""
-    hs = np.array(sorted(fc))
-    out = {}
-    steps = np.arange(1, n + 1)
-    for q in QUANTILES:
-        vals = np.array([fc[h]["ret_q"][q] for h in hs])
-        x = np.r_[0.0, np.sqrt(hs)]
-        y = np.r_[0.0, vals]
-        sx = np.sqrt(steps)
-        out[q] = np.where(sx <= x[-1], np.interp(sx, x, y), y[-1] * sx / x[-1])
-    return out
 
 
 def _combine(a: dict[float, float], b: dict[float, float]) -> dict[float, float]:
@@ -158,8 +144,8 @@ class IndexService:
                 if len(bars) > 600:
                     f = self._ifeat(bars, vix)
                     v = self._vix_on_index(vix, bars.index)
-                    self.intraday_model = MultiHorizonForecaster(self.intraday_h, self.intraday_bpy, 36).fit(
-                        f, bars["close"], v)
+                    self.intraday_model = MultiHorizonForecaster(
+                        self.intraday_h, self.intraday_bpy, 36, vol_model=self.s.intraday_vol_model).fit(f, bars["close"], v)
                     self.trained_at["intraday"] = now
                     log.info("%s intraday model trained on %d bars", self.m.id, len(bars))
 
@@ -203,7 +189,10 @@ class IndexService:
             v = self._vix_on_index(vix, bars.index)
             intraday_fc = self.intraday_model.predict_last(f, bars["close"], v, news_shift / 2)
             n = self.session_bars
-            paths = _interp_paths(intraday_fc, n)
+            # quantile log-returns for each of the next n bars, from the model's
+            # own volatility for each exact horizon (the overnight gap included
+            # only beyond today's close)
+            paths = self.intraday_model.path(f, bars["close"], v, n, news_shift / 2)
             times = future_bar_times(bars.index[-1], n, self.cal)
             out["intraday"] = {
                 "history": [{"t": int(ts.timestamp()), "o": r.open, "h": r.high, "l": r.low, "c": r.close}
@@ -230,8 +219,8 @@ class IndexService:
             if open_today and intraday_fc and spot:
                 # anchor on the intraday model's view of today's close
                 bars_left = max(1, len([t for t in self.cal.session_bar_times(now.date()) if t > bars.index[-1]]))
-                ip = _interp_paths(intraday_fc, bars_left)
-                today_q = {q: float(np.log(spot / base_close) + ip[q][-1]) for q in QUANTILES}
+                today_q = {q: float(np.log(spot / base_close) + paths[q][min(bars_left, len(paths[q])) - 1])
+                           for q in QUANTILES}
             # P(up) is quoted against the live spot (what a trader compares with now)
             to_spot = math.log((spot or base_close) / base_close)
             for k, d in enumerate(days, start=1):
@@ -326,9 +315,13 @@ class IndexService:
             v = self._vix_on_index(dvix, bars.index)
             for h in (12, self.session_bars):
                 r = walk_forward(f, bars["close"], v, h, self.intraday_bpy, 36, min_train=900,
-                                 step=5 * self.session_bars)
+                                 step=5 * self.session_bars, vol_model=self.s.intraday_vol_model)
                 r.pop("_frame", None)
                 res[f"intraday_h{h}"] = r
+            r = walk_forward_to_close(f, bars["close"], v, self.intraday_h, self.intraday_bpy, 36, min_train=900,
+                                      step=5 * self.session_bars, vol_model=self.s.intraday_vol_model)
+            r.pop("_frame", None)
+            res["intraday_to_close"] = r
         self.backtests = {"generated_at": self.cal.now().isoformat(), "market": self.m.id,
                           "index_name": self.m.index_name, "results": res}
         return self.backtests

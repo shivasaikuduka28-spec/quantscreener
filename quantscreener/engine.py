@@ -368,7 +368,7 @@ class MarketDesk:
 
     # ------------------------------------------------------------------ stock pages
     def stock_detail(self, sym: str) -> dict:
-        sym = sym.upper()
+        sym = self.m.base(sym.upper())  # RELIANCE.NS and RELIANCE are the same page
         hit = self._stock_cache.get(sym)
         if hit and time.time() - hit[0] < 600:
             return hit[1]
@@ -412,7 +412,7 @@ class MarketDesk:
                 for h, d in pred.items()}
 
     def analyst_report(self, sym: str) -> dict:
-        sym = sym.upper()
+        sym = self.m.base(sym.upper())
         d = self.stock_detail(sym)
         if "error" in d:
             return d

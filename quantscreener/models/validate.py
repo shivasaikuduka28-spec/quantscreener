@@ -20,7 +20,7 @@ import time
 import pandas as pd
 
 from ..features import daily_features
-from .backtest import walk_forward
+from .backtest import walk_forward, walk_forward_to_close
 
 KEYS = ("band90_coverage", "band90_width_pct", "interval_score_90_pct", "brier_skill", "direction_hit_rate",
         "n_predictions", "start", "end")
@@ -53,16 +53,33 @@ def run(datasets=("sp500", "nasdaq"), horizons=(1, 2, 5), vol_models=("ewma", "g
     return rows
 
 
+def _garch_line(name: str, close: pd.Series, bpy: float) -> str:
+    """The GJR-GARCH fit on the whole series, for the record."""
+    from .forecaster import GarchVol
+    g = GarchVol(bpy, 20, 11).fit(close)
+    if g.params is None:
+        return f"{name}: GJR-GARCH not used on the full history (EWMA instead)"
+    p = g.params
+    return (f"{name}: GJR-GARCH alpha {p['alpha[1]']:.3f} gamma {p['gamma[1]']:.3f} beta {p['beta[1]']:.3f} "
+            f"nu {p['nu']:.1f} persistence {g.persistence:.4f} ({len(close)} days)")
+
+
 def _fmt(row: dict) -> str:
     if not row.get("n_predictions"):
-        return f"{row['data']:<10} h={row['h']:<3} {row['vol_model']:<6} no forecasts (not enough history)"
-    return (f"{row['data']:<10} h={row['h']:<3} {row['vol_model']:<6} coverage {row['band90_coverage']:.3f}  "
+        return f"{row['data']:<10} h={row['h']:<5} {row['vol_model']:<11} no forecasts (not enough history)"
+    el = row.get("early_late")
+    extra = f"  coverage early/late in the session {el[0]:.3f}/{el[1]:.3f}" if el and None not in el else ""
+    return (f"{row['data']:<10} h={row['h']:<5} {row['vol_model']:<11} coverage {row['band90_coverage']:.3f}{extra}  "
             f"width {row['band90_width_pct']:.2f}%  interval score {row['interval_score_90_pct']:.3f}%  "
             f"Brier skill {row['brier_skill']:+.4f}  hit rate {row['direction_hit_rate']:.3f}  "
             f"({row['n_predictions']} forecasts {row['start']} to {row['end']}, {row['seconds']}s)")
 
 
-def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log=print) -> list[dict]:
+INTRADAY_VOL = ("ewma", "session:0.5", "session:1", "session:3")
+
+
+def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log=print,
+             intraday_vol=INTRADAY_VOL) -> list[dict]:
     """Walk-forward test on live index history; needs internet (Yahoo)."""
     from ..engine import Engine
 
@@ -79,6 +96,8 @@ def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log
             continue
         f = daily_features(idx, vix, cues, svc.cutoffs(idx.index))
         v = svc._align_daily(vix, idx.index)
+        if log:
+            log(_garch_line(name, idx["close"], svc.daily_bpy))
         for h in horizons:
             for vm in vol_models:
                 t = time.time()
@@ -96,14 +115,21 @@ def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log
             continue
         f = svc._ifeat(bars, dvix)
         v = svc._vix_on_index(dvix, bars.index)
-        for h in (12, svc.session_bars):
-            t = time.time()
-            r = walk_forward(f, bars["close"], v, h, svc.intraday_bpy, 36, min_train=900,
-                             step=5 * svc.session_bars)
-            r.pop("_frame", None)
-            row = {"data": f"{name} 5m", "h": h, "vol_model": "ewma", **{k: r.get(k) for k in KEYS},
-                   "seconds": round(time.time() - t, 1)}
-            rows.append(row)
-            if log:
-                log(_fmt(row))
+        for vm in intraday_vol:
+            for h in (12, svc.session_bars, "close"):
+                t = time.time()
+                if h == "close":  # the "today close" forecast shown while the market is open
+                    r = walk_forward_to_close(f, bars["close"], v, svc.intraday_h, svc.intraday_bpy, 36,
+                                              min_train=900, step=5 * svc.session_bars, vol_model=vm)
+                else:
+                    r = walk_forward(f, bars["close"], v, h, svc.intraday_bpy, 36, min_train=900,
+                                     step=5 * svc.session_bars, vol_model=vm)
+                r.pop("_frame", None)
+                row = {"data": f"{name} 5m", "h": h, "vol_model": vm, **{k: r.get(k) for k in KEYS},
+                       "seconds": round(time.time() - t, 1)}
+                if h == "close":
+                    row["early_late"] = (r.get("coverage_early_session"), r.get("coverage_late_session"))
+                rows.append(row)
+                if log:
+                    log(_fmt(row))
     return rows

@@ -51,6 +51,12 @@ class Market:
             return sym
         return sym + self.yahoo_suffix
 
+    def base(self, sym: str) -> str:
+        """Yahoo symbol -> screener symbol (RELIANCE.NS -> RELIANCE; AAPL stays AAPL)."""
+        if self.yahoo_suffix and sym.endswith(self.yahoo_suffix):
+            return sym[: -len(self.yahoo_suffix)]
+        return sym
+
     def meta(self) -> dict:
         """What the dashboard needs to label and format this market."""
         return {

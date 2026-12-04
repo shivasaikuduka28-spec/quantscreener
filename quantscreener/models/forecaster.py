@@ -41,6 +41,25 @@ log = logging.getLogger(__name__)
 
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
 SHRINK_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
+MIN_WINDOWS = 60  # non-overlapping validation windows wanted for tail quantiles
+
+
+def conformal_quantiles(resid: np.ndarray, n_eff: float) -> dict[float, float]:
+    """Residual quantiles with split-conformal's finite-sample correction: the
+    upper (1-p) quantile is taken at level (1-p)(1 + 1/n), so the band covers
+    at least its nominal share of new cases. Overlapping h-step targets carry
+    about n/h independent observations, so n is that effective count; with
+    few of them the band widens instead of quietly under-covering."""
+    n_eff = max(float(n_eff), 1.0)
+    out = {}
+    for q in QUANTILES:
+        if q == 0.5:
+            out[q] = float(np.quantile(resid, q))
+            continue
+        p = min(q, 1 - q)
+        p_adj = max(p - (1 - p) / n_eff, 0.0)
+        out[q] = float(np.quantile(resid, p_adj if q < 0.5 else 1 - p_adj))
+    return out
 
 
 def vol_estimate(close: pd.Series, vix: pd.Series | None, bars_per_year: float, halflife: int) -> pd.Series:
@@ -73,6 +92,14 @@ class EwmaVol:
     def sigma(self, close: pd.Series, vix: pd.Series | None, h: int) -> pd.Series:
         return vol_estimate(close, vix, self.bars_per_year, self.halflife) * np.sqrt(h)
 
+    def sigma_at(self, close: pd.Series, vix: pd.Series | None, rows: np.ndarray, steps: np.ndarray) -> np.ndarray:
+        """Volatility from bar rows[i] over steps[i] bars ahead."""
+        return self.sigma(close, vix, 1).to_numpy()[rows] * np.sqrt(np.asarray(steps, dtype=float))
+
+    def sigma_path(self, close: pd.Series, vix: pd.Series | None, n: int) -> np.ndarray:
+        """Volatility from the last bar over 1..n bars ahead."""
+        return float(self.sigma(close, vix, 1).iloc[-1]) * np.sqrt(np.arange(1, n + 1))
+
 
 class GarchVol:
     """GJR-GARCH(1,1) with Student-t errors, estimated once in fit(); sigma()
@@ -104,10 +131,13 @@ class GarchVol:
             res = self._model(r).fit(disp="off", show_warning=False)
             p = res.params
             persistence = float(p["alpha[1]"] + 0.5 * p["gamma[1]"] + p["beta[1]"])
-            if res.convergence_flag == 0 and 0 < persistence < 0.9999 and np.isfinite(p.to_numpy()).all():
+            # persistence at the stationarity boundary (integrated GARCH, common
+            # on samples with a crash in them) still forecasts a few days ahead
+            # sensibly: variance then builds up like a sum of flat forecasts
+            if res.convergence_flag == 0 and 0 < persistence <= 1.0 + 1e-6 and np.isfinite(p.to_numpy()).all():
                 self.params, self.persistence = p, persistence
             else:
-                log.info("GARCH fit rejected (flag %s, persistence %.4f); using EWMA", res.convergence_flag, persistence)
+                log.debug("GARCH fit rejected (flag %s, persistence %.4f); using EWMA", res.convergence_flag, persistence)
         except Exception as e:  # missing package, singular fit, ...
             log.info("GARCH unavailable (%s); using EWMA", e)
         return self
@@ -134,8 +164,159 @@ class GarchVol:
         var_h = var.iloc[:, :k].sum(axis=1) * (h / k)
         return _blend_floor(var_h.reindex(close.index), vix, close.index, self.bars_per_year, h)
 
+    def sigma_at(self, close: pd.Series, vix: pd.Series | None, rows: np.ndarray, steps: np.ndarray) -> np.ndarray:
+        return self.sigma(close, vix, 1).to_numpy()[rows] * np.sqrt(np.asarray(steps, dtype=float))
 
-VOL_MODELS = {"ewma": EwmaVol, "garch": GarchVol}
+    def sigma_path(self, close: pd.Series, vix: pd.Series | None, n: int) -> np.ndarray:
+        return float(self.sigma(close, vix, 1).iloc[-1]) * np.sqrt(np.arange(1, n + 1))
+
+
+class SessionVol:
+    """Intraday volatility that knows the shape of a trading day (5-minute bars).
+
+    A day's close-to-close variance is split into shares w: the overnight gap,
+    carried by each session's first bar (its return starts at the previous
+    close), and every slot of the session (U-shaped: a busy open and close, a
+    quiet midday). The shares are averaged over the training days. The daily
+    level is an EWMA run in "variance time", L_t = (1 - a w_k) L_{t-1} + a r_t^2,
+    so a day weighs the same whatever the hour and the level reacts to a busy
+    open at once. The h-step variance from slot k is L_t times the shares of the
+    next h slots: the overnight share only enters a horizon that crosses the
+    close, so "to today's close" and "same time tomorrow" get different, honest
+    widths. Blended 50/50 with the VIX-implied daily variance, like the others."""
+    name = "session"
+    LEVEL_HALFLIFE_DAYS = 5.0
+    SMOOTH = 3  # slots averaged when smoothing the intraday pattern
+
+    def __init__(self, bars_per_year: float, halflife: int, max_h: int = 1, level_halflife_days: float | None = None):
+        self.bars_per_year, self.halflife = bars_per_year, halflife
+        self.level_halflife = float(level_halflife_days or self.LEVEL_HALFLIFE_DAYS)
+        self.w: np.ndarray | None = None
+        self.S = 0
+        self.open_minute = 0
+        self.bar_minutes = 5
+        self._fallback = EwmaVol(bars_per_year, halflife)
+        self._memo: tuple | None = None
+
+    @property
+    def active(self) -> str:
+        return self.name if self.w is not None else self._fallback.name
+
+    @staticmethod
+    def _minutes(index: pd.DatetimeIndex) -> np.ndarray:
+        return (index.hour * 60 + index.minute).to_numpy()
+
+    def _slots(self, index: pd.DatetimeIndex) -> np.ndarray:
+        """Slot of each bar from its clock time (robust to missing bars)."""
+        k = (self._minutes(index) - self.open_minute) // self.bar_minutes
+        return np.clip(k, 0, self.S - 1).astype(int)
+
+    def fit(self, close: pd.Series) -> "SessionVol":
+        self.w, self._memo = None, None
+        idx = pd.DatetimeIndex(close.index)
+        if len(close) < 500:
+            return self
+        dates = pd.Series(idx.date)
+        mins = pd.Series(self._minutes(idx))
+        step = mins.diff()[dates.eq(dates.shift())]
+        if step.empty:
+            return self
+        self.bar_minutes = int(step.mode().iloc[0]) or 5
+        self.open_minute = int(mins.groupby(dates).min().mode().iloc[0])
+        counts = dates.value_counts()
+        self.S = int(counts.mode().iloc[0])
+        if self.S < 10:
+            return self
+        r2 = np.log(close).diff().to_numpy() ** 2
+        df = pd.DataFrame({"d": dates, "k": self._slots(idx), "r2": r2})
+        full = set(counts[counts == self.S].index) - {dates.iloc[0]}  # first day: no previous close
+        df = df[df["d"].isin(full)].dropna()
+        piv = df.pivot_table(index="d", columns="k", values="r2", aggfunc="sum")
+        piv = piv.reindex(columns=range(self.S)).dropna()
+        piv = piv[piv.sum(axis=1) > 0]
+        if len(piv) < 10:
+            return self
+        # Each slot's squared return relative to that day's average intraday
+        # slot: removes the day's level without the bias a share-of-the-day
+        # ratio has for a big, fat-tailed component like the overnight gap
+        x = piv.to_numpy()
+        rel = x / x[:, 1:].mean(axis=1, keepdims=True)
+        rel = np.minimum(rel, np.quantile(rel, 0.98, axis=0))  # tame one-off news spikes
+        w = rel.mean(axis=0)
+        inner = pd.Series(w[1:]).rolling(self.SMOOTH, center=True, min_periods=1).mean().to_numpy()
+        w = np.r_[w[0], inner]
+        if not np.isfinite(w).all() or w.sum() <= 0:
+            return self
+        self.w = w / w.sum()
+        return self
+
+    def _state(self, close: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+        """Slots and the daily variance level after each bar."""
+        key = (len(close), close.index[-1], float(close.iloc[-1]))
+        if self._memo and self._memo[0] == key:
+            return self._memo[1]
+        idx = pd.DatetimeIndex(close.index)
+        slots = self._slots(idx)
+        r2 = (np.log(close).diff().to_numpy() ** 2).tolist()
+        wk = self.w[slots].tolist()
+        a = 1 - 2 ** (-1 / self.level_halflife)
+        head = [x for x in r2[1: 1 + 5 * self.S] if x == x]
+        cur = float(np.mean(head)) * self.S if head else 1e-4
+        level = []
+        for x, w in zip(r2, wk):
+            if x == x:  # skip NaN
+                cur = (1 - a * w) * cur + a * x
+            level.append(cur)
+        out = (slots, np.asarray(level))
+        self._memo = (key, out)
+        return out
+
+    def _cum(self, n: int) -> np.ndarray:
+        reps = n // self.S + 2
+        return np.r_[0.0, np.cumsum(np.tile(self.w, reps))]
+
+    def sigma_at(self, close: pd.Series, vix: pd.Series | None, rows: np.ndarray, steps: np.ndarray,
+                 floor: bool = False) -> np.ndarray:
+        """Volatility from bar rows[i] over steps[i] bars ahead: the level after
+        that bar times the variance shares of the slots those steps cover."""
+        rows, steps = np.asarray(rows, dtype=int), np.asarray(steps, dtype=int)
+        if self.w is None:
+            return self._fallback.sigma_at(close, vix, rows, steps)
+        slots, level = self._state(close)
+        k = slots[rows]
+        cs = self._cum(int(steps.max()) if len(steps) else 1)
+        share = cs[k + 1 + steps] - cs[k + 1]
+        var = level[rows] * share
+        if vix is not None:
+            implied = ((vix.reindex(close.index).ffill() / 100) ** 2).to_numpy(dtype=float)[rows]
+            implied = implied / (self.bars_per_year / self.S) * share
+            var = np.where(np.isfinite(implied), 0.5 * var + 0.5 * implied, var)
+        sig = np.sqrt(np.maximum(var, 1e-12))
+        if floor and len(sig):
+            sig = np.maximum(sig, 0.3 * np.nanmedian(sig))
+        return sig
+
+    def sigma(self, close: pd.Series, vix: pd.Series | None, h: int) -> pd.Series:
+        if self.w is None:
+            return self._fallback.sigma(close, vix, h)
+        n = len(close)
+        return pd.Series(self.sigma_at(close, vix, np.arange(n), np.full(n, h), floor=True), index=close.index)
+
+    def sigma_path(self, close: pd.Series, vix: pd.Series | None, n: int) -> np.ndarray:
+        if self.w is None:
+            return self._fallback.sigma_path(close, vix, n)
+        return self.sigma_at(close, vix, np.full(n, len(close) - 1), np.arange(1, n + 1))
+
+
+VOL_MODELS = {"ewma": EwmaVol, "garch": GarchVol, "session": SessionVol}
+
+
+def make_vol(kind: str, bars_per_year: float, halflife: int, max_h: int):
+    """"ewma", "garch", "session", or "session:<level half-life in days>"."""
+    name, _, arg = kind.partition(":")
+    if name == "session" and arg:
+        return SessionVol(bars_per_year, halflife, max_h, level_halflife_days=float(arg))
+    return VOL_MODELS[name](bars_per_year, halflife, max_h)
 
 
 @dataclass
@@ -178,7 +359,7 @@ class MultiHorizonForecaster:
 
     # ------------------------------------------------------------------
     def fit(self, feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None = None) -> "MultiHorizonForecaster":
-        self.vol = VOL_MODELS[self.vol_kind](self.bars_per_year, self.vol_halflife, max(self.horizons)).fit(close)
+        self.vol = make_vol(self.vol_kind, self.bars_per_year, self.vol_halflife, max(self.horizons)).fit(close)
         feats = feats.loc[close.index]
         self.feature_names = list(feats.columns)
         X_all = feats.to_numpy(dtype=float)
@@ -210,6 +391,15 @@ class MultiHorizonForecaster:
             _, alpha, w = best
             p_val = alpha * (w * ph + (1 - w) * pr)
             resid = yvv - p_val
+            n_eff = n_val / h
+            if n_eff < MIN_WINDOWS:
+                # Too few independent validation windows for tail quantiles (a
+                # one-session-ahead target on 60 days of 5-minute bars has ~15):
+                # add the training rows' residuals. They are in-sample, but the
+                # shrunk point forecast explains a tiny share of the variance.
+                p_tr = alpha * (w * hgb.predict(X[:n_tr]) + (1 - w) * ridge.predict(X[:n_tr]))
+                resid = np.r_[yv[:n_tr] - p_tr, resid]
+                n_eff = len(resid) / h
             fitobj = HorizonFit(h=h, alpha=alpha, w_hgb=w)
             # refit on all rows for recency; calibration keeps validation residuals
             hgb2, ridge2 = _make_models(n, self.max_iter)
@@ -217,7 +407,7 @@ class MultiHorizonForecaster:
             ridge2.fit(X, yv)
             fitobj.hgb, fitobj.ridge = hgb2, ridge2
             fitobj.resid = np.sort(resid)
-            fitobj.resid_q = {q: float(np.quantile(resid, q)) for q in QUANTILES}
+            fitobj.resid_q = conformal_quantiles(resid, n_eff)
             raw_p = w * ph + (1 - w) * pr
             hit = np.mean(np.sign(raw_p) == np.sign(yvv)) if alpha > 0 else 0.5
             ic = float(pd.Series(raw_p).corr(pd.Series(yvv), method="spearman")) if np.std(raw_p) > 0 else 0.0
@@ -226,7 +416,7 @@ class MultiHorizonForecaster:
                 "val_rows": int(n_val), "train_rows": int(n_tr), "shrink": alpha, "w_hgb": w,
                 "val_hit_rate": float(hit), "val_ic": ic,
                 "val_mse_vs_zero": float(best[0] / np.mean(yvv ** 2)),
-                "band90_width_sigma": float(hi - lo),
+                "band90_width_sigma": float(hi - lo), "calib_windows": round(float(n_eff), 1),
             }
             self.fits[h] = fitobj
         self.trained_rows = len(close)
@@ -265,6 +455,46 @@ class MultiHorizonForecaster:
                 "vol_model": self.vol_name,
             }
         return out
+
+    def _z(self, X: np.ndarray, drift: float = 0.0) -> tuple[np.ndarray, dict[float, np.ndarray]]:
+        """Normalised quantiles (median shift + residual quantile) per fitted
+        horizon for each row of X: shape (rows, horizons)."""
+        hs = np.array(sorted(self.fits))
+        mu = np.column_stack([self.fits[h].alpha * self.fits[h].raw_predict(X) for h in hs]) + drift
+        return hs, {q: mu + np.array([self.fits[h].resid_q[q] for h in hs]) for q in QUANTILES}
+
+    @staticmethod
+    def _interp_rows(hs: np.ndarray, z: np.ndarray, steps: np.ndarray) -> np.ndarray:
+        """Row-wise interpolation in sqrt-time (flat beyond the fitted horizons)."""
+        x, t = np.sqrt(hs.astype(float)), np.sqrt(np.asarray(steps, dtype=float))
+        j = np.clip(np.searchsorted(x, t, side="right") - 1, 0, len(x) - 1)
+        j2 = np.minimum(j + 1, len(x) - 1)
+        span = np.where(j2 > j, x[j2] - x[j], 1.0)
+        f = np.clip((t - x[j]) / span, 0.0, 1.0)
+        rows = np.arange(len(z)) if z.ndim == 2 else None
+        if rows is None:
+            return z[j] * (1 - f) + z[j2] * f
+        return z[rows, j] * (1 - f) + z[rows, j2] * f
+
+    def path(self, feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, n: int,
+             drift_adjust_sigma: float = 0.0) -> dict[float, np.ndarray]:
+        """Quantile log-returns from the last bar to each of the next n bars:
+        the normalised forecast interpolated between the fitted horizons, times
+        the volatility model's own sigma for that exact horizon (for the
+        session model that knows where today's close and the overnight gap fall)."""
+        x = feats[self.feature_names].iloc[[-1]].to_numpy(dtype=float)
+        hs, z = self._z(x, drift_adjust_sigma)
+        steps = np.arange(1, n + 1)
+        sig = self.vol.sigma_path(close, vix, n)
+        return {q: self._interp_rows(hs, z[q][0], steps) * sig for q in QUANTILES}
+
+    def quantiles_at(self, feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, rows: np.ndarray,
+                     steps: np.ndarray) -> dict[float, np.ndarray]:
+        """Quantile log-returns from bar rows[i] over steps[i] bars (walk-forward tests)."""
+        X = feats[self.feature_names].iloc[rows].to_numpy(dtype=float)
+        hs, z = self._z(X)
+        sig = self.vol.sigma_at(close, vix, rows, steps)  # each bar's sigma uses data up to that bar
+        return {q: self._interp_rows(hs, z[q], steps) * sig for q in QUANTILES}
 
     def skill_summary(self) -> dict:
         return {h: f.metrics for h, f in self.fits.items()}

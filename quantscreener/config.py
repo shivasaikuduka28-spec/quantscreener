@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     # (GJR-GARCH, from the arch package; narrower bands at the same coverage in
     # walk-forward tests on real S&P 500 / NASDAQ data) or "ewma".
     daily_vol_model: str = "garch"
+    # Volatility model behind the intraday (5-minute) bands: "ewma", or
+    # "session[:days]", which knows the overnight gap and the intraday
+    # pattern (busy open and close), with its daily level's half-life in days.
+    intraday_vol_model: str = "ewma"
 
     # --- Options ------------------------------------------------------------
     nifty_lot_size: int = 65                 # verify against the current NSE circular

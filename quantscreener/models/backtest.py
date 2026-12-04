@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 
 from ..compute import COMPUTE
+from scipy.stats import norm
+
 from .forecaster import MultiHorizonForecaster
 
 
@@ -88,3 +90,50 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
         "trades": int((turns > 0).sum()),
         "start": str(df.index[0]), "end": str(df.index[-1]),
     }
+
+
+def walk_forward_to_close(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, horizons: list[int],
+                          bars_per_year: float, halflife: int, min_train: int, step: int,
+                          vol_model: str = "ewma", p_threshold: float = 0.55) -> dict:
+    """Walk-forward test of the "today's close" forecast the dashboard shows
+    while the market is open: from every bar, the return to that session's
+    last bar, read off the model's path exactly as the live forecast does.
+    Only sessions with a full set of bars count."""
+    idx = pd.DatetimeIndex(close.index)
+    dates = pd.Series(idx.date)
+    counts = dates.map(dates.value_counts())
+    full = (counts == counts.mode().iloc[0]).to_numpy()
+    pos = np.arange(len(close))
+    last = dates.groupby(dates).transform(lambda g: g.index.max()).to_numpy()
+    left = last - pos
+    target = np.log(close.to_numpy()[last] / close.to_numpy())
+    preds = []
+    n, H = len(close), max(horizons)
+    start = min_train
+    while start < n:
+        COMPUTE.service()
+        end = min(start + step, n)
+        tr_close = close.iloc[: start - H]
+        m = MultiHorizonForecaster(horizons, bars_per_year, halflife, val_frac=0.25, vol_model=vol_model)
+        m.fit(feats.loc[tr_close.index], tr_close, vix)
+        rows = np.array([i for i in range(start, end) if full[i] and left[i] >= 1], dtype=int)
+        if m.fits and len(rows):
+            q = m.quantiles_at(feats, close.iloc[:end], vix, rows, left[rows])
+            hw = (q[0.95] - q[0.05]) / (2 * norm.ppf(0.95))
+            preds.append(pd.DataFrame({
+                "pred_ret": q[0.5], "p_up": norm.cdf(q[0.5] / np.maximum(hw, 1e-9)),
+                "lo90": q[0.05], "hi90": q[0.95], "realised": target[rows], "bars_left": left[rows],
+            }, index=close.index[rows]))
+        start = end
+    if not preds:
+        return {"error": "not enough data"}
+    df = pd.concat(preds).dropna()
+    out = summarize(df, 1, 0.0, p_threshold)
+    for k in ("strategy_total_return", "buy_hold_total_return", "strategy_sharpe", "buy_hold_sharpe",
+              "strategy_max_drawdown", "trades"):
+        out.pop(k, None)  # overlapping targets: a per-bar trading backtest would double count
+    early = df["bars_left"] > df["bars_left"].median()
+    cov = (df["realised"] >= df["lo90"]) & (df["realised"] <= df["hi90"])
+    return {"horizon": "close", "vol_model": m.vol_name, **out,
+            "coverage_early_session": float(cov[early].mean()), "coverage_late_session": float(cov[~early].mean()),
+            "_frame": df}

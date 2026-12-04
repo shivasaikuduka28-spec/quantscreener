@@ -13,13 +13,13 @@ Real-time index forecasts, options analytics (India) and equity research for the
 | Costs in backtests | 0.25% round trip | 0.10% round trip |
 
 * **Index forecast, refreshed every 5 minutes.** A live chart shows the rest of today on 5-minute bars and the next 10 sessions, each with a median path and 50% / 90% probability bands. Headline numbers: **today's close, tomorrow's close, next week**, each with P(up).
-* **Options desk (India).** The live NSE option chain gives PCR, max pain, OI support and resistance, ATM IV and the implied move. Nine strategies are then ranked by **expected P&L per lot** under the model's forecast for expiry day, priced with live premiums.
+* **Options desk (India).** The live NSE option chain gives PCR, max pain, OI support and resistance, ATM IV and the implied move. Nine strategies are then ranked by **expected P&L per lot** under the model's forecast for expiry day, priced with live premiums. The ranking is backtested on a year of **real NSE closing option prices** (the exchange's daily F&O files). The paper desk trades only expiries 1–2 sessions away: the forecast's direction skill is real only that close in, and entries further out lost money in the backtest.
 * **Equity screener (both markets).** Every stock gets a 0–100 score from value (fair value vs price), quality, momentum and a machine-learned 10/15-day return forecast. It also gets an entry zone, target, stop and reward-to-risk ratio, and a flag when **results (earnings) fall inside the 10–15 session holding window**. Click a stock for fundamentals, a 15-session forecast cone and an **LLM-written analyst report**.
 * **News engine.** Each market's feeds are scored for sentiment and impact and matched to stocks (US matching also understands `$TICKER` and `NASDAQ:TICKER`). A finance lexicon works with no key; with an xAI key, Grok scores headlines and writes a live market brief using web and X search.
 * **Push alerts.** Undervalued buy setups, big forecast moves for the Nifty or the S&P 500, positive-EV Nifty option trades and high-impact news go to your phone (ntfy or Telegram), email, a webhook and the browser. Each alert names its market.
-* **Backtests and a live track record.** Walk-forward backtests for every model in each market, plus a log of every forecast the app makes, scored against what actually happened. Two paper-trading ledgers show whether the advice makes money:
+* **Backtests and a live track record.** Walk-forward backtests for every model in each market, the options desk on a year of real NSE option prices, and classic momentum and low-volatility rules as a yardstick for the screener. Every forecast the app makes is logged and scored against what actually happened. Two paper-trading ledgers show whether the advice makes money:
   * every screener buy signal is entered at its price and closed at its target, stop or after 10 sessions, net of costs, against the index;
-  * the options desk's top Nifty strategy is entered once a day (after 10:00 IST, only if its expected value survives slippage), held to expiry and settled at the Nifty close, net of costs.
+  * the options desk's top Nifty strategy is entered once a day while the weekly expiry is 1–2 sessions away (after 10:00 IST, only if its expected value survives slippage), held to expiry and settled at the Nifty close, net of costs.
 
 > **Read this first.** No software predicts markets precisely, and anything claiming otherwise is selling something. This app produces *calibrated probabilities*: when it says "90% band", about 90% of outcomes should land inside. Each model is validated on held-out data, and its directional view is **shrunk toward zero** unless it has shown real out-of-sample skill. When there is no edge, the dashboard says so ("edge used 0%") rather than inventing a direction. Use the backtest and track-record tabs to judge how much to trust it. This is research tooling, not investment advice; it is not a SEBI- or SEC-registered adviser.
 
@@ -64,6 +64,7 @@ python -m quantscreener once              # one refresh per market: index headli
 python -m quantscreener once -m US        # just the US
 python -m quantscreener screen -m IN      # top of the India screener
 python -m quantscreener backtest          # walk-forward backtests (JSON), every market
+python -m quantscreener options-backtest  # the Nifty options desk on a year of real NSE closing option prices
 python -m quantscreener report TCS        # analyst report; the market comes from the symbol
 python -m quantscreener report NVDA
 python -m quantscreener validate          # the daily model on real S&P 500 / NASDAQ history (offline, ~4 min)
@@ -191,38 +192,92 @@ engine.py    one refresh loop per market; compute.py the shared model thread
 api.py       FastAPI + SSE;  web/  the dashboard
 ```
 
-**Forecasting.** For each horizon (5-minute bars: 1 to a full session ahead, 75 bars on the NSE and 78 on the NYSE; sessions: 1 to 11 ahead) the model predicts the volatility-normalised return. It uses an ensemble of a shallow gradient-boosted tree model and ridge regression. Volatility for the daily models is a GJR-GARCH(1,1) forecast with Student-t errors (from the open-source `arch` package). It captures two things a plain moving average misses: volatility drifts back toward normal after a shock, and it rises more after falls than after rallies. Intraday models use EWMA realised vol. Either is blended with the market's VIX (India VIX or CBOE VIX), so the bands widen and narrow with the regime. The ensemble's view is shrunk toward zero by a factor chosen on a chronologically later, *purged* validation split. The bands come from **split-conformal calibration**: empirical quantiles of the validation residuals, which captures fat tails and skew. While the market is open, today's close comes from the intraday model, and later sessions are chained on from it. News sentiment shifts the 1-day median by at most 0.15σ, a deliberately small prior until enough logged history exists to fit it.
+**Forecasting.** For each horizon (5-minute bars: 1 to a full session ahead, 75 bars on the NSE and 78 on the NYSE; sessions: 1 to 11 ahead) the model predicts the volatility-normalised return. It uses an ensemble of a shallow gradient-boosted tree model and ridge regression. Volatility for the daily models is a GJR-GARCH(1,1) forecast with Student-t errors (from the open-source `arch` package). It captures two things a plain moving average misses: volatility drifts back toward normal after a shock, and it rises more after falls than after rallies. Intraday models use a session-aware volatility model. It learns how much of a day's variance comes in the overnight gap and in each 5-minute slot (busy open and close, quiet midday), so the band to today's close covers only the bars left today and tomorrow's band includes the gap. Either is blended with the market's VIX (India VIX or CBOE VIX), so the bands widen and narrow with the regime. The ensemble's view is shrunk toward zero by a factor chosen on a chronologically later, *purged* validation split. It is then shrunk again in proportion to how many independent validation windows backed that choice, n / (n + 100). A one-session-ahead intraday model has only about 15 such windows in 60 days of bars, so its direction call stays near 50%. The bands come from **split-conformal calibration**: empirical quantiles of the validation residuals, which capture fat tails and skew, with a finite-sample correction that widens the tails when few independent windows back them. Overseas cues (US, Asian and European indices, futures, currencies) enter a forecast only if their session closed before the forecast is made, so nothing from the future leaks in. While the market is open, today's close comes from the intraday model, and later sessions are chained on from it. News sentiment shifts the 1-day median by at most 0.15σ, a deliberately small prior until enough logged history exists to fit it.
 
 ### Validated on real data
 
-`python -m quantscreener validate` re-runs this table offline. It uses real daily S&P 500 and NASDAQ Composite prices (1999-2018, shipped inside the `arch` package), the same features and code as the live daily model, and an expanding-window walk-forward: every one of the ~3,500 forecasts per row (2005-2018, through 2008) comes from a model trained only on earlier data.
+Every number here comes from a walk-forward test: each forecast is made by a model trained only on data before it, with a gap as long as the horizon so no training target overlaps the test. Nothing is tuned on the test period. The live-data numbers come from the [Live data check](#tests) run on 4 December 2026; it reruns after every push, and the dashboard's Backtests and Options tabs show the same tests on the running app's own data.
+
+**Daily forecasts, Nifty 50 and S&P 500, December 2018 to December 2026** (`validate --live`, about 2,000 forecasts per row):
+
+| Index | Horizon | 90% band coverage, EWMA → GARCH | 90% band width | Interval score (lower is better) | Brier skill vs a coin flip / vs the period's up-rate | Direction hit rate |
+|---|---|---|---|---|---|---|
+| Nifty 50 | 1 day | 89.5% → 89.6% | 3.04% → 2.96% | 4.34 → 4.20 (−3.4%) | +0.027 / +0.021 | 57.8% |
+| Nifty 50 | 2 days | 90.0% → 90.1% | 4.65% → 4.47% | 6.09 → 5.80 (−4.7%) | +0.014 / +0.004 | 53.6% |
+| Nifty 50 | 5 days | 89.7% → 89.0% | 7.34% → 7.18% | 10.10 → 9.80 (−2.9%) | +0.009 / −0.004 | 52.8% |
+| S&P 500 | 1 day | 89.4% → 89.9% | 3.36% → 3.22% | 4.68 → 4.36 (−6.8%) | +0.021 / +0.013 | 54.6% |
+| S&P 500 | 2 days | 89.8% → 89.9% | 4.83% → 4.70% | 6.38 → 6.13 (−3.9%) | +0.027 / −0.004 | 53.4% |
+| S&P 500 | 5 days | 90.9% → 89.3% | 7.62% → 7.29% | 10.08 → 9.72 (−3.5%) | +0.021 / −0.022 | 52.3% |
+
+The Brier skill compares the forecast's P(up) with two references. A coin flip (always 50%) is known in advance; the period's up-rate (54-60% of days here) is the usual reference but uses hindsight.
+
+**Intraday forecasts, the last six weeks of 5-minute bars** (all Yahoo keeps), EWMA → the session-aware model the app uses:
+
+| Index | Forecast | 90% band coverage | 90% band width | Interval score |
+|---|---|---|---|---|
+| Nifty 50 | next hour (12 bars) | 93.3% → 92.7% | 1.41% → 1.24% | 1.98 → 1.50 (−24.6%) |
+| Nifty 50 | one session ahead (75 bars) | 97.5% → 97.3% | 4.63% → 4.70% | 4.82 → 4.88 (+1.2%) |
+| Nifty 50 | today's close, from every bar | 97.6% → 93.5% | 2.87% → 2.12% | 2.93 → 2.41 (−17.7%) |
+| S&P 500 | next hour (12 bars) | 89.9% → 87.9% | 1.34% → 1.25% | 2.67 → 2.09 (−21.8%) |
+| S&P 500 | one session ahead (78 bars) | 86.9% → 88.8% | 5.36% → 5.47% | 6.59 → 6.58 (−0.2%) |
+| S&P 500 | today's close, from every bar | 98.5% → 91.6% | 3.21% → 2.09% | 3.27 → 2.56 (−21.7%) |
+
+Intraday P(up) scored between −0.010 and +0.017 against a coin flip: no direction skill, so the app keeps it near 50%.
+
+**The options desk on real NSE closing option prices, 28 November 2025 to 30 November 2026** (`options-backtest`; P&L per one-lot position after slippage and ₹60 a leg; return on the capital at risk):
+
+| Rule | Trades | Win rate | Total P&L | Return on risk | t |
+|---|---|---|---|---|---|
+| **The desk as it now trades: top pick with positive expected value, expiry 1-2 sessions away** | 103 | 53.4% | +₹66,970 | +8.4% | +0.9 |
+| … entered 1 session before expiry | 51 | 56.9% | +₹37,528 | +9.7% | +0.9 |
+| … entered 2 sessions before expiry | 52 | 50.0% | +₹29,442 | +7.2% | +0.5 |
+| … entered 3-5 sessions before expiry (no longer traded) | 130 | 41.5% | −₹138,692 | −14.1% | −1.3 |
+| The desk at any expiry (the old rule) | 233 | 46.8% | −₹71,721 | −4.0% | −0.5 |
+| Always a bear put spread | 246 | 48.0% | +₹223,486 | +19.4% | +1.4 |
+| Always an iron condor | 243 | 77.8% | −₹32,580 | −1.2% | −0.3 |
+| Always an ATM long call | 246 | 28.5% | −₹363,154 | −14.6% | −0.9 |
+
+**The screener, December 2023 to November 2026** (`backtest`; after 0.25% / 0.10% round-trip costs):
+
+| Rule | Nifty 50 stocks: CAGR, Sharpe | US large caps: CAGR, Sharpe |
+|---|---|---|
+| ML ranking: top 5 every 10 sessions | 7.5%, 0.49 | 26.0%, 1.04 |
+| 12-1 momentum: top fifth, monthly | 15.0%, 0.85 | 27.7%, 1.13 |
+| Low volatility: top fifth, monthly | 8.7%, 0.65 | 12.7%, 1.10 |
+| Momentum + low volatility | 14.8%, 1.02 | 10.9%, 0.96 |
+| Equal-weight universe (benchmark) | 13.8%, 0.99 | 21.6%, 1.56 |
+
+**US index history bundled with the code, 2005-2018** (`validate`, offline; daily S&P 500 and NASDAQ Composite prices shipped inside the `arch` package; about 3,500 forecasts per row, through 2008):
 
 | Index | Horizon | 90% band coverage, EWMA → GARCH | Average 90% band width | Interval score (lower is better) |
 |---|---|---|---|---|
-| S&P 500 | 1 day | 89.6% → 90.3% | 3.38% → 3.32% | 4.53 → 4.30 (−5.3%) |
-| S&P 500 | 2 days | 89.5% → 90.0% | 4.55% → 4.42% | 6.02 → 5.66 (−6.0%) |
-| S&P 500 | 5 days | 89.2% → 89.6% | 6.79% → 6.69% | 9.20 → 8.70 (−5.4%) |
-| NASDAQ | 1 day | 89.7% → 90.0% | 3.80% → 3.75% | 5.05 → 4.88 (−3.4%) |
-| NASDAQ | 2 days | 89.6% → 90.1% | 5.21% → 5.20% | 6.78 → 6.55 (−3.4%) |
-| NASDAQ | 5 days | 89.2% → 89.2% | 7.95% → 7.80% | 10.47 → 10.15 (−3.1%) |
+| S&P 500 | 1 day | 89.7% → 90.5% | 3.41% → 3.35% | 4.54 → 4.30 (−5.2%) |
+| S&P 500 | 2 days | 89.9% → 90.6% | 4.64% → 4.49% | 6.02 → 5.65 (−6.1%) |
+| S&P 500 | 5 days | 90.7% → 90.6% | 7.10% → 6.93% | 9.17 → 8.70 (−5.1%) |
+| NASDAQ | 1 day | 89.8% → 90.4% | 3.83% → 3.80% | 5.06 → 4.88 (−3.4%) |
+| NASDAQ | 2 days | 90.2% → 90.5% | 5.29% → 5.28% | 6.78 → 6.55 (−3.4%) |
+| NASDAQ | 5 days | 90.2% → 90.7% | 8.32% → 8.22% | 10.48 → 10.15 (−3.1%) |
 
 What this shows:
-* **The ranges are honest.** The 90% band held about 90% of outcomes, including through 2008.
-* **GARCH makes them sharper.** Its bands were narrower at the same or better coverage in all six cases, which is why it is the default (`DAILY_VOL_MODEL=garch`). The interval score is the band width plus a penalty for every miss, so it rewards ranges that are both tight and right; it is the measure that matters for option selling and position sizing.
-* **There is no reliable daily direction edge on a major index.** The direction forecast's Brier skill was between −0.014 and −0.002, slightly worse than always quoting the base rate of up days. The model shrinks its directional view toward zero for exactly this reason. The value is in the ranges, not in calling up or down.
+* **The ranges are honest.** On every daily test, live and offline, through 2008 and through 2020, the 90% band held 89-91% of outcomes. The interval score (band width plus 20× any miss) rewards ranges that are both tight and right; it is the measure that matters for option selling and position sizing.
+* **GARCH makes the daily ranges sharper** in all twelve daily comparisons, which is why it is the default (`DAILY_VOL_MODEL=garch`). The **session-aware intraday model** cut the interval score by 18-25% for the next hour and today's close in both markets, and is the default (`INTRADAY_VOL_MODEL=session:1`).
+* **Direction is a small edge, one day out, and nothing more.** The Nifty's next-day P(up) beat both references and called the direction 57.8% of the time over 1,966 days. Beyond one day, and intraday, P(up) adds little beyond knowing that markets rise slightly more often than they fall. The model shrinks its view toward 50% wherever it has not earned it.
+* **No options rule has proved an edge.** Restricting the desk to expiries 1-2 sessions out (where the forecast's skill is, and how you trade) turned −4.0% into +8.4% on capital at risk. That restriction was chosen after seeing this backtest, and its t of +0.9 is well within luck: |t| above about 2 would be needed. The desk's expected P&L also ran ahead of what it made (₹1,090 a trade expected, ₹650 made). Bearish structures won this year and bullish ones lost; that is how the Nifty moved, not anything the model knew. Paper-trade it and watch the live ledger before risking money.
+* **The ML stock ranking has shown no skill:** its picks beat the universe's median stock 49-51% of the time. Plain 12-1 momentum did better in both markets and beat the equal-weight universe on return but not on risk-adjusted return, over 35 months of a survivorship-biased universe (see the limitations below). In the screener's score the ML leg gets its 30% weight only in proportion to its validated skill (the Screener tab shows how much it is using), so momentum, value and quality always carry at least 70% of it.
 
-These are US indices, the only real history that ships with the code. The Nifty and intraday models get the same check on live data from the track record once the app has run for a few weeks.
+**Options (India).** The forecast distribution for expiry-day close is centred on the market forward, so a forecast with no view produces ≈₹0 EV for every strategy. The test suite checks this to within 1% of premium. Strategy payoffs are then integrated over that distribution using live chain premiums and costs. A positive EV therefore means the model disagrees with the market, usually on volatility (forecast range narrower or wider than implied), sometimes on direction. It does not mean the model is right: in the backtest below the desk's expected P&L ran well ahead of what it made.
 
-**Options (India).** The forecast distribution for expiry-day close is centred on the market forward, so a forecast with no view produces ≈₹0 EV for every strategy. The test suite checks this to within 1% of premium. Strategy payoffs are then integrated over that distribution using live chain premiums and costs. A positive EV therefore means the model genuinely disagrees with the market, usually on volatility (forecast range narrower or wider than implied), sometimes on direction.
+**Options backtest on real prices.** NSE publishes every F&O contract's closing price each day (the UDiFF bhavcopy, since July 2024). `python -m quantscreener options-backtest` downloads a year of them (1–2 MB a day, cached) and replays the desk. Each day a model trained only on data up to that close ranks the strategies for the next weekly expiry against that day's real closing premiums. The top pick is held to expiry and settled at the Nifty close, after slippage and costs. Every strategy is also settled every day, so the desk can be compared with simply trading one strategy. The t-statistics count expiries, not trades, because positions that settle on the same expiry share one outcome. The app reruns it once a day and shows it on the Options tab.
 
-**Screener.** For each market, one panel model is trained on all its stocks' histories to predict each stock's 10/15-day return *relative to the universe*. Its weight in the composite score scales with its validated cross-sectional IC, so an unproven model can't dominate. Fair value is the median of three estimates: a sector-relative P/E value, a growth-adjusted (Graham-style) multiple and the analyst consensus target. The walk-forward backtest buys the top 5 every 10 sessions after the market's round-trip costs. It tests the price/ML leg only, because free fundamentals aren't point-in-time.
+**Screener.** For each market, one panel model is trained on all its stocks' histories to predict each stock's 10/15-day return *relative to the universe*. Its weight in the composite score scales with its validated cross-sectional IC, so an unproven model can't dominate. Fair value is the median of three estimates: a sector-relative P/E value, a growth-adjusted (Graham-style) multiple and the analyst consensus target. The walk-forward backtest buys the top 5 every 10 sessions after the market's round-trip costs. It tests the price/ML leg only, because free fundamentals aren't point-in-time. As a yardstick, the same backtest runs three published rules with nothing fitted to the data: 12-1 momentum, low volatility, and both combined, each holding the top fifth of the universe for a month.
 
 **One model thread.** scikit-learn's gradient boosting uses OpenMP, and every Python thread that trains a model gets its own OpenMP worker team. With two markets refreshing, stock pages and backtests, those teams would outnumber the CPUs and every fit would run about 4× slower. So all model fitting goes through one compute thread (`compute.py`), and network I/O stays on each market's own thread. Stock pages go first, then refreshes (the default market first), then backtests, which pause between steps to let urgent work through.
 
 ## Honest limitations
 
 * Yahoo's free data can lag by a minute or so, and Yahoo slows down busy IP addresses. The app throttles, caches and serves stale data rather than failing, but for serious intraday use in either market plug in a broker or data feed (above). NSE's website blocks most cloud servers; use the Upstox token there.
-* Validation on real history covers daily forecasts for US indices, the only real price history that ships with the code (see [Validated on real data](#validated-on-real-data)). The Nifty and intraday models are checked on live data by the track record, which needs a few weeks of running before it means much.
+* Real-data validation covers December 2018 to December 2026 for the daily Nifty 50 and S&P 500 forecasts, but only the last six weeks or so for the intraday models (Yahoo keeps 60 days of 5-minute bars), and one year for the options desk (NSE's daily option files in this format start in July 2024). A year of weekly-option trades is too few to prove an edge either way; the t-statistics say how far to trust each line.
+* The screener universes are today's index members, so the backtests miss stocks that dropped out of the index (survivorship bias). This flatters every strategy and the benchmark alike, momentum the most.
 * Fundamentals from Yahoo are current snapshots, so value and quality factors can't be backtested without look-ahead bias. Only the price/ML component is backtested.
 * The US screener covers 86 large caps, not the whole S&P 500, to keep refreshes quick and the free data sources unthrottled. Set `US_UNIVERSE` to your own list.
 * US options are deliberately not covered.
@@ -231,14 +286,17 @@ These are US indices, the only real history that ships with the code. The Nifty 
 
 ## Tests
 
-GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second workflow, **Live data check** (`.github/workflows/live-check.yml`), runs the whole app against live market data on a GitHub runner: `check`, `validate --live`, a refresh cycle, the backtests and every API route. It attaches the results to the commit as a check run called "Live data report". Start it from the Actions tab with "Run workflow".
+GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second workflow, **Live data check** (`.github/workflows/live-check.yml`), runs the whole app against live market data on a GitHub runner: `check`, `validate --live`, a refresh cycle, the backtests, the options backtest on NSE's option files and every API route. It runs after every push and attaches the results to the commit as a check run called "Live data report" (the commit's checks on GitHub). Start it by hand from the Actions tab with "Run workflow".
 
-`python -m pytest` runs 50 offline tests in about 40 seconds. They cover:
+`python -m pytest` runs 73 offline tests in one to three minutes. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
-* **Models:** features have no look-ahead; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found.
+* **Models:** features have no look-ahead, overseas cues included; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found; the small-sample correction widens tails backed by few independent windows.
+* **Intraday volatility:** the session model learns a planted overnight share and the intraday U-shape; the band to today's close leaves out the overnight gap and tomorrow's includes it; the walk-forward today-close test scores exactly the path the dashboard draws.
+* **Options backtest:** NSE's UDiFF files are parsed, cached once and holidays remembered; on Black-Scholes-priced chains, picks settle at the expiry-day close with slippage against us, only expiries 1–2 sessions out are traded, and t-statistics count expiries rather than trades.
+* **Screener yardsticks:** the momentum rule finds a planted signal, pays costs on the names it changes, and respects the start date.
 * **Real data:** on real S&P 500 history (2005-2018 out of sample) the 90% band covers 87-93% of outcomes, and GARCH beats EWMA on the interval score.
 * **Calendars:** NYSE holidays, half-days and daylight saving.
-* **News:** sentiment directions and ticker matching for both markets.
+* **News:** sentiment directions and ticker matching for both markets; off-topic headlines (films, lifestyle, gadgets) are dropped.
 * **Live data:**
   * parsers checked against canned Yahoo, NSE and Upstox payloads;
   * one cached series serves every period, refreshes fetch only new bars, and a dividend re-adjustment forces a full download;
@@ -248,7 +306,7 @@ GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second
 * **Engine and API:**
   * prediction-log scoring and the compute queue's priorities;
   * paper trades close at the target, the stop (when a day touches both) or the time limit, net of costs, against the index;
-  * option paper trades open once per day and expiry, after 10:00 and only with positive EV after slippage, and settle at the expiry-day close;
+  * option paper trades open once per day and expiry, after 10:00, only for expiries 1–2 sessions out and only with positive EV after slippage, and settle at the expiry-day close;
   * a full refresh of both markets, then every API route;
   * every forecast point falls inside its own exchange's sessions;
   * with a password set, every route except the health check needs the login.

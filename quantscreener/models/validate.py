@@ -7,6 +7,11 @@ numbers in the README:
 
 Each prediction comes from a model trained only on earlier data (expanding
 window, purged), with the same features and code the live daily model uses.
+
+`validate --live` runs the same comparison on each market's own index (Nifty
+50, S&P 500) downloaded from Yahoo, with exactly the live model's inputs: ten
+years of daily bars, the volatility index and the overnight cues. It also
+tests the intraday model on the last 60 days of 5-minute bars.
 """
 from __future__ import annotations
 
@@ -45,4 +50,60 @@ def run(datasets=("sp500", "nasdaq"), horizons=(1, 2, 5), vol_models=("ewma", "g
                     log(f"{name:<7} h={h} {vm:<6} coverage {row['band90_coverage']:.3f}  width {row['band90_width_pct']:.2f}%"
                         f"  interval score {row['interval_score_90_pct']:.3f}%  Brier skill {row['brier_skill']:+.4f}"
                         f"  ({row['n_predictions']} forecasts, {row['seconds']}s)")
+    return rows
+
+
+def _fmt(row: dict) -> str:
+    if not row.get("n_predictions"):
+        return f"{row['data']:<10} h={row['h']:<3} {row['vol_model']:<6} no forecasts (not enough history)"
+    return (f"{row['data']:<10} h={row['h']:<3} {row['vol_model']:<6} coverage {row['band90_coverage']:.3f}  "
+            f"width {row['band90_width_pct']:.2f}%  interval score {row['interval_score_90_pct']:.3f}%  "
+            f"Brier skill {row['brier_skill']:+.4f}  hit rate {row['direction_hit_rate']:.3f}  "
+            f"({row['n_predictions']} forecasts {row['start']} to {row['end']}, {row['seconds']}s)")
+
+
+def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log=print) -> list[dict]:
+    """Walk-forward test on live index history; needs internet (Yahoo)."""
+    from ..engine import Engine
+
+    eng = Engine(markets=markets)
+    rows = []
+    for mid, d in eng.desks.items():
+        svc = d.index
+        name = {"IN": "Nifty 50", "US": "S&P 500"}.get(mid, svc.m.index_name)
+        idx, vix, cues = svc._daily_inputs()
+        idx = svc._complete_daily(idx)
+        if len(idx) < 600:
+            if log:
+                log(f"{name}: only {len(idx)} daily bars from the data source; skipped")
+            continue
+        f = daily_features(idx, vix, cues)
+        v = svc._align_daily(vix, idx.index)
+        for h in horizons:
+            for vm in vol_models:
+                t = time.time()
+                r = walk_forward(f, idx["close"], v, h, svc.daily_bpy, 20, min_train=500, step=63, vol_model=vm)
+                r.pop("_frame", None)
+                row = {"data": name, "h": h, "vol_model": vm, **{k: r.get(k) for k in KEYS},
+                       "seconds": round(time.time() - t, 1)}
+                rows.append(row)
+                if log:
+                    log(_fmt(row))
+        bars, dvix = svc._intraday_inputs()
+        if len(bars) <= 1500:
+            if log:
+                log(f"{name} 5-minute: only {len(bars)} bars from the data source; skipped")
+            continue
+        f = svc._ifeat(bars, dvix)
+        v = svc._vix_on_index(dvix, bars.index)
+        for h in (12, svc.session_bars):
+            t = time.time()
+            r = walk_forward(f, bars["close"], v, h, svc.intraday_bpy, 36, min_train=900,
+                             step=5 * svc.session_bars)
+            r.pop("_frame", None)
+            row = {"data": f"{name} 5m", "h": h, "vol_model": "ewma", **{k: r.get(k) for k in KEYS},
+                   "seconds": round(time.time() - t, 1)}
+            rows.append(row)
+            if log:
+                log(_fmt(row))
     return rows

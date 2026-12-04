@@ -56,6 +56,8 @@ Synthetic mode generates a realistic fake market for each country, with volatili
 ### Command line
 
 ```bash
+python -m quantscreener check             # test every data source and alert channel from this machine
+python -m quantscreener check --test-alert  # ...and send a test alert to your phone
 python -m quantscreener once              # one refresh per market: index headline (+ Nifty options)
 python -m quantscreener once -m US        # just the US
 python -m quantscreener screen -m IN      # top of the India screener
@@ -63,6 +65,7 @@ python -m quantscreener backtest          # walk-forward backtests (JSON), every
 python -m quantscreener report TCS        # analyst report; the market comes from the symbol
 python -m quantscreener report NVDA
 python -m quantscreener validate          # the daily model on real S&P 500 / NASDAQ history (offline, ~4 min)
+python -m quantscreener validate --live   # the same on live Nifty 50 and S&P 500 history, plus the intraday model
 python -m pytest                          # test suite (runs offline)
 ```
 
@@ -129,6 +132,8 @@ Two facts decide where to run it:
    * opens the dashboard at http://localhost:8000.
 
    On Windows the script also keeps the PC from sleeping while it runs.
+
+   To see which data sources work from your connection, open a second terminal in the folder and run `.venv\Scripts\python -m quantscreener check` (Windows) or `.venv/bin/python -m quantscreener check` (macOS, Linux). Add `--test-alert` to send a test notification to your phone.
 3. To open it on your phone, install Cloudflare's free `cloudflared` once (`winget install Cloudflare.cloudflared`). Then start with `deploy\start-windows.bat -Tunnel` or `./deploy/start.sh --tunnel`. It prints a public `https://....trycloudflare.com` address, protected by your password, which changes on every start. For a permanent private address, install Tailscale on the PC and the phone and open `http://<pc-name>:8000`.
 
 ### On a VPS (always on)
@@ -146,7 +151,7 @@ docker compose logs tunnel | grep trycloudflare            # this prints it
 DOMAIN=quant.example.com docker compose --profile https up -d
 ```
 
-The repository is private, so `git clone` asks you to sign in. Give your GitHub username, and as the password a fine-grained personal access token with read access to this repository.
+Then run `docker compose exec app python -m quantscreener check` to see which data sources work from the server (NSE's website usually doesn't; the Upstox token covers it).
 
 * **Update:** `git pull && docker compose up -d --build`.
 * **Back up the data** (forecast log, alerts, price cache): `docker compose exec app tar czf - -C /app/data . > qs-backup.tgz`.
@@ -224,7 +229,9 @@ These are US indices, the only real history that ships with the code. The Nifty 
 
 ## Tests
 
-`python -m pytest` runs 48 offline tests in about 30 seconds. They cover:
+GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second workflow, **Live data check** (`.github/workflows/live-check.yml`), runs the whole app against live market data on a GitHub runner: `check`, `validate --live`, a refresh cycle, the backtests and every API route. It attaches the results to the commit as a check run called "Live data report". Start it from the Actions tab with "Run workflow".
+
+`python -m pytest` runs 49 offline tests in about 40 seconds. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
 * **Models:** features have no look-ahead; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found.
 * **Real data:** on real S&P 500 history (2005-2018 out of sample) the 90% band covers 87-93% of outcomes, and GARCH beats EWMA on the interval score.
@@ -234,7 +241,8 @@ These are US indices, the only real history that ships with the code. The Nifty 
   * parsers checked against canned Yahoo, NSE and Upstox payloads;
   * one cached series serves every period, refreshes fetch only new bars, and a dividend re-adjustment forces a full download;
   * failures and rate limits serve the last good data, pause requests and back off; the disk cache survives a restart;
-  * streamed quotes are decoded and used when fresh; the Upstox chain falls back to NSE.
+  * streamed quotes are decoded and used when fresh; the Upstox chain falls back to NSE;
+  * `check` reports every source and gives the fix for each failure (for example the Upstox token when NSE is blocked).
 * **Engine and API:**
   * prediction-log scoring and the compute queue's priorities;
   * paper trades close at the target, the stop (when a day touches both) or the time limit, net of costs, against the index;

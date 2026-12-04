@@ -119,6 +119,7 @@ class LiveProvider:
             upstox = UpstoxClient(token)
         self._upstox = upstox
         self.option_source: str | None = None
+        self.last_error: str | None = None
 
     # ---- Yahoo plumbing -------------------------------------------------
     def _rate_limited(self, e: Exception) -> bool:
@@ -135,6 +136,7 @@ class LiveProvider:
             self._gate.ok()
             return out
         except Exception as e:  # network / symbol errors must not kill the engine
+            self.last_error = f"{type(e).__name__}: {e}"[:200]
             if self._rate_limited(e):
                 self._gate.penalize("Yahoo rate limit")
             else:
@@ -320,7 +322,7 @@ class LiveProvider:
         out = {"yahoo": {"paused_seconds": round(self._gate.cooling()), "rate_limit_hits": self._gate.penalties,
                          "series_cached": len(self._series)},
                "options": {"source": self.option_source,
-                           "upstox": None if self._upstox is None else (self._upstox.last_error or "ok")}}
+                           "upstox": (self._upstox.last_error or "ok") if self._upstox else None}}
         if self._stream is not None:
             out["stream"] = self._stream.status()
         return out

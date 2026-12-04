@@ -24,6 +24,8 @@ HINTS = {
            "Set UPSTOX_ANALYTICS_TOKEN in .env for the Nifty option chain (free; see the README).",
     "upstox": "The Upstox token was refused or Upstox did not answer. Tokens last a year and a new one "
               "revokes the old one: generate a fresh Analytics Token and update .env.",
+    "archive": "NSE's file archive refuses this network too, so backtesting the options desk on real end-of-day "
+               "option prices needs a connection NSE allows (a home connection usually is).",
     "stream": "Streaming quotes are unavailable, so quotes are polled at every refresh instead "
               "(a minute or so behind).",
     "news": "No news feed answered from this network, so headlines, news sentiment and news alerts are off.",
@@ -129,6 +131,41 @@ def _flows(nse):
             return "fail", "no answer"
         parts = [f"{k.split('_')[0].upper()} {v:+,.0f} cr" for k, v in f.items() if k.endswith("_net")]
         return "ok", f"{f.get('date')}: " + ", ".join(parts)
+    return fn
+
+
+def bhavcopy_url(d) -> str:
+    """NSE's end-of-day F&O file (UDiFF format, every contract's prices and OI)."""
+    return f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{d:%Y%m%d}_F_0000.csv.zip"
+
+
+def _bhavcopy(cal):
+    """The latest F&O bhavcopy from NSE's archive: real end-of-day option prices
+    for backtesting the options desk (archives may be reachable where the live
+    API is not)."""
+    def fn():
+        import io
+        import zipfile
+
+        from .data.live import NSEClient
+        now = cal.now()
+        d = now.date() if cal.is_trading_day(now.date()) and now.hour >= 20 else cal.previous_trading_day(now.date())
+        days = []
+        for _ in range(4):  # the newest file appears in the evening; holidays have none
+            days.append(d)
+            d = cal.previous_trading_day(d)
+        last = "no file found"
+        with httpx.Client(headers=NSEClient.HEADERS, timeout=20, follow_redirects=True) as c:
+            for d in days:
+                r = c.get(bhavcopy_url(d))
+                if r.status_code != 200:
+                    last = f"HTTP {r.status_code} for {d}"
+                    continue
+                with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+                    text = z.read(z.namelist()[0]).decode("utf-8", "replace")
+                lines = text.splitlines()
+                return "ok", f"{d}: {len(lines) - 1:,} contracts; columns {lines[0][:300]}"
+        return "fail", last
     return fn
 
 
@@ -238,6 +275,8 @@ def run(settings=None, markets=None, stream_seconds: float = 30.0, test_alert: b
         nse = NSEClient()
         c.probe("nse", "Nifty option chain (NSE website)", _chain(nse, "NSE"))
         c.probe("nse", "FII/DII flows (NSE website)", _flows(nse))
+        india = next(m for m in ms.values() if m.has_options)
+        c.probe("archive", "F&O bhavcopy (NSE archive)", _bhavcopy(india.cal))
         if s.upstox_analytics_token:
             from .data.upstox import UpstoxClient
             c.probe("upstox", "Nifty option chain (Upstox)", _chain(UpstoxClient(s.upstox_analytics_token), "Upstox"))

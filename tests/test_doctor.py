@@ -58,6 +58,7 @@ def test_check_reports_every_source_with_advice(monkeypatch):
     monkeypatch.setattr(live, "NSEClient", _NSE)
     monkeypatch.setattr(stream, "YahooStream", _Stream)
     monkeypatch.setattr(doctor, "_feed", lambda url: 0 if "moneycontrol" in url else 25)
+    monkeypatch.setattr(doctor, "_bhavcopy", lambda cal: lambda: ("fail", "HTTP 403"))  # no network in tests
     s = Settings(_env_file=None, data_mode="live", markets="IN,US", app_password="", ntfy_topic="",
                  xai_api_key="", anthropic_api_key="", upstox_analytics_token="")
     lines = []
@@ -78,6 +79,7 @@ def test_check_reports_every_source_with_advice(monkeypatch):
     assert by["Phone alerts"]["status"] == "off"
     assert by["Dashboard password"]["status"] == "warn"
     text = "\n".join(lines)
+    assert by["F&O bhavcopy (NSE archive)"]["status"] == "fail" and "home connection" in text
     assert "Set UPSTOX_ANALYTICS_TOKEN" in text  # the NSE failure comes with the fix
     assert "APP_PASSWORD is empty" in text
     assert all(r["status"] in doctor.MARK for r in rows)

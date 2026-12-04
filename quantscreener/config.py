@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     # option prices) over this many trading days, once a day; 0 turns it off.
     # The first run downloads ~1-2 MB per day from nsearchives.nseindia.com.
     options_backtest_days: int = 250
+    # The desk paper-trades only expiries 1..N sessions away. The daily
+    # forecast's direction skill is real at 1 session and gone by 5 (README,
+    # "Validated on real data"), and you trade 1-2 days ahead. 0 = any expiry.
+    options_max_sessions: int = 2
 
     # --- Storage ------------------------------------------------------------
     db_path: str = str(ROOT / "data" / "quantscreener.db")

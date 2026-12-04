@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from quantscreener.data.base import is_trading_day, next_trading_days, next_weekly_expiry
-from quantscreener.news.engine import lexicon_sentiment, match_symbols
+from quantscreener.news.engine import is_relevant, lexicon_sentiment, match_symbols
 from quantscreener.storage import Store
 
 
@@ -84,6 +84,21 @@ def test_us_news_rules_and_tickers():
     assert match_symbols("Now is the time to buy LOW and sell high", "US") == []
     assert match_symbols("A meta-analysis of start-ups", "US") == []
     assert match_symbols("Student visa rules tighten", "US") == []
+
+
+@pytest.mark.parametrize("market,title,keep", [
+    ("IN", "Sensex ends 429 points higher, Nifty nears 25,700", True),
+    ("IN", "RBI's 50 bps rate hike: how it hits lenders and borrowers", True),
+    ("IN", "Tata Motors launches a new Nexon EV variant", True),  # a universe stock, no market word
+    ("IN", "Box office collection day 5: film crosses 500 crore worldwide", False),
+    ("IN", "Bigg Boss 19: contestant evicted in double elimination", False),
+    ("US", "Nasdaq futures slide 2.1% as AI doubts return", True),
+    ("US", "Apple unveils a new iPhone design", True),
+    ("US", "Taylor Swift announces new album release date", False),
+    ("US", "The best Black Friday deals on headphones", False),
+])
+def test_off_topic_headlines_are_dropped(market, title, keep):
+    assert is_relevant(title, match_symbols(title, market), market) is keep
 
 
 def test_compute_queue_runs_urgent_work_inside_long_jobs():
@@ -227,12 +242,13 @@ def test_option_paper_trades_open_once_and_settle_at_expiry(tmp_path, monkeypatc
     monkeypatch.setattr(d.cal, "now", lambda: clock["now"])
     monkeypatch.setattr(d.cal, "is_open", lambda ts=None: clock["open"])
 
-    def opt(expiry, ev):
+    def opt(expiry, ev, active=True):
         legs = [{"type": "P", "strike": 22300.0, "side": "SELL", "premium": 40.0},
                 {"type": "P", "strike": 22100.0, "side": "BUY", "premium": 15.0},
                 {"type": "C", "strike": 22900.0, "side": "SELL", "premium": 35.0},
                 {"type": "C", "strike": 23100.0, "side": "BUY", "premium": 12.0}]
         return {"lot_size": 75, "summary": {"spot": 22600.0}, "expiry_forecast": {"date": expiry},
+                "desk": {"sessions_to_expiry": 2 if active else 3, "max_sessions": 2, "active": active},
                 "strategies": [{"name": "Iron condor (~1 SD)", "view": "range-bound", "legs": legs,
                                 "expected_pnl_per_lot": ev, "prob_profit": 0.7, "max_loss_per_lot": -11250.0}]}
 
@@ -240,6 +256,8 @@ def test_option_paper_trades_open_once_and_settle_at_expiry(tmp_path, monkeypatc
     d._log_option_trade(opt(e1, 400.0), 22600.0)
     assert d.store.open_option_trades("IN") == []  # before 10:00: no trade
     clock["now"] = clock["now"].replace(hour=11)
+    d._log_option_trade(opt(e1, 400.0, active=False), 22600.0)  # expiry outside the desk's 1-2 sessions
+    assert d.store.open_option_trades("IN") == []
     d._log_option_trade(opt(e1, 100.0), 22600.0)  # EV 100 < slippage 4 legs x 0.5 x 75 = 150: skipped
     assert d.store.open_option_trades("IN") == []
     d._log_option_trade(opt(e1, 400.0), 22600.0)

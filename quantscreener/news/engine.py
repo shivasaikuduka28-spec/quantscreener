@@ -183,6 +183,34 @@ ALIASES_US = {
 }
 MARKET_ALIASES = {"IN": ALIASES_IN, "US": ALIASES_US}
 # Upper-case tickers that are also everyday words: only matched as $TICK or EXCH:TICK.
+# A headline is kept only if it names a stock in the universe or one of these
+# market terms: the general business feeds also carry film, lifestyle and
+# gadget stories, which would clutter the list and dilute the sentiment.
+_MARKET_TERMS = (
+    r"stocks?|shares?|equit(?:y|ies)|markets?|index|indices|investors?|traders?|trading|earnings|results|profits?|"
+    r"revenue|sales|quarter(?:ly)?|q[1-4]|guidance|outlook|forecast|dividends?|buyback|ipos?|listing|merger|acquisitions?|"
+    r"acquires?|takeover|stake|valuation|downgrades?|upgrades?|target price|brokerages?|analysts?|bonds?|yields?|"
+    r"treasur(?:y|ies)|interest rates?|rate (?:cut|hike)s?|inflation|cpi|ppi|pce|gdp|pmi|jobs|payrolls?|unemployment|"
+    r"central bank|currenc(?:y|ies)|dollar|crude|oil|opec|gold|commodit(?:y|ies)|tariffs?|trade (?:war|deal)|sanctions|"
+    r"econom(?:y|ic|ies)|fiscal|budget|recession|funds?|etfs?|futures|options|derivatives|volatility|vix|bull(?:ish)?|"
+    r"bear(?:ish)?|rall(?:y|ies)|sell-?off|crash|correction|sectors?|banks?|banking|lenders?|insurers?|pharma|auto(?:maker)?s?|"
+    r"metals?|steel|cement|realty|fmcg|energy|power|telecom|semiconductors?|chips?|chipmakers?|capex|orders?|contracts?|"
+    r"debt|loans?|credit|default|bankruptcy|layoffs?|regulator|antitrust|ceo|cfo|board|company|companies|firms?|"
+    r"wall street|war|election|geopolitic\w*|china|exports?|imports?|monsoon|ai"
+)
+MARKET_TERMS = {
+    "IN": re.compile(rf"\b(?:{_MARKET_TERMS}|nifty|sensex|bse|nse|sebi|rbi|repo|rupee|dalal street|fii|fpi|dii|"
+                     rf"mutual funds?|sip|f&o|psu|nbfc|gst)\b", re.I),
+    "US": re.compile(rf"\b(?:{_MARKET_TERMS}|s&p|nasdaq|dow|russell|fed|federal reserve|powell|fomc|sec|nyse|"
+                     rf"magnificent seven|mega-?caps?|small-?caps?|shutdown|debt ceiling)\b", re.I),
+}
+
+
+def is_relevant(text: str, symbols: list[str], market: str = "IN") -> bool:
+    """Does a headline bear on this market (a universe stock or a market term)?"""
+    return bool(symbols) or bool(MARKET_TERMS.get(market, MARKET_TERMS["IN"]).search(text))
+
+
 _TICKER_WORDS = {"NOW", "LOW", "CAT", "COST", "ALL", "ON", "IT", "AI", "SO", "DE", "GE", "HD", "MA", "MS", "GS",
                  "PG", "PM", "MO", "KO", "BA", "C", "T", "V", "DIS", "LIN", "AMT", "UPS", "HON", "NEE", "MU", "CL"}
 
@@ -332,9 +360,11 @@ class NewsEngine:
                 if key in self.items:
                     continue
                 text = f"{it['title']}. {it['summary']}"
+                syms = match_symbols(text, self.mid)
+                if not is_relevant(text, syms, self.mid):
+                    continue
                 it.update({"id": key, "market": self.mid, "sentiment": lexicon_sentiment(text, self.mid),
-                           "impact": impact_weight(text, self.mid), "symbols": match_symbols(text, self.mid),
-                           "scored_by": "lexicon"})
+                           "impact": impact_weight(text, self.mid), "symbols": syms, "scored_by": "lexicon"})
                 self.items[key] = it
                 new.append(it)
             cutoff = self._now() - timedelta(days=3)

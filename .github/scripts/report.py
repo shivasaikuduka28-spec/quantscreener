@@ -39,8 +39,8 @@ def backtests(text: str) -> str:
     objs = json_objects(text)
     if not objs:
         return block(text[-3000:])
-    lines = ["| Market | Model | 90% coverage | 90% width | Interval score | Brier skill | Hit rate | Forecasts |",
-             "|---|---|---|---|---|---|---|---|"]
+    lines = ["| Market | Model | 90% coverage | 90% width | Interval score | Brier skill | vs coin flip | Up-rate | Hit rate | Forecasts |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     other = []
     for o in objs:
         mid = o.get("market")
@@ -50,9 +50,19 @@ def backtests(text: str) -> str:
                 return "-" if v is None else format(v, fmt)
             lines.append(f"| {mid} | {k} | {f('band90_coverage', '.3f')} | {f('band90_width_pct', '.2f')}% | "
                          f"{f('interval_score_90_pct', '.3f')}% | {f('brier_skill', '+.4f')} | "
+                         f"{f('brier_skill_vs_coin', '+.4f')} | {f('up_rate', '.3f')} | "
                          f"{f('direction_hit_rate', '.3f')} | {r.get('n_predictions', '-')} |")
-        sc = {k: v for k, v in (o.get("screener") or {}).items() if not isinstance(v, (list, dict))}
+        scr = o.get("screener") or {}
+        sc = {k: v for k, v in scr.items() if not isinstance(v, (list, dict))}
         other.append(f"**{mid} screener backtest:** " + ", ".join(f"{k}={v}" for k, v in sc.items()))
+        fs = scr.get("factor_sleeves") or {}
+        if fs.get("rules"):
+            other.append(f"**{mid} factor rules** (top {fs['names']} names, held {fs['holding_days']} sessions, "
+                         f"{fs['periods']} periods from {fs['start']}):\n\n| Rule | CAGR | Sharpe | Max drawdown | Beat universe | Turnover |\n|---|---|---|---|---|---|\n"
+                         + "\n".join(f"| {k} | {100 * v['cagr']:.1f}% | {v['sharpe']:.2f} | {100 * v['max_drawdown']:.1f}% | "
+                                      f"{'-' if v.get('win_rate_vs_benchmark') is None else format(v['win_rate_vs_benchmark'], '.2f')} | "
+                                      f"{'-' if v.get('turnover') is None else format(v['turnover'], '.2f')} |"
+                                      for k, v in fs["rules"].items()))
     return "\n".join(lines) + "\n\n" + "\n\n".join(other)
 
 

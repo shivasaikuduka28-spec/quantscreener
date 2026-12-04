@@ -27,6 +27,7 @@ from ..features import _common, atr
 log = logging.getLogger(__name__)
 
 HORIZONS = (10, 15)
+FACTOR_H = 21  # the classic factor portfolios rebalance monthly
 COST_ROUND_TRIP = 0.0025  # India default; each market sets its own (Market.cost_round_trip)
 
 
@@ -98,6 +99,7 @@ class Screener:
             for h in HORIZONS:
                 f[f"y{h}"] = np.log(df["close"].shift(-h) / df["close"]) / (vol * math.sqrt(h))
                 f[f"raw{h}"] = np.log(df["close"].shift(-h) / df["close"])
+            f[f"raw{FACTOR_H}"] = np.log(df["close"].shift(-FACTOR_H) / df["close"])  # factor sleeves (monthly)
             f["vol20"] = vol
             f["sym"] = sym
             frames.append(f)
@@ -349,8 +351,63 @@ class Screener:
             "note": "Tests the price/ML ranking only (fundamentals on free data are not point-in-time). "
                     "Equal-weight universe is the benchmark. Past performance does not guarantee future results.",
         }
+        res["factor_sleeves"] = self.factor_backtests(panel, start=dates[start_i])
         self.backtest = res
         return res
+
+    def factor_backtests(self, panel: pd.DataFrame, start=None, h: int = FACTOR_H, top_frac: float = 0.2) -> dict:
+        """Classic, published stock-selection rules on the same universe and
+        period, for comparison with the ML ranking: 12-1 momentum (Jegadeesh &
+        Titman), low volatility (Ang et al.; the Nifty100 Low Volatility 30
+        index) and both combined. Each holds the top fifth of the universe for
+        a month, equal-weighted, paying the round-trip cost on the names that
+        change. No fitting is involved, so there is nothing to overfit; the
+        rules are not tuned on this data. The universe is today's index
+        members (survivorship bias), which flatters every rule and the
+        benchmark alike, momentum the most."""
+        need = [f"raw{h}", "mom_12_1", "vol_60"]
+        data = panel.dropna(subset=need)
+        if start is not None:
+            data = data[data.index >= start]
+        dates = np.sort(data.index.unique())
+        rules = {
+            "Momentum 12-1": lambda d: d["mom_12_1"].rank(pct=True),
+            "Low volatility": lambda d: (-d["vol_60"]).rank(pct=True),
+            "Momentum + low volatility": lambda d: 0.5 * d["mom_12_1"].rank(pct=True) + 0.5 * (-d["vol_60"]).rank(pct=True),
+        }
+        out, bench, held = {}, [], {k: set() for k in rules}
+        series = {k: [] for k in rules}
+        turnover = {k: [] for k in rules}
+        for i in range(0, len(dates) - 1, h):
+            day = data.loc[[dates[i]]].set_index("sym")
+            if len(day) < 10:
+                continue
+            fwd = np.expm1(day[f"raw{h}"])
+            bench.append(float(fwd.mean()))
+            n = max(3, int(round(top_frac * len(day))))
+            for k, score in rules.items():
+                top = set(score(day).sort_values(ascending=False).head(n).index)
+                changed = 1.0 if not held[k] else len(top - held[k]) / n
+                held[k] = top
+                turnover[k].append(changed)
+                series[k].append(float(fwd[list(top)].mean()) - changed * self.cost)
+        if len(bench) < 6:
+            return {}
+        b = np.array(bench)
+        per_year = self.m.days_per_year / h
+
+        def stats(x):
+            x = np.asarray(x)
+            eq = np.cumprod(1 + x)
+            years = len(x) / per_year
+            return {"cagr": float(eq[-1] ** (1 / years) - 1), "sharpe": float(x.mean() / x.std() * math.sqrt(per_year)) if x.std() else 0.0,
+                    "max_drawdown": float((eq / np.maximum.accumulate(eq) - 1).min())}
+        for k in rules:
+            out[k] = {**stats(series[k]), "win_rate_vs_benchmark": float((np.array(series[k]) > b).mean()),
+                      "turnover": float(np.mean(turnover[k][1:])) if len(turnover[k]) > 1 else 1.0}
+        out["Equal-weight universe"] = stats(b)
+        return {"holding_days": h, "names": int(max(3, round(top_frac * data.groupby(level=0).size().median()))),
+                "periods": len(b), "start": str(pd.Timestamp(dates[0]).date()), "rules": out}
 
 
 def _records(df: pd.DataFrame) -> list[dict]:

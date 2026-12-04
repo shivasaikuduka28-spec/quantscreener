@@ -22,8 +22,8 @@ import pandas as pd
 from ..features import daily_features
 from .backtest import walk_forward, walk_forward_to_close
 
-KEYS = ("band90_coverage", "band90_width_pct", "interval_score_90_pct", "brier_skill", "direction_hit_rate",
-        "n_predictions", "start", "end")
+KEYS = ("band90_coverage", "band90_width_pct", "interval_score_90_pct", "brier_skill", "brier_skill_vs_coin",
+        "up_rate", "direction_hit_rate", "n_predictions", "start", "end")
 
 
 def load(name: str) -> pd.DataFrame:
@@ -71,7 +71,8 @@ def _fmt(row: dict) -> str:
     extra = f"  coverage early/late in the session {el[0]:.3f}/{el[1]:.3f}" if el and None not in el else ""
     return (f"{row['data']:<10} h={row['h']:<5} {row['vol_model']:<11} coverage {row['band90_coverage']:.3f}{extra}  "
             f"width {row['band90_width_pct']:.2f}%  interval score {row['interval_score_90_pct']:.3f}%  "
-            f"Brier skill {row['brier_skill']:+.4f}  hit rate {row['direction_hit_rate']:.3f}  "
+            f"Brier skill {row['brier_skill']:+.4f} (vs coin flip {row['brier_skill_vs_coin']:+.4f}, "
+            f"up {100 * row['up_rate']:.0f}% of the time)  hit rate {row['direction_hit_rate']:.3f}  "
             f"({row['n_predictions']} forecasts {row['start']} to {row['end']}, {row['seconds']}s)")
 
 

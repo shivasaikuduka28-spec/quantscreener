@@ -198,7 +198,8 @@ class MarketDesk:
         # undo the bands' coverage-safe widening: expected values need the plain
         # (unbiased) distribution, or buying options would look better than it is
         skill = fc["daily"].get("skill") or {}
-        h = len([d for d in self.cal.next_trading_days(now.date(), 12) if d <= exp]) or 1
+        sessions = len([d for d in self.cal.next_trading_days(now.date(), 12) if d <= exp])
+        h = sessions or 1
         hs = sorted(int(k) for k in skill) or [h]
         infl = float((skill.get(min(hs, key=lambda k: abs(k - h))) or skill.get(str(min(hs, key=lambda k: abs(k - h))))
                       or {}).get("band_inflation") or 1.0)
@@ -212,6 +213,11 @@ class MarketDesk:
         q = {k: v * chain["spot"] / base * carry for k, v in q.items()}
         res = rank_strategies(chain, q, self.s.nifty_lot_size, t_years)
         res["expiry_forecast"] = {"date": exp.isoformat(), **{f"q{int(k*100):02d}": v for k, v in q.items()}}
+        # the paper desk only trades expiries 1..N sessions out (0DTE and far
+        # expiries are outside what its forecast and backtest cover)
+        max_s = self.s.options_max_sessions or 99
+        res["desk"] = {"sessions_to_expiry": sessions, "max_sessions": self.s.options_max_sessions,
+                       "active": 1 <= sessions <= max_s}
         res["chain"] = [r for r in chain["rows"] if abs(r["strike"] - chain["spot"]) <= 800]
         return res
 
@@ -305,7 +311,7 @@ class MarketDesk:
         per trading day and expiry, taken after 10:00 and only if its expected
         value stays positive after slippage. Held to expiry and settled at the
         index close, as Nifty options are European and cash-settled."""
-        if not opt.get("strategies") or not self.cal.is_open():
+        if not opt.get("strategies") or not self.cal.is_open() or not (opt.get("desk") or {}).get("active"):
             return
         now = self.cal.now()
         if now.time() < self.OPTION_ENTRY_AFTER:

@@ -191,7 +191,10 @@ function renderOptions(o) {
     t("Put-call ratio (OI)", fmt(s.pcr_oi, 2), esc(s.oi_bias)) +
     t("Max pain", fmt(s.max_pain, 0), `ATM ${fmt(s.atm_strike, 0)} · straddle ${fmt(s.atm_straddle, 1)}`) +
     t("Expected move to expiry", `±${fmt(o.implied_sd_points, 0)}`, `Implied (ATM IV ${pp(s.atm_iv)}) vs model ±${fmt(o.model_sd_points, 0)}`);
-  $("opt-sub").textContent = `${o.vol_view}. Forecast median at expiry ${fmt(o.forecast_median, 0)}. Lot size ${o.lot_size}. ` +
+  const dk = o.desk || {};
+  const deskNote = dk.max_sessions ? (dk.active ? ` The paper desk trades this expiry (${dk.sessions_to_expiry} session${dk.sessions_to_expiry === 1 ? "" : "s"} away).`
+    : ` The paper desk is waiting: it trades only expiries 1-${dk.max_sessions} sessions away (this one: ${dk.sessions_to_expiry}).`) : "";
+  $("opt-sub").textContent = `${o.vol_view}. Forecast median at expiry ${fmt(o.forecast_median, 0)}. Lot size ${o.lot_size}.${deskNote} ` +
     `Support (put OI): ${s.support.map((x) => fmt(x.strike, 0)).join(", ")} · Resistance (call OI): ${s.resistance.map((x) => fmt(x.strike, 0)).join(", ")}.`;
   $("tbl-strats").innerHTML = `<thead><tr><th>Strategy</th><th class="l">View</th><th class="l">Legs</th><th>Net premium / lot</th><th>Expected P&amp;L / lot</th>
     <th>P(profit)</th><th>Max loss / lot</th><th>Max profit / lot</th><th>EV / risk</th><th class="l">Breakevens</th></tr></thead><tbody>` +
@@ -369,9 +372,9 @@ function renderBacktests(bt, track) {
   if (res) {
     const rows = Object.entries(res).filter(([, v]) => !v.error);
     $("tbl-bt").innerHTML = `<thead><tr><th>Test</th><th>Predictions</th><th>Hit rate</th><th>Hit rate when confident</th><th>Confident share</th>
-      <th>90% band coverage</th><th>Brier skill</th><th>IC</th><th>Strategy return</th><th>Buy &amp; hold</th><th>Strategy Sharpe</th><th>Max drawdown</th><th class="l">Period</th></tr></thead><tbody>` +
+      <th>90% band coverage</th><th title="Probability score against the test period's own up-rate (hindsight)">Brier skill</th><th title="Probability score against always saying 50%">vs coin flip</th><th>IC</th><th>Strategy return</th><th>Buy &amp; hold</th><th>Strategy Sharpe</th><th>Max drawdown</th><th class="l">Period</th></tr></thead><tbody>` +
       rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${fmt(v.n_predictions, 0)}</td><td>${pp(v.direction_hit_rate)}</td><td>${pp(v.confident_hit_rate)}</td>
-        <td>${pp(v.confident_share)}</td><td>${pp(v.band90_coverage)}</td><td>${fmt(v.brier_skill, 3)}</td><td>${fmt(v.information_coefficient, 3)}</td>
+        <td>${pp(v.confident_share)}</td><td>${pp(v.band90_coverage)}</td><td>${fmt(v.brier_skill, 3)}</td><td>${v.brier_skill_vs_coin == null ? "–" : fmt(v.brier_skill_vs_coin, 3)}</td><td>${fmt(v.information_coefficient, 3)}</td>
         <td class="${cls(v.strategy_total_return)}">${pct(100 * v.strategy_total_return, 1)}</td><td>${pct(100 * v.buy_hold_total_return, 1)}</td>
         <td>${fmt(v.strategy_sharpe, 2)}</td><td>${pct(100 * v.strategy_max_drawdown, 1)}</td><td class="l muted">${esc(v.start.slice(0, 10))} → ${esc(v.end.slice(0, 10))}</td></tr>`).join("") + "</tbody>";
   } else {
@@ -392,6 +395,12 @@ function renderBacktests(bt, track) {
     sbtChart.a.setData(s.equity_curve.map((e) => ({ time: e.date, value: e.strategy })));
     sbtChart.b.setData(s.equity_curve.map((e) => ({ time: e.date, value: e.benchmark })));
     fitOnce(sbtChart, $("chart-sbt"));
+    const fs = s.factor_sleeves;
+    $("tbl-factors").innerHTML = fs && fs.rules ? `<thead><tr><th class="l">Rule (top ${fs.names} names, held ${fs.holding_days} sessions, since ${esc(fs.start)})</th>
+      <th>CAGR</th><th>Sharpe</th><th>Max drawdown</th><th>Beat the universe</th><th>Turnover</th></tr></thead><tbody>` +
+      Object.entries(fs.rules).map(([k, v]) => `<tr><td class="l">${esc(k)}</td><td class="${cls(v.cagr)}">${pct(100 * v.cagr, 1)}</td><td>${fmt(v.sharpe, 2)}</td>
+        <td>${pct(100 * v.max_drawdown, 1)}</td><td>${v.win_rate_vs_benchmark == null ? "–" : pp(v.win_rate_vs_benchmark)}</td>
+        <td>${v.turnover == null ? "–" : pp(v.turnover)}</td></tr>`).join("") + "</tbody>" : "";
   }
   const tr = Object.entries(track || {});
   $("tbl-track").innerHTML = tr.length ? `<thead><tr><th>Horizon</th><th>Scored forecasts</th><th>Direction hit rate</th><th>Inside 50% band</th><th>Inside 90% band</th><th>Mean abs. error</th></tr></thead><tbody>` +
@@ -439,17 +448,25 @@ function renderOptionBacktest(bt) {
       "Runs once a day on NSE's end-of-day F&O files (real option prices); the first run downloads about a year of files.";
     $("tbl-obt").innerHTML = ""; return;
   }
+  const n = bt.max_sessions || 5;
   $("obt-sum").textContent = `${bt.start} to ${bt.end}, ${bt.days_ranked} trading days. Each day the desk ranked the strategies for the next weekly expiry ` +
     `against that day's closing premiums, using only what its model knew at the close; positions are held to expiry and settled at the Nifty close, ` +
-    `after slippage and ₹${bt.cost_per_leg} per leg. Compare the desk with simply trading one strategy every day.`;
+    `after slippage and ₹${bt.cost_per_leg} per leg. The live desk trades only expiries 1-${n} sessions away. ` +
+    `t is the average divided by its standard error, counting expiries rather than trades: below about 2 the result could well be luck.`;
+  const tcell = (t) => t == null ? "–" : `<span class="${Math.abs(t) >= 2 ? cls(t) : "muted"}">${t > 0 ? "+" : t < 0 ? "−" : ""}${Math.abs(t).toFixed(1)}</span>`;
   const row = (name, st, strong) => !st || !st.trades ? "" : `<tr${strong ? ' class="strong"' : ""}><td class="l">${esc(name)}</td><td>${st.trades}</td>
     <td>${pp(st.win_rate)}</td><td class="${cls(st.total_pnl)}">${money(st.total_pnl, 0)}</td><td class="${cls(st.avg_pnl)}">${money(st.avg_pnl, 0)}</td>
     <td>${money(st.worst, 0)}</td><td>${money(st.max_drawdown, 0)}</td>
-    <td class="${cls(st.return_on_risk)}">${st.return_on_risk == null ? "–" : (100 * st.return_on_risk).toFixed(1) + "%"}</td></tr>`;
+    <td class="${cls(st.return_on_risk)}">${st.return_on_risk == null ? "–" : (100 * st.return_on_risk).toFixed(1) + "%"}</td><td>${tcell(st.t_stat)}</td></tr>`;
+  const ev = bt.expected_vs_realised || {};
   const always = Object.entries(bt.always || {}).sort((a, b) => (b[1].total_pnl || 0) - (a[1].total_pnl || 0));
+  const bys = Object.entries(bt.by_sessions || {}).map(([k, st]) =>
+    row(`Desk, entered ${k}${k === "3" ? "+" : ""} session${k === "1" ? "" : "s"} before expiry`, st)).join("");
   $("tbl-obt").innerHTML = `<thead><tr><th class="l">Rule</th><th>Trades</th><th>Win rate</th><th>Total P&amp;L/lot</th><th>Average</th>
-    <th>Worst</th><th>Max drawdown</th><th>Return on risk</th></tr></thead><tbody>` +
-    row("Desk: top pick when its expected value is positive", bt.desk, true) + row("Desk: top pick every day", bt.desk_every_day) +
+    <th>Worst</th><th>Max drawdown</th><th>Return on risk</th><th>t</th></tr></thead><tbody>` +
+    row(`Desk as it trades live: expected value positive, expiry 1-${n} sessions away`, bt.desk, true) +
+    (ev.avg_expected == null ? "" : `<tr><td class="l muted" colspan="9">Its expected P&amp;L was ${money(ev.avg_expected, 0)} per trade; it made ${money(ev.avg_realised, 0)}.</td></tr>`) +
+    row("Desk, any expiry", bt.desk_any_expiry) + bys + row("Desk's top pick every day", bt.desk_every_day) +
     always.map(([k, st]) => row(`Always: ${k}`, st)).join("") + "</tbody>";
 }
 

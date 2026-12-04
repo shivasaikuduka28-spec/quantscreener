@@ -125,17 +125,32 @@ def test_backtest_trades_the_top_pick_and_settles_at_expiry(tmp_path):
     assert "error" not in res, res
     assert res["days_ranked"] >= 30 and res["underlying_vs_index_close"] == 0.0
     assert {"Iron condor (~1 SD)", "Long straddle", "Bull call spread"} <= set(res["always"])
-    desk, every = res["desk"], res["desk_every_day"]
-    assert every["trades"] == res["days_ranked"] and desk["trades"] == sum(res["picks"].values()) <= every["trades"]
+    desk, anyx, every = res["desk"], res["desk_any_expiry"], res["desk_every_day"]
+    assert every["trades"] == res["days_ranked"] and desk["trades"] == sum(res["picks"].values())
+    assert desk["trades"] < anyx["trades"] <= every["trades"] and res["max_sessions"] == 2
+    assert anyx["trades"] == sum(b["trades"] for b in res["by_sessions"].values())
+    # trades settling on one expiry share its outcome: the t-stat counts expiries
+    assert desk["expiries"] < desk["trades"] and desk["t_stat"] is not None
+    lo, hi = desk["avg_pnl_ci90"]
+    assert lo < desk["avg_pnl"] < hi
     closes = {ts.date().isoformat(): float(c) for ts, c in df["close"].items()}
     for t in res["trades"]:
-        assert t["taken"] and t["expected_pnl"] > 0 and t["expiry"] > t["date"] and 1 <= t["sessions"] <= 5
+        assert t["taken"] and t["expected_pnl"] > 0 and t["expiry"] > t["date"] and 1 <= t["sessions"] <= 2
         assert t["settle"] == closes[t["expiry"]]  # settled on the expiry-day close
         legs = t["legs"]
         assert all(abs(leg["fill"] - leg["premium"]) >= 0.05 for leg in legs)  # slippage against us
         again = obt.settle_pnl(legs, t["settle"], t["lot"], obt.COST_PER_LEG * len(legs))
         assert np.isclose(again, t["pnl"])
-    assert "Desk (top pick when EV > 0)" in obt.text(res)
+    assert "Desk (EV > 0, expiry <= 2 sessions)" in obt.text(res)
+
+
+def test_stats_cluster_trades_by_expiry():
+    # four trades on two expiries: two independent outcomes, not four
+    one = obt._stats([100.0, 100.0, -50.0, -50.0], [1000.0] * 4, 10, ["a", "a", "b", "b"])
+    four = obt._stats([100.0, 100.0, -50.0, -50.0], [1000.0] * 4, 10)
+    assert one["expiries"] == 2 and four["expiries"] == 4
+    assert abs(one["t_stat"]) < abs(four["t_stat"])  # fewer independent outcomes: less certain
+    assert obt._stats([5.0], [10.0], 1)["t_stat"] is None
 
 
 def test_chain_for_drops_untraded_strikes_and_reads_the_lot():

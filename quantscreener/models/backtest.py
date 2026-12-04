@@ -57,6 +57,9 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
     width = df["hi90"] - df["lo90"]
     iscore = width + 20 * (df["lo90"] - r).clip(lower=0) + 20 * (r - df["hi90"]).clip(lower=0)
     brier = float(((df["p_up"] - up) ** 2).mean())
+    # The usual reference is the test period's own up-rate, which is hindsight:
+    # in a short window that trended (six weeks of 5-minute bars) it beats any
+    # honest forecast. A coin flip is the reference known in advance.
     brier_base = float(((up.mean() - up) ** 2).mean())
     ic = float(df["pred_ret"].corr(r, method="spearman")) if df["pred_ret"].std() > 0 else 0.0
     # Non-overlapping strategy: trade every `horizon` bars, long/short/flat by p_up.
@@ -82,6 +85,7 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
         "band90_width_pct": float(100 * width.mean()), "interval_score_90_pct": float(100 * iscore.mean()),
         "brier": brier, "brier_baseline": brier_base,
         "brier_skill": float(1 - brier / brier_base) if brier_base else 0.0,
+        "brier_skill_vs_coin": float(1 - brier / 0.25), "up_rate": float(up.mean()),
         "information_coefficient": ic,
         "strategy_total_return": float(np.exp(strat.sum()) - 1),
         "buy_hold_total_return": float(np.exp(bh.sum()) - 1),

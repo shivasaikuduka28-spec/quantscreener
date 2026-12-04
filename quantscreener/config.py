@@ -71,6 +71,25 @@ class Settings(BaseSettings):
     alert_news_sentiment: float = 0.6        # |sentiment| of a high-impact headline
     alert_cooldown_minutes: int = 120
 
+    # --- Data sources -------------------------------------------------------
+    # Yahoo Finance throttle (requests per second, shared by every thread).
+    # Yahoo publishes no limits; it slows down busy IPs, cloud servers most.
+    yahoo_requests_per_second: float = 2.0
+    # Real-time quotes over Yahoo's streaming websocket (no REST requests).
+    yahoo_stream: bool = True
+    # Upstox read-only Analytics Token (free, valid one year, no daily login):
+    # account.upstox.com/developer/apps -> Analytics. When set, the Nifty
+    # option chain comes from Upstox, which works on cloud servers that the
+    # NSE website blocks; NSE stays the fallback. A daily access token works too.
+    upstox_analytics_token: str = Field("", validation_alias=AliasChoices(
+        "upstox_analytics_token", "upstox_access_token"))
+
+    # --- Models -------------------------------------------------------------
+    # Volatility model behind the daily bands (index and stock pages): "garch"
+    # (GJR-GARCH, from the arch package; narrower bands at the same coverage in
+    # walk-forward tests on real S&P 500 / NASDAQ data) or "ewma".
+    daily_vol_model: str = "garch"
+
     # --- Options ------------------------------------------------------------
     nifty_lot_size: int = 65                 # verify against the current NSE circular
     risk_free_rate: float = 0.065

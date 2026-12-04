@@ -87,6 +87,11 @@ def test_news_alerts_status(client):
         st = client.get(f"/api/status?market={mid}").json()
         assert st["status"] == "ok" and st["data_mode"] == "synthetic" and st["market"] == mid
         assert isinstance(client.get(f"/api/track-record?market={mid}").json(), dict)
+        sig = client.get(f"/api/signals?market={mid}").json()  # buy signals become paper trades
+        buys = [r for r in client.get(f"/api/screener?market={mid}").json()["rows"] if "buy" in r["signal"].lower()]
+        assert sig["summary"]["open"] == len(sig["open"]) >= len(buys)
+        assert {r["symbol"] for r in buys} <= {o["symbol"] for o in sig["open"]}
+        assert all(o["market"] == mid and o["entry"] > 0 for o in sig["open"])
     assert isinstance(client.get("/api/alerts").json(), list)
     assert client.post("/api/alerts/test").json()["delivered"] == ["browser"]
     assert client.get("/").status_code == 200

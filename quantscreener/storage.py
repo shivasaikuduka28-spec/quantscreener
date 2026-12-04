@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS predictions (id INTEGER PRIMARY KEY AUTOINCREMENT, ma
     realised REAL, scored_at TEXT);
 CREATE INDEX IF NOT EXISTS pred_target ON predictions(target, realised);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, updated TEXT);
+CREATE TABLE IF NOT EXISTS signals (id INTEGER PRIMARY KEY AUTOINCREMENT, market TEXT, symbol TEXT,
+    signal TEXT, score REAL, opened_at TEXT, entry_date TEXT, entry REAL, target REAL, stop REAL,
+    due_date TEXT, index_symbol TEXT, index_entry REAL, exit_date TEXT, exit REAL, index_exit REAL,
+    outcome TEXT, cost REAL);
+CREATE INDEX IF NOT EXISTS signals_open ON signals(market, outcome);
 """
 # Columns added after the first release; created on old databases at startup.
 MIGRATIONS = {"news": {"market": "TEXT"}, "alerts": {"market": "TEXT"}}
@@ -114,6 +119,47 @@ class Store:
             g.update({"direction_hit_rate": g.pop("dir_hits") / n, "band50_coverage": g.pop("in50") / n,
                       "band90_coverage": g.pop("in90") / n, "mean_abs_error_pct": g.pop("abs_err_pct") / n})
         return out
+
+    # paper trades of the screener's buy signals
+    def open_signal(self, market: str, symbol: str, signal: str, score: float, opened_at: str, entry_date: str,
+                    entry: float, target: float | None, stop: float | None, due_date: str, index_symbol: str,
+                    index_entry: float, cost: float) -> bool:
+        """Open a paper position unless one is already open for this stock."""
+        if self._query("SELECT 1 FROM signals WHERE market=? AND symbol=? AND outcome IS NULL", (market, symbol)):
+            return False
+        self._exec("INSERT INTO signals (market,symbol,signal,score,opened_at,entry_date,entry,target,stop,due_date,"
+                   "index_symbol,index_entry,cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (market, symbol, signal, score, opened_at, entry_date, entry, target, stop, due_date,
+                    index_symbol, index_entry, cost))
+        return True
+
+    def open_signals(self, market: str) -> list[dict]:
+        return self._query("SELECT * FROM signals WHERE market=? AND outcome IS NULL ORDER BY opened_at", (market,))
+
+    def close_signal(self, sid: int, exit_date: str, exit_: float, index_exit: float | None, outcome: str):
+        self._exec("UPDATE signals SET exit_date=?, exit=?, index_exit=?, outcome=? WHERE id=?",
+                   (exit_date, exit_, index_exit, outcome, sid))
+
+    def signal_record(self, market: str, limit: int = 100) -> dict:
+        closed = self._query("SELECT * FROM signals WHERE market=? AND outcome IS NOT NULL "
+                             "ORDER BY exit_date DESC, id DESC", (market,))
+        for r in closed:
+            r["ret"] = r["exit"] / r["entry"] - 1 - (r["cost"] or 0)
+            r["index_ret"] = (r["index_exit"] / r["index_entry"] - 1) if r["index_exit"] and r["index_entry"] else None
+            r["excess"] = r["ret"] - r["index_ret"] if r["index_ret"] is not None else None
+        n = len(closed)
+        ex = [r["excess"] for r in closed if r["excess"] is not None]
+        summary = {"closed": n, "open": len(self.open_signals(market))}
+        if n:
+            summary.update({
+                "win_rate": sum(r["ret"] > 0 for r in closed) / n,
+                "avg_return": sum(r["ret"] for r in closed) / n,
+                "avg_excess_vs_index": sum(ex) / len(ex) if ex else None,
+                "beat_index_rate": sum(e > 0 for e in ex) / len(ex) if ex else None,
+                "hit_target": sum(r["outcome"] == "target" for r in closed) / n,
+                "stopped_out": sum(r["outcome"] == "stop" for r in closed) / n,
+            })
+        return {"summary": summary, "closed": closed[:limit]}
 
     # kv
     def put(self, k: str, v):

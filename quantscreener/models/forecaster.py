@@ -4,9 +4,15 @@ For each horizon h the model predicts the h-step log return as a full
 distribution (5/25/50/75/95 % quantiles + P(up)). The design choices are
 deliberately conservative because markets are close to a random walk:
 
-* Targets are normalised by a volatility estimate (EWMA realised vol blended
-  with the market's VIX: India VIX or CBOE VIX), so the learner predicts *risk-adjusted* moves and the bands
-  scale automatically with regime.
+* Targets are normalised by an h-step volatility forecast, so the learner
+  predicts *risk-adjusted* moves and the bands scale with the regime. Two
+  volatility models: EWMA of squared returns, or GJR-GARCH(1,1) with Student-t
+  errors (the `arch` package), which adds volatility mean reversion and the
+  leverage effect. Either is blended with the market's VIX (India VIX or CBOE
+  VIX) when it is available. Daily models use GJR-GARCH: in walk-forward tests
+  on real S&P 500 and NASDAQ data (1999-2018) it gave narrower bands at the same
+  coverage than EWMA. Intraday models keep EWMA, because GARCH on 5-minute bars
+  would need the intraday volatility pattern modelled first.
 * The point forecast is an ensemble of a shallow, regularised gradient-boosted
   tree model and ridge regression, then *shrunk toward zero* by a factor chosen
   on a purged, chronologically later validation split. If the model has no
@@ -41,12 +47,95 @@ def vol_estimate(close: pd.Series, vix: pd.Series | None, bars_per_year: float, 
     """Per-bar volatility: EWMA realised vol, blended 50/50 with VIX when given."""
     lr = np.log(close).diff()
     ewma = np.sqrt((lr ** 2).ewm(halflife=halflife, min_periods=halflife).mean())
+    return _blend_floor(ewma ** 2, vix, close.index, bars_per_year, 1)
+
+
+def _blend_floor(var_h: pd.Series, vix: pd.Series | None, index: pd.Index, bars_per_year: float, h: int) -> pd.Series:
+    """sqrt of an h-step variance, blended 50/50 with VIX-implied variance and floored."""
     if vix is not None:
-        implied = (vix.reindex(close.index).ffill() / 100) / np.sqrt(bars_per_year)
-        both = np.sqrt(0.5 * ewma ** 2 + 0.5 * implied ** 2)
-        ewma = both.fillna(ewma)
-    floor = ewma.median() * 0.3 if ewma.notna().any() else 1e-4
-    return ewma.clip(lower=floor)
+        implied = (vix.reindex(index).ffill() / 100) ** 2 / bars_per_year * h
+        var_h = (0.5 * var_h + 0.5 * implied).fillna(var_h)
+    s = np.sqrt(var_h)
+    floor = s.median() * 0.3 if s.notna().any() else 1e-4
+    return s.clip(lower=floor)
+
+
+class EwmaVol:
+    """h-step volatility = per-bar EWMA volatility x sqrt(h)."""
+    name = "ewma"
+
+    def __init__(self, bars_per_year: float, halflife: int, max_h: int = 1):
+        self.bars_per_year, self.halflife = bars_per_year, halflife
+
+    def fit(self, close: pd.Series) -> "EwmaVol":
+        return self
+
+    def sigma(self, close: pd.Series, vix: pd.Series | None, h: int) -> pd.Series:
+        return vol_estimate(close, vix, self.bars_per_year, self.halflife) * np.sqrt(h)
+
+
+class GarchVol:
+    """GJR-GARCH(1,1) with Student-t errors, estimated once in fit(); sigma()
+    then filters any (possibly longer) price series with those fixed parameters,
+    so a walk-forward test never uses parameters fitted on its test data. The
+    h-step variance is the sum of the 1..h step-ahead variance forecasts made at
+    each bar from data up to and including that bar. Falls back to EWMA if the
+    `arch` package is missing or the fit fails."""
+    name = "gjr-garch"
+
+    def __init__(self, bars_per_year: float, halflife: int, max_h: int = 1):
+        self.bars_per_year, self.halflife, self.max_h = bars_per_year, halflife, max(1, max_h)
+        self.params = None
+        self.persistence = None
+        self._fallback = EwmaVol(bars_per_year, halflife)
+        self._memo: tuple | None = None
+
+    @staticmethod
+    def _model(r: pd.Series):
+        from arch import arch_model
+        return arch_model(r, mean="Zero", vol="GARCH", p=1, o=1, q=1, dist="t", rescale=False)
+
+    def fit(self, close: pd.Series) -> "GarchVol":
+        r = 100 * np.log(close).diff().dropna()
+        self.params = None
+        if len(r) < 250:
+            return self
+        try:
+            res = self._model(r).fit(disp="off", show_warning=False)
+            p = res.params
+            persistence = float(p["alpha[1]"] + 0.5 * p["gamma[1]"] + p["beta[1]"])
+            if res.convergence_flag == 0 and 0 < persistence < 0.9999 and np.isfinite(p.to_numpy()).all():
+                self.params, self.persistence = p, persistence
+            else:
+                log.info("GARCH fit rejected (flag %s, persistence %.4f); using EWMA", res.convergence_flag, persistence)
+        except Exception as e:  # missing package, singular fit, ...
+            log.info("GARCH unavailable (%s); using EWMA", e)
+        return self
+
+    @property
+    def active(self) -> str:
+        return self.name if self.params is not None else self._fallback.name
+
+    def _variance(self, close: pd.Series) -> pd.DataFrame:
+        key = (len(close), close.index[-1], float(close.iloc[-1]))
+        if self._memo and self._memo[0] == key:
+            return self._memo[1]
+        r = 100 * np.log(close).diff().dropna()
+        fc = self._model(r).fix(self.params).forecast(start=r.index[0], horizon=self.max_h, reindex=False)
+        var = fc.variance / 1e4  # back to log-return units, per bar
+        self._memo = (key, var)
+        return var
+
+    def sigma(self, close: pd.Series, vix: pd.Series | None, h: int) -> pd.Series:
+        if self.params is None:
+            return self._fallback.sigma(close, vix, h)
+        var = self._variance(close)
+        k = min(h, self.max_h)
+        var_h = var.iloc[:, :k].sum(axis=1) * (h / k)
+        return _blend_floor(var_h.reindex(close.index), vix, close.index, self.bars_per_year, h)
+
+
+VOL_MODELS = {"ewma": EwmaVol, "garch": GarchVol}
 
 
 @dataclass
@@ -75,8 +164,9 @@ def _make_models(n: int, max_iter: int = 250):
 
 class MultiHorizonForecaster:
     def __init__(self, horizons: list[int], bars_per_year: float, vol_halflife: int, val_frac: float = 0.25,
-                 max_iter: int = 250):
+                 max_iter: int = 250, vol_model: str = "ewma"):
         self.max_iter = max_iter
+        self.vol_kind = vol_model
         self.horizons = list(horizons)
         self.bars_per_year = bars_per_year
         self.vol_halflife = vol_halflife
@@ -84,17 +174,19 @@ class MultiHorizonForecaster:
         self.fits: dict[int, HorizonFit] = {}
         self.feature_names: list[str] = []
         self.trained_rows = 0
+        self.vol = None
 
     # ------------------------------------------------------------------
     def fit(self, feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None = None) -> "MultiHorizonForecaster":
-        sigma = vol_estimate(close, vix, self.bars_per_year, self.vol_halflife)
+        self.vol = VOL_MODELS[self.vol_kind](self.bars_per_year, self.vol_halflife, max(self.horizons)).fit(close)
         feats = feats.loc[close.index]
         self.feature_names = list(feats.columns)
         X_all = feats.to_numpy(dtype=float)
         for h in self.horizons:
             COMPUTE.service()  # let a waiting stock page or refresh run between horizons
-            y = np.log(close.shift(-h) / close) / (sigma * np.sqrt(h))
-            ok = y.notna().to_numpy() & sigma.notna().to_numpy() & (np.isnan(X_all).mean(axis=1) < 0.3)
+            sh = self.vol.sigma(close, vix, h)
+            y = np.log(close.shift(-h) / close) / sh
+            ok = y.notna().to_numpy() & sh.notna().to_numpy() & (np.isnan(X_all).mean(axis=1) < 0.3)
             X, yv = X_all[ok], np.clip(y.to_numpy()[ok], -5, 5)
             n = len(yv)
             if n < 200:
@@ -138,21 +230,26 @@ class MultiHorizonForecaster:
             }
             self.fits[h] = fitobj
         self.trained_rows = len(close)
-        self._sigma_last = sigma
         return self
+
+    def sigma_h(self, close: pd.Series, vix: pd.Series | None, h: int) -> pd.Series:
+        """h-step volatility forecast at every bar of `close`, from the fitted vol model."""
+        return self.vol.sigma(close, vix, h)
+
+    @property
+    def vol_name(self) -> str:
+        return getattr(self.vol, "active", getattr(self.vol, "name", "ewma"))
 
     # ------------------------------------------------------------------
     def predict_last(self, feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None = None,
                      drift_adjust_sigma: float = 0.0) -> dict[int, dict]:
         """Forecast from the most recent row. drift_adjust_sigma shifts the median
         by that many sigmas (used for the news-sentiment overlay)."""
-        sigma = vol_estimate(close, vix, self.bars_per_year, self.vol_halflife)
-        s_last = float(sigma.iloc[-1])
         x = feats[self.feature_names].iloc[[-1]].to_numpy(dtype=float)
         spot = float(close.iloc[-1])
         out = {}
         for h, fit in self.fits.items():
-            sh = s_last * np.sqrt(h)
+            sh = float(self.sigma_h(close, vix, h).iloc[-1])
             mu = float(fit.alpha * fit.raw_predict(x)[0]) + drift_adjust_sigma
             qs = {q: mu + fit.resid_q[q] for q in QUANTILES}
             # P(return > 0) = P(resid > -mu) from the empirical residual distribution
@@ -165,6 +262,7 @@ class MultiHorizonForecaster:
                 "q": {q: float(spot * np.exp(v * sh)) for q, v in qs.items()},
                 "ret_q": {q: float(v * sh) for q, v in qs.items()},
                 "metrics": fit.metrics,
+                "vol_model": self.vol_name,
             }
         return out
 

@@ -294,12 +294,15 @@ class Screener:
         df["reward_risk"] = (df["target_10d"] - df["price"]) / (df["price"] - df["stop_loss"]).replace(0, np.nan)
 
     # -------------------------------------------------------------
-    def run_backtest(self, top_n: int = 5, h: int = 10, retrain_every: int = 63) -> dict:
+    def run_backtest(self, top_n: int = 5, h: int = 10, retrain_every: int = 63, data=None) -> dict:
         """Walk-forward test of the ML ranking: every h days buy the top_n
         predicted stocks, hold h days, pay costs. Fundamentals are not
         point-in-time on free data, so only the price-based ML component is
         tested here; that limitation is reported in the result."""
-        if getattr(self, "_panel_cache", None) is None:
+        if data is not None:  # fresh data from the caller (the daily re-run)
+            prices, _, mkt = data
+            self._panel_cache = self._panel(prices, mkt)
+        elif getattr(self, "_panel_cache", None) is None:
             prices, _, mkt = self.load()
             self._panel_cache = self._panel(prices, mkt)
         panel = self._panel_cache

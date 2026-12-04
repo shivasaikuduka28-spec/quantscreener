@@ -144,3 +144,59 @@ def test_password_protects_everything_but_health():
         assert c.get("/api/markets", headers={"Authorization": "Basic %%%"}).status_code == 401
         assert c.get("/api/markets", headers={"Authorization": f"Basic {good}"}).status_code == 200
         assert c.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200
+
+
+def test_paper_trades_of_buy_signals(tmp_path, monkeypatch):
+    """Signals open once per stock, close at the target, the stop (assumed first
+    when a day touches both) or the time limit, net of costs, versus the index."""
+    import pandas as pd
+
+    from quantscreener.config import Settings
+    from quantscreener.data.base import IST
+    from quantscreener.engine import Engine
+
+    days = pd.bdate_range("2026-11-02", periods=20).tz_localize(IST)
+
+    def bars(highs, lows, closes):
+        n = len(days)
+        pad = lambda xs: (list(xs) + [xs[-1]] * n)[:n]
+        h, l, c = pad(highs), pad(lows), pad(closes)
+        return pd.DataFrame({"open": c, "high": h, "low": l, "close": c, "volume": [1.0] * n}, index=days)
+
+    hist = {
+        # day 0 entry 100; day 3 trades through the 110 target
+        "UP.NS": bars([100, 101, 104, 111], [99, 99, 100, 103], [100, 101, 103, 109]),
+        # day 2 touches both the stop (95) and the target (110): the stop is assumed
+        "BOTH.NS": bars([100, 101, 112], [99, 99, 94], [100, 100, 100]),
+        # never reaches either: closes on its due date (day 10) at 103
+        "FLAT.NS": bars([100] + [104] * 19, [100] + [97] * 19, [100] * 10 + [103] * 10),
+        "^NSEI": bars([200] * 20, [200] * 20, [200, 201, 202, 202, 203, 203, 204, 204, 205, 205, 206] + [206] * 9),
+    }
+
+    class P:
+        name = "stub"
+        def history(self, sym, interval="1d", period="1y"):
+            return hist[sym]
+
+    eng = Engine(settings=Settings(db_path=str(tmp_path / "s.db")), provider=P(), markets="IN")
+    d = eng.desks["IN"]
+    # well after every due date, market closed (the calendar is shared: patch, don't assign)
+    monkeypatch.setattr(d.cal, "now", lambda: days[19].to_pydatetime().replace(hour=18))
+    monkeypatch.setattr(d.cal, "is_open", lambda ts=None: False)
+    st = d.store
+    for sym in ("UP", "BOTH", "FLAT"):
+        assert st.open_signal("IN", sym, "Buy candidate", 70, "2026-11-02T10:00", days[0].date().isoformat(), 100.0,
+                              110.0, 95.0, days[10].date().isoformat(), "^NSEI", 200.0, 0.002)
+    assert not st.open_signal("IN", "UP", "Buy candidate", 71, "2026-11-02T11:00", days[0].date().isoformat(), 100.0,
+                              110.0, 95.0, days[10].date().isoformat(), "^NSEI", 200.0, 0.002)  # one at a time
+    d._score_signals()
+    rec = st.signal_record("IN")
+    by = {r["symbol"]: r for r in rec["closed"]}
+    assert by["UP"]["outcome"] == "target" and by["UP"]["exit"] == 110.0 and by["UP"]["exit_date"] == days[3].date().isoformat()
+    assert by["BOTH"]["outcome"] == "stop" and by["BOTH"]["exit"] == 95.0
+    assert by["FLAT"]["outcome"] == "time" and by["FLAT"]["exit"] == 103.0
+    assert abs(by["UP"]["ret"] - (0.10 - 0.002)) < 1e-12
+    assert abs(by["UP"]["index_ret"] - (202 / 200 - 1)) < 1e-12  # index over the same days
+    sm = rec["summary"]
+    assert sm["closed"] == 3 and sm["open"] == 0 and abs(sm["win_rate"] - 2 / 3) < 1e-12
+    assert abs(sm["hit_target"] - 1 / 3) < 1e-12 and abs(sm["stopped_out"] - 1 / 3) < 1e-12

@@ -39,10 +39,17 @@ class _FakeTickerUS:
                              "Close": [204, 205, 206.5], "Volume": [1, 1, 1]}, index=idx)
 
 
-def test_live_history_and_quote(monkeypatch):
-    lp = LiveProvider.__new__(LiveProvider)
-    from quantscreener.data.live import _TTLCache
-    lp._yf, lp._cache, lp._nse = _FakeYF(), _TTLCache(), None
+def _lp(yf, tmp_path=None, **kw):
+    return LiveProvider(settings=_NoSettings(), yf_module=yf, cache_dir=tmp_path or "", nse=False, **kw)
+
+
+class _NoSettings:
+    yahoo_stream = False
+    upstox_analytics_token = ""
+
+
+def test_live_history_and_quote():
+    lp = _lp(_FakeYF())
     d = lp.history("RELIANCE.NS", "1d", "1mo")
     assert list(d.columns) == ["open", "high", "low", "close", "volume"] and str(d.index.tz) == "Asia/Kolkata"
     q = lp.quote("RELIANCE.NS")
@@ -51,16 +58,257 @@ def test_live_history_and_quote(monkeypatch):
 
 
 def test_live_us_symbols_keep_new_york_time():
-    from quantscreener.data.live import _TTLCache
-
     class YF:
         Ticker = _FakeTickerUS
-    lp = LiveProvider.__new__(LiveProvider)
-    lp._yf, lp._cache, lp._nse = YF(), _TTLCache(), None
+    lp = _lp(YF())
     d = lp.history("AAPL", "5m", "5d")
     assert str(d.index.tz) == "America/New_York" and d.index[0].hour == 9 and d.index[0].minute == 30
     q = lp.quote("AAPL")
     assert q.price == 206.5 and q.prev_close == 202.0  # Dec 2 close, the last session before Dec 3
+
+
+# ---------------------------------------------------------------- Yahoo resilience
+class _RateLimit(Exception):
+    pass
+
+
+class _CountingYF:
+    """Fake yfinance: daily bars ending at `self.last_day`, counts requests,
+    can fail or rate-limit on demand, and can re-adjust history (dividend)."""
+
+    class exceptions:
+        YFRateLimitError = _RateLimit
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.mode = "ok"
+        self.end = pd.Timestamp("2026-12-03", tz=IST)
+        self.scale = 1.0
+        yf = self
+
+        class T:
+            def __init__(self, sym):
+                self.sym = sym
+
+            def history(self, period, interval, auto_adjust, prepost):
+                yf.calls.append((self.sym, interval, period))
+                if yf.mode == "rate":
+                    raise _RateLimit("Too Many Requests. Rate limited. Try after a while.")
+                if yf.mode == "fail":
+                    raise RuntimeError("connection reset")
+                days = {"1mo": 22, "5y": 1250, "10y": 2500}.get(period, 22)
+                idx = pd.bdate_range(end=yf.end.tz_localize(None), periods=days).tz_localize(IST)
+                close = [100.0 + i for i in range(len(idx))]
+                base = len(pd.bdate_range("2017-01-01", yf.end.tz_localize(None))) - len(idx)
+                close = [(100.0 + base + i) * yf.scale for i in range(len(idx))]
+                return pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close,
+                                     "Volume": [1.0] * len(idx)}, index=idx)
+        self.Ticker = T
+
+
+def test_one_series_serves_every_period(tmp_path):
+    yf = _CountingYF()
+    lp = _lp(yf, tmp_path)
+    long = lp.history("^NSEI", "1d", "10y")
+    short = lp.history("^NSEI", "1d", "1mo")
+    assert len(yf.calls) == 1  # the 1-month request is a slice of the 10-year series
+    assert short.index[-1] == long.index[-1] and len(short) < 30 < len(long)
+
+
+def test_failures_serve_the_last_good_data(tmp_path):
+    yf = _CountingYF()
+    lp = _lp(yf, tmp_path)
+    good = lp.history("TCS.NS", "1d", "5y")
+    yf.mode = "fail"
+    lp._series[("TCS.NS", "1d")]["fetched"] -= 10_000  # cache expired
+    again = lp.history("TCS.NS", "1d", "5y")
+    assert len(again) == len(good) and again["close"].iloc[-1] == good["close"].iloc[-1]
+    n = len(yf.calls)
+    lp.history("TCS.NS", "1d", "5y")
+    assert len(yf.calls) == n  # a failure is not retried on every call
+
+
+def test_rate_limit_pauses_all_requests(tmp_path):
+    yf = _CountingYF()
+    lp = _lp(yf, tmp_path)
+    lp.history("INFY.NS", "1d", "5y")
+    yf.mode = "rate"
+    lp._series[("INFY.NS", "1d")]["fetched"] -= 10_000
+    stale = lp.history("INFY.NS", "1d", "5y")
+    assert len(stale) > 1000 and lp._gate.cooling() > 0
+    n = len(yf.calls)
+    assert lp.history("HDFCBANK.NS", "1d", "5y").empty  # nothing cached and Yahoo is paused
+    assert len(yf.calls) == n  # paused: no request was sent
+    assert lp.status()["yahoo"]["rate_limit_hits"] == 1
+
+
+def test_unreachable_yahoo_trips_a_pause(tmp_path):
+    yf = _CountingYF()
+    yf.mode = "fail"
+    lp = _lp(yf, tmp_path)
+    for i in range(25):
+        lp.history(f"S{i}.NS", "1d", "5y")
+    assert len(yf.calls) == 20 and lp._gate.cooling() > 0  # 20 failures, then no more requests
+
+
+def test_refresh_fetches_only_recent_bars_and_merges(tmp_path):
+    yf = _CountingYF()
+    lp = _lp(yf, tmp_path)
+    first = lp.history("^GSPC", "1d", "10y")
+    yf.end = pd.Timestamp("2026-12-04", tz=IST)
+    lp._series[("^GSPC", "1d")]["fetched"] -= 10_000
+    after = lp.history("^GSPC", "1d", "10y")
+    assert yf.calls[-1] == ("^GSPC", "1d", "1mo")  # incremental
+    assert len(after) == len(first) + 1 and after.index[-1].day == 4
+
+
+def test_readjusted_history_triggers_a_full_download(tmp_path):
+    yf = _CountingYF()
+    lp = _lp(yf, tmp_path)
+    first = lp.history("ITC.NS", "1d", "5y")
+    yf.scale = 0.97  # a dividend re-adjusted every past close
+    lp._series[("ITC.NS", "1d")]["fetched"] -= 10_000
+    d = lp.history("ITC.NS", "1d", "5y")
+    assert yf.calls[-2:] == [("ITC.NS", "1d", "1mo"), ("ITC.NS", "1d", "5y")]
+    assert abs(d["close"].iloc[0] - 0.97 * first["close"].iloc[0]) < 1e-9  # old bars replaced, not mixed
+
+
+def test_disk_cache_survives_a_restart(tmp_path):
+    yf = _CountingYF()
+    _lp(yf, tmp_path).history("^NSEI", "1d", "10y")
+    yf.mode = "fail"
+    lp2 = _lp(yf, tmp_path)  # new process, Yahoo down
+    lp2._series.clear()
+    d = lp2.history("^NSEI", "1d", "10y")
+    assert len(d) > 2000 and str(d.index.tz) == "Asia/Kolkata"
+
+
+def test_fundamentals_are_kept_and_reused(tmp_path):
+    class T:
+        info = {"longName": "Infosys", "sector": "Technology", "trailingPE": 25.0, "marketCap": 7e12}
+        quarterly_income_stmt = None
+    class YF:
+        calls = 0
+        def Ticker(self, sym):
+            YF.calls += 1
+            return T()
+    lp = _lp(YF(), tmp_path)
+    assert lp.fundamentals("INFY.NS")["trailingPE"] == 25.0
+    T.info = {}  # Yahoo now answers with nothing
+    lp2 = _lp(YF(), tmp_path)
+    assert lp2.fundamentals("INFY.NS")["longName"] == "Infosys"  # from disk, still fresh
+
+
+def test_streamed_price_is_used_when_fresh():
+    class Stream:
+        watched = []
+        def watch(self, s):
+            self.watched.append(s)
+        def last(self, s):
+            return {"price": 24123.5, "prev_close": 24000.0, "ts": pd.Timestamp("2026-12-03 10:01", tz=IST).timestamp()}
+    lp = _lp(_FakeYF(), stream=Stream())
+    q = lp.quote("^NSEI")
+    assert q.price == 24123.5 and q.prev_close == 24000.0 and q.extra["source"] == "stream"
+    assert abs(q.change_pct - 100 * (24123.5 / 24000 - 1)) < 1e-9 and Stream.watched == ["^NSEI"]
+
+
+def test_yahoo_stream_decodes_and_resubscribes():
+    from quantscreener.data.stream import YahooStream
+    sent = []
+
+    class WS:
+        def __init__(self):
+            self.msgs = ['{"type":"pricing","message":"AAPL"}']
+        def send(self, m):
+            sent.append(m)
+        def recv(self, timeout=None):
+            if self.msgs:
+                return self.msgs.pop()
+            st._stop.set()
+            raise TimeoutError
+        def close(self):
+            pass
+    decode = lambda b64: {"id": b64, "price": 201.5, "time": "1764773400000", "change": 1.5, "change_percent": 0.75}
+    st = YahooStream(connect=lambda url: WS(), decode=decode)
+    st.watch(["AAPL", "MSFT"])
+    st._thread.join(5)
+    t = st.last("AAPL")
+    assert t["price"] == 201.5 and t["prev_close"] == 200.0 and t["ts"] == 1764773400.0
+    assert '"subscribe": ["AAPL", "MSFT"]' in sent[0]
+
+
+def test_rate_gate_throttles_and_backs_off():
+    from quantscreener.data.cache import RateGate
+    now = [0.0]
+    slept = []
+    g = RateGate(rate=2, burst=2, concurrency=2, base_cooldown=30, max_cooldown=100,
+                 clock=lambda: now[0], sleep=lambda s: (slept.append(s), now.__setitem__(0, now[0] + s)))
+    for _ in range(3):
+        with g:
+            pass
+    assert slept and abs(sum(slept) - 0.5) < 1e-9  # third request waited for a token
+    g.penalize()
+    assert g.cooling() == 30
+    now[0] += 31
+    g.penalize()
+    assert g.cooling() == 60  # doubled
+    now[0] += 61
+    g.ok()
+    g.penalize()
+    assert g.cooling() == 30  # reset after a success
+
+
+# ---------------------------------------------------------------- Upstox
+def _upstox_client(handler):
+    import httpx
+    from quantscreener.data.upstox import UpstoxClient
+    return UpstoxClient("t", client=httpx.Client(base_url="https://api.upstox.com",
+                                                 transport=httpx.MockTransport(handler)))
+
+
+def test_upstox_option_chain_parses_the_documented_shape(monkeypatch):
+    def leg(oi, prev_oi, ltp, iv, delta):
+        return {"instrument_key": "NSE_FO|1", "market_data": {"ltp": ltp, "volume": 10, "oi": oi, "close_price": ltp,
+                "bid_price": ltp - 0.5, "bid_qty": 75, "ask_price": ltp + 0.5, "ask_qty": 75, "prev_oi": prev_oi},
+                "option_greeks": {"vega": 12.1, "theta": -9.8, "gamma": 0.0012, "delta": delta, "iv": iv, "pop": 48.2}}
+    seen = []
+
+    def handler(req):
+        import httpx
+        seen.append(dict(req.url.params))
+        assert req.headers["Authorization"] == "Bearer t"
+        if req.url.path == "/v2/option/contract":
+            return httpx.Response(200, json={"status": "success", "data": [
+                {"expiry": "2026-12-01", "strike_price": 24000}, {"expiry": "2026-12-08", "strike_price": 24000},
+                {"expiry": "2026-12-15", "strike_price": 24000}]})
+        return httpx.Response(200, json={"status": "success", "data": [
+            {"expiry": "2026-12-08", "pcr": 1.1, "strike_price": 24100, "underlying_key": "NSE_INDEX|Nifty 50",
+             "underlying_spot_price": 24010.5, "call_options": leg(2000, 1800, 70, 12.4, 0.42),
+             "put_options": leg(900, 1000, 150, 13.1, -0.58)},
+            {"expiry": "2026-12-08", "pcr": 1.3, "strike_price": 24000, "underlying_key": "NSE_INDEX|Nifty 50",
+             "underlying_spot_price": 24010.5, "call_options": leg(1000, 950, 120, 12.1, 0.52),
+             "put_options": leg(1500, 1430, 105, 12.9, -0.48)}]})
+    c = _upstox_client(handler)
+    import quantscreener.data.upstox as up
+    monkeypatch.setattr(up, "now_ist", lambda: pd.Timestamp("2026-12-03 10:00", tz=IST).to_pydatetime())
+    oc = c.option_chain("NIFTY")
+    assert seen[-1] == {"instrument_key": "NSE_INDEX|Nifty 50", "expiry_date": "2026-12-08"}  # nearest future expiry
+    assert oc["expiry"] == "08-Dec-2026" and oc["spot"] == 24010.5 and oc["source"] == "upstox"
+    r = oc["rows"][0]
+    assert r["strike"] == 24000 and r["ce_oi"] == 1000 and r["ce_chg_oi"] == 50 and r["pe_chg_oi"] == 70
+    assert r["ce_iv"] == 12.1 and r["pe_ltp"] == 105 and r["ce_delta"] == 0.52
+
+
+def test_upstox_failure_falls_back_to_nse():
+    import httpx
+    c = _upstox_client(lambda req: httpx.Response(401, json={"status": "error", "errors": [{"message": "Invalid token"}]}))
+
+    class NSE:
+        def option_chain(self, sym):
+            return {"symbol": sym, "spot": 1.0, "expiry": "08-Dec-2026", "rows": [{"strike": 1.0}], "source": "nse"}
+    lp = LiveProvider(settings=_NoSettings(), yf_module=_FakeYF(), cache_dir="", nse=NSE(), upstox=c)
+    oc = lp.option_chain("NIFTY")
+    assert oc["source"] == "nse" and "401" in lp.status()["options"]["upstox"]
 
 
 def test_nse_option_chain_legacy_payload(monkeypatch):

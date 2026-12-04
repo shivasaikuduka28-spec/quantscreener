@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 
 from ..compute import COMPUTE
-from .forecaster import MultiHorizonForecaster, vol_estimate
+from .forecaster import MultiHorizonForecaster
 
 
 def walk_forward(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, horizon: int,
                  bars_per_year: float, halflife: int, min_train: int, step: int,
-                 cost_bps: float = 2.0, p_threshold: float = 0.55) -> dict:
+                 cost_bps: float = 2.0, p_threshold: float = 0.55, vol_model: str = "ewma") -> dict:
     preds = []
     n = len(close)
     start = min_train
@@ -20,16 +20,15 @@ def walk_forward(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, h
         COMPUTE.service()  # one fold at a time: urgent work can run in between
         end = min(start + step, n - horizon)
         tr_close = close.iloc[: start - horizon]  # purge: targets must be known at `start`
-        m = MultiHorizonForecaster([horizon], bars_per_year, halflife, val_frac=0.25)
+        m = MultiHorizonForecaster([horizon], bars_per_year, halflife, val_frac=0.25, vol_model=vol_model)
         m.fit(feats.loc[tr_close.index], tr_close, vix)
         if horizon not in m.fits:
             start = end
             continue
         fit = m.fits[horizon]
-        sigma = vol_estimate(close.iloc[:end], vix, bars_per_year, halflife)
         X = feats.iloc[start:end][m.feature_names].to_numpy(dtype=float)
         mu = fit.alpha * fit.raw_predict(X)
-        sh = sigma.iloc[start:end].to_numpy() * np.sqrt(horizon)
+        sh = m.sigma_h(close.iloc[:end], vix, horizon).iloc[start:end].to_numpy()
         p_up = 1 - np.searchsorted(fit.resid, -mu) / len(fit.resid)
         lo = mu + fit.resid_q[0.05]
         hi = mu + fit.resid_q[0.95]
@@ -41,7 +40,7 @@ def walk_forward(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, h
     if not preds:
         return {"error": "not enough data"}
     df = pd.concat(preds).dropna()
-    return {"horizon": horizon, **summarize(df, horizon, cost_bps, p_threshold), "_frame": df}
+    return {"horizon": horizon, "vol_model": m.vol_name, **summarize(df, horizon, cost_bps, p_threshold), "_frame": df}
 
 
 def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: float) -> dict:
@@ -51,6 +50,10 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
     hit_all = float((np.sign(df["pred_ret"]) == np.sign(r))[df["pred_ret"] != 0].mean()) if (df["pred_ret"] != 0).any() else float("nan")
     hit_conf = float(((df["p_up"] > 0.5) == (r > 0))[confident].mean()) if confident.any() else float("nan")
     coverage = float(((r >= df["lo90"]) & (r <= df["hi90"])).mean())
+    # interval score of the 90% band (Gneiting & Raftery): width plus 20x any
+    # miss; lower is better, and it rewards bands that are narrow AND honest
+    width = df["hi90"] - df["lo90"]
+    iscore = width + 20 * (df["lo90"] - r).clip(lower=0) + 20 * (r - df["hi90"]).clip(lower=0)
     brier = float(((df["p_up"] - up) ** 2).mean())
     brier_base = float(((up.mean() - up) ** 2).mean())
     ic = float(df["pred_ret"].corr(r, method="spearman")) if df["pred_ret"].std() > 0 else 0.0
@@ -74,6 +77,7 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
         "confident_share": float(confident.mean()),
         "confident_hit_rate": hit_conf,
         "band90_coverage": coverage,
+        "band90_width_pct": float(100 * width.mean()), "interval_score_90_pct": float(100 * iscore.mean()),
         "brier": brier, "brier_baseline": brier_base,
         "brier_skill": float(1 - brier / brier_base) if brier_base else 0.0,
         "information_coefficient": ic,

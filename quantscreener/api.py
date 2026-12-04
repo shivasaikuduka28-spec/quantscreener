@@ -104,7 +104,8 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
         s = d.state
         out = {k: s.get(k) for k in ("status", "updated_at", "next_refresh", "market_open", "cycle_seconds",
                                      "last_error")}
-        out.update({"market": d.m.id, "data_mode": eng.p.name, "disclaimer": DISCLAIMER,
+        data = eng.p.status() if hasattr(eng.p, "status") else None
+        out.update({"market": d.m.id, "data_mode": eng.p.name, "data": data, "disclaimer": DISCLAIMER,
                     "llm": {"grok": eng.llm.has_grok, "claude": eng.llm.has_claude, "last_error": eng.llm.last_error},
                     "channels": eng.notifier.channels, "markets": [x.summary() for x in eng.desks.values()]})
         return J(out)
@@ -167,6 +168,13 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
         d = D(market)
         return J(d.state.get("backtests") or eng.store.get(f"backtests:{d.m.id}")
                  or {"status": "running, check back in a few minutes"})
+
+    @app.get("/api/signals")
+    def signals(market: str | None = None):
+        d = D(market)
+        rec = eng.store.signal_record(d.m.id)
+        rec["open"] = eng.store.open_signals(d.m.id)
+        return J(rec)
 
     @app.get("/api/track-record")
     def track(market: str | None = None):

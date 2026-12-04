@@ -136,7 +136,8 @@ class IndexService:
                     idx = self._complete_daily(idx)
                     f = daily_features(idx, vix, cues)
                     vix_al = self._align_daily(vix, idx.index)
-                    self.daily_model = MultiHorizonForecaster(DAILY_H, self.daily_bpy, 20).fit(f, idx["close"], vix_al)
+                    self.daily_model = MultiHorizonForecaster(DAILY_H, self.daily_bpy, 20,
+                                                              vol_model=self.s.daily_vol_model).fit(f, idx["close"], vix_al)
                     self.trained_at["daily"] = now
                     log.info("%s daily model trained on %d rows", self.m.id, len(idx))
             if force or now - self.trained_at.get("intraday", 0) > 1800:
@@ -293,18 +294,20 @@ class IndexService:
         return {"rows": h}
 
     # ---------------- backtests ----------------
-    def run_backtests(self) -> dict:
+    def run_backtests(self, inputs: dict | None = None) -> dict:
+        inputs = inputs or {}
         res = {}
-        idx, vix, cues = self._daily_inputs()
+        idx, vix, cues = inputs.get("daily") or self._daily_inputs()
         idx = self._complete_daily(idx)
         if len(idx) > 600:
             f = daily_features(idx, vix, cues)
             v = self._align_daily(vix, idx.index)
             for h in (1, 2, 5):
-                r = walk_forward(f, idx["close"], v, h, self.daily_bpy, 20, min_train=500, step=63)
+                r = walk_forward(f, idx["close"], v, h, self.daily_bpy, 20, min_train=500, step=63,
+                                 vol_model=self.s.daily_vol_model)
                 r.pop("_frame", None)
                 res[f"daily_h{h}"] = r
-        bars, dvix = self._intraday_inputs()
+        bars, dvix = inputs.get("intraday") or self._intraday_inputs()
         if len(bars) > 1500:
             f = self._ifeat(bars, dvix)
             v = self._vix_on_index(dvix, bars.index)

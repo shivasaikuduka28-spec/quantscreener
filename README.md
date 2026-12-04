@@ -31,19 +31,7 @@ python -m quantscreener serve # open http://localhost:8000
 
 The first run downloads about five years of history for the indices and every stock in both screeners, then trains the models. Expect a few minutes; the first market in `MARKETS` (India by default) is ready first. After that each market refreshes every 5 minutes during its own trading hours and every 30 minutes outside them.
 
-### Run it online (your own private server)
-
-The app is a single container, so any host that runs Docker works: Railway, Render, Fly.io, or a small VPS. It needs about 330 MB of memory at peak, so a 1 GB plan is enough; 2 vCPUs make the first refresh faster.
-
-```bash
-docker build -t quantscreener .
-docker run -d --restart unless-stopped -p 8000:8000 -v qs-data:/app/data --env-file .env quantscreener
-```
-
-* **Set `APP_PASSWORD`** (and optionally `APP_USERNAME`, default `admin`) before it goes on the internet. The browser then asks for them on every page and API route. Serve it over HTTPS, as all the platforms above do by default, because the browser sends the password with each request.
-* **Keep `/app/data` on a persistent volume.** The forecast log behind the track record, alerts and analyst reports live there.
-* **Put your other settings in environment variables**, for example `XAI_API_KEY` and `NTFY_TOPIC`. Hosting platforms set `PORT` themselves, and the app follows it.
-* **Point the platform's health check at `/api/health`.** It needs no login and reports whether each market has finished its first refresh.
+To run it for your phone, on your laptop or on an always-on server, see [Deploy](#deploy).
 
 ### Choosing markets
 
@@ -74,24 +62,29 @@ python -m quantscreener screen -m IN      # top of the India screener
 python -m quantscreener backtest          # walk-forward backtests (JSON), every market
 python -m quantscreener report TCS        # analyst report; the market comes from the symbol
 python -m quantscreener report NVDA
+python -m quantscreener validate          # the daily model on real S&P 500 / NASDAQ history (offline, ~4 min)
 python -m pytest                          # test suite (runs offline)
 ```
 
 ### API
 
-Every data route takes `?market=IN` or `?market=US` (default: the first market): `/api/forecast`, `/api/market` (cues and flows), `/api/screener`, `/api/news`, `/api/backtests`, `/api/track-record`, `/api/status` and `POST /api/refresh`. `/api/options` is India only. `/api/stock/{symbol}` and `POST /api/stock/{symbol}/report` work out the market from the symbol. `/api/markets` lists the markets, `/api/alerts` returns alerts from all of them, and `/api/stream` pushes server-sent events when a market updates. `/api/nifty/forecast` remains as an alias for the India forecast.
+Every data route takes `?market=IN` or `?market=US` (default: the first market): `/api/forecast`, `/api/market` (cues and flows), `/api/screener`, `/api/news`, `/api/backtests`, `/api/track-record`, `/api/signals` (paper trades of the screener's buy signals), `/api/status` and `POST /api/refresh`. `/api/options` is India only. `/api/stock/{symbol}` and `POST /api/stock/{symbol}/report` work out the market from the symbol. `/api/markets` lists the markets, `/api/alerts` returns alerts from all of them, and `/api/stream` pushes server-sent events when a market updates. `/api/nifty/forecast` remains as an alias for the India forecast.
 
 ## API keys and data sources
 
 | What | Key needed? | Used for |
 |---|---|---|
 | Yahoo Finance (via `yfinance`) | no | prices for both markets (daily + 5-min, delayed), fundamentals, results dates, global cues |
-| NSE website | no | Nifty option chain, FII/DII flows |
+| Yahoo Finance streaming | no | real-time quotes for the indices and cues, with no polling (falls back to polling when blocked) |
+| NSE website | no | Nifty option chain, FII/DII flows (works from home connections; NSE blocks most cloud servers) |
+| **Upstox Analytics Token** (`UPSTOX_ANALYTICS_TOKEN`) | optional, free | Nifty option chain with Greeks on servers that NSE blocks (see [Deploy](#deploy)) |
 | RSS, India: ET, Moneycontrol, Mint, Business Standard, NDTV Profit, Google News | no | Indian news |
 | RSS, US: CNBC, MarketWatch, WSJ Markets, Yahoo Finance, Seeking Alpha, Investing.com, Google News | no | US news |
 | **xAI Grok** (`XAI_API_KEY`) | optional | headline scoring, live market brief (web + X search), analyst reports |
 | Anthropic Claude (`ANTHROPIC_API_KEY`) | optional | deeper analyst reports (preferred over Grok for reports when both are set) |
 | ntfy / Telegram / SMTP / webhook | optional | push notifications |
+
+**Free data, kept usable on a server.** Yahoo publishes no limits and slows down busy IP addresses, cloud servers most. So every Yahoo request goes through one throttle (`YAHOO_REQUESTS_PER_SECOND`, default 2), which pauses for 30 seconds to 15 minutes after a "too many requests" answer. Each price series is kept once, on disk, at the longest history any part of the app asked for. Refreshes download only the last few bars and merge them; a full download runs weekly, or at once when a dividend or split re-adjusts the history. When Yahoo fails or is paused, the last good data is served rather than nothing. The status line at the bottom of the dashboard shows when Yahoo is paused and where the option chain comes from.
 
 **Adding more data later.** Every price source sits behind one small interface (`quantscreener/data/base.py: MarketDataProvider`, Yahoo-style symbols such as `RELIANCE.NS`, `AAPL`, `^NSEI`). For true real-time data, implement it for a broker or data API and select it in `data/__init__.py`. For India that could be Zerodha Kite Connect, Upstox, Dhan or Angel SmartAPI; for the US, Alpaca, Polygon or Interactive Brokers. Everything else (models, options, alerts, dashboard) keeps working.
 
@@ -107,16 +100,80 @@ Alerts look like this (illustrative numbers):
 
 US alerts read the same in dollars. When results are due inside the holding window, the alert adds "Results due in N sessions … expect a gap". Price-based alerts are only sent while that market is open or in the hour before it opens; news alerts go out at any time.
 
+## Deploy
+
+Two facts decide where to run it:
+* **NSE blocks cloud servers.** The free NSE option chain works from a home connection but usually not from a VPS or a cloud platform. On a server, use a free Upstox Analytics Token ([below](#upstox-analytics-token-nifty-option-chain-on-a-server)) for the option chain; everything else works from anywhere.
+* **The US session runs 8:00 pm to 2:30 am IST** (7:00 pm to 1:30 am while US daylight saving time is on). To cover it and to send alerts while you sleep, the app must keep running.
+
+| | Your laptop or PC | A small VPS in India |
+|---|---|---|
+| Cost | free | about $4-6 a month (DigitalOcean Bangalore, Vultr Mumbai or Bangalore, AWS Lightsail Mumbai). Oracle Cloud's Always Free tier (Mumbai, Hyderabad) costs nothing when it has capacity |
+| Nifty option chain | NSE website works | add `UPSTOX_ANALYTICS_TOKEN` (free) |
+| Runs while you sleep, phone alerts 24x5 | only while the PC is on | yes |
+| Setup time | 5 minutes | 20 minutes |
+
+**Recommendation:** start on your laptop today. Move to a VPS with an Upstox token when you want it running around the clock. Avoid free tiers that sleep when idle (Render's free plan, for example): the engine has to keep running to refresh and alert.
+
+### On your laptop (Windows, macOS, Linux)
+
+1. Install Python 3.11 or newer (Windows: `winget install Python.Python.3.13`) and Git, then get the code:
+   ```bash
+   git clone https://github.com/shivasaikuduka28-spec/quantscreener.git
+   cd quantscreener
+   git checkout claude/nifty-realtime-predictions-vjelz2
+   ```
+2. Start it. On Windows double-click `deploy\start-windows.bat`; on macOS or Linux run `./deploy/start.sh`. The first run:
+   * installs the packages;
+   * creates `.env` with a random password, printed once (the username is `admin`);
+   * opens the dashboard at http://localhost:8000.
+
+   On Windows the script also keeps the PC from sleeping while it runs.
+3. To open it on your phone, install Cloudflare's free `cloudflared` once (`winget install Cloudflare.cloudflared`). Then start with `deploy\start-windows.bat -Tunnel` or `./deploy/start.sh --tunnel`. It prints a public `https://....trycloudflare.com` address, protected by your password, which changes on every start. For a permanent private address, install Tailscale on the PC and the phone and open `http://<pc-name>:8000`.
+
+### On a VPS (always on)
+
+Ubuntu 24.04 with 1 vCPU and 1-2 GB of RAM is enough; peak memory is about 400 MB.
+
+```bash
+curl -fsSL https://get.docker.com | sh                     # Docker with Compose
+git clone https://github.com/shivasaikuduka28-spec/quantscreener.git && cd quantscreener
+git checkout claude/nifty-realtime-predictions-vjelz2
+cp .env.example .env && nano .env      # APP_PASSWORD, UPSTOX_ANALYTICS_TOKEN, NTFY_TOPIC, XAI_API_KEY
+docker compose --profile tunnel up -d                      # public https address, no domain needed;
+docker compose logs tunnel | grep trycloudflare            # this prints it
+# or, with your own domain whose DNS points at the server (ports 80 and 443 open):
+DOMAIN=quant.example.com docker compose --profile https up -d
+```
+
+The repository is private, so `git clone` asks you to sign in. Give your GitHub username, and as the password a fine-grained personal access token with read access to this repository.
+
+* **Update:** `git pull && docker compose up -d --build`.
+* **Back up the data** (forecast log, alerts, price cache): `docker compose exec app tar czf - -C /app/data . > qs-backup.tgz`.
+* **Health checks:** point any uptime monitor at `/api/health`; it needs no login.
+* **Without Compose:** run `docker build -t quantscreener .`, then `docker run -d --restart unless-stopped -p 8000:8000 -v qs-data:/app/data --env-file .env quantscreener`. Any platform that runs a container with a persistent volume works the same way (Railway, Fly.io, a paid Render instance); they set `PORT` themselves.
+
+**Always set `APP_PASSWORD`** before the app is reachable from the internet. Serve it only over HTTPS (the tunnel and Caddy both do), because the browser sends the password with every request.
+
+### Upstox Analytics Token (Nifty option chain on a server)
+
+1. Open an Upstox account; it's free.
+2. At account.upstox.com/developer/apps, open the **Analytics** tab and generate a token. It is read-only (it cannot place orders), lasts one year and needs no daily login.
+3. Put it in `.env` as `UPSTOX_ANALYTICS_TOKEN=...` and restart. The status line at the bottom of the dashboard then shows `options: upstox`.
+
+Generating a new token revokes the old one. If Upstox fails, the app falls back to the NSE website.
+
 ## How it works
 
 ```
 markets.py   the two markets: exchange calendar, index, VIX, currency, costs, universe, cues
-data/        live (Yahoo + NSE) and synthetic providers; NSE and NYSE calendars (holidays, half-days, DST)
+data/        live (Yahoo + NSE + Upstox) and synthetic providers; NSE and NYSE calendars (holidays, half-days, DST)
+             cache.py   request throttle and disk cache;  stream.py  Yahoo real-time quotes;  upstox.py  option chain
 universe.py  Nifty 50 and US large-cap lists, index and cue symbols
 features.py  technical/vol/VIX/global-cue features (strictly no look-ahead; tested)
 models/      forecaster.py   multi-horizon probabilistic forecaster
              index.py        intraday + daily index paths, today/tomorrow/next-week
-             backtest.py     walk-forward evaluation
+             backtest.py     walk-forward evaluation;  validate.py  the same on real index history
 options/     analytics.py    Black-Scholes, greeks, IV, PCR, max pain, OI walls
              strategies.py   EV ranking of strategies under the forecast
 equity/      screener.py     valuation, quality, momentum, panel ML model, trade plans, results dates, backtest
@@ -127,7 +184,27 @@ engine.py    one refresh loop per market; compute.py the shared model thread
 api.py       FastAPI + SSE;  web/  the dashboard
 ```
 
-**Forecasting.** For each horizon (5-minute bars: 1 to a full session ahead, 75 bars on the NSE and 78 on the NYSE; sessions: 1 to 11 ahead) the model predicts the volatility-normalised return. It uses an ensemble of a shallow gradient-boosted tree model and ridge regression. Volatility is a blend of EWMA realised vol and the market's VIX (India VIX or CBOE VIX), so the bands widen and narrow with the regime. The ensemble's view is shrunk toward zero by a factor chosen on a chronologically later, *purged* validation split. The bands come from **split-conformal calibration**: empirical quantiles of the validation residuals, which captures fat tails and skew. While the market is open, today's close comes from the intraday model, and later sessions are chained on from it. News sentiment shifts the 1-day median by at most 0.15σ, a deliberately small prior until enough logged history exists to fit it.
+**Forecasting.** For each horizon (5-minute bars: 1 to a full session ahead, 75 bars on the NSE and 78 on the NYSE; sessions: 1 to 11 ahead) the model predicts the volatility-normalised return. It uses an ensemble of a shallow gradient-boosted tree model and ridge regression. Volatility for the daily models is a GJR-GARCH(1,1) forecast with Student-t errors (from the open-source `arch` package). It captures two things a plain moving average misses: volatility drifts back toward normal after a shock, and it rises more after falls than after rallies. Intraday models use EWMA realised vol. Either is blended with the market's VIX (India VIX or CBOE VIX), so the bands widen and narrow with the regime. The ensemble's view is shrunk toward zero by a factor chosen on a chronologically later, *purged* validation split. The bands come from **split-conformal calibration**: empirical quantiles of the validation residuals, which captures fat tails and skew. While the market is open, today's close comes from the intraday model, and later sessions are chained on from it. News sentiment shifts the 1-day median by at most 0.15σ, a deliberately small prior until enough logged history exists to fit it.
+
+### Validated on real data
+
+`python -m quantscreener validate` re-runs this table offline. It uses real daily S&P 500 and NASDAQ Composite prices (1999-2018, shipped inside the `arch` package), the same features and code as the live daily model, and an expanding-window walk-forward: every one of the ~3,500 forecasts per row (2005-2018, through 2008) comes from a model trained only on earlier data.
+
+| Index | Horizon | 90% band coverage, EWMA → GARCH | Average 90% band width | Interval score (lower is better) |
+|---|---|---|---|---|
+| S&P 500 | 1 day | 89.6% → 90.3% | 3.38% → 3.32% | 4.53 → 4.30 (−5.3%) |
+| S&P 500 | 2 days | 89.5% → 90.0% | 4.55% → 4.42% | 6.02 → 5.66 (−6.0%) |
+| S&P 500 | 5 days | 89.2% → 89.6% | 6.79% → 6.69% | 9.20 → 8.70 (−5.4%) |
+| NASDAQ | 1 day | 89.7% → 90.0% | 3.80% → 3.75% | 5.05 → 4.88 (−3.4%) |
+| NASDAQ | 2 days | 89.6% → 90.1% | 5.21% → 5.20% | 6.78 → 6.55 (−3.4%) |
+| NASDAQ | 5 days | 89.2% → 89.2% | 7.95% → 7.80% | 10.47 → 10.15 (−3.1%) |
+
+What this shows:
+* **The ranges are honest.** The 90% band held about 90% of outcomes, including through 2008.
+* **GARCH makes them sharper.** Its bands were narrower at the same or better coverage in all six cases, which is why it is the default (`DAILY_VOL_MODEL=garch`). The interval score is the band width plus a penalty for every miss, so it rewards ranges that are both tight and right; it is the measure that matters for option selling and position sizing.
+* **There is no reliable daily direction edge on a major index.** The direction forecast's Brier skill was between −0.014 and −0.002, slightly worse than always quoting the base rate of up days. The model shrinks its directional view toward zero for exactly this reason. The value is in the ranges, not in calling up or down.
+
+These are US indices, the only real history that ships with the code. The Nifty and intraday models get the same check on live data from the track record once the app has run for a few weeks.
 
 **Options (India).** The forecast distribution for expiry-day close is centred on the market forward, so a forecast with no view produces ≈₹0 EV for every strategy. The test suite checks this to within 1% of premium. Strategy payoffs are then integrated over that distribution using live chain premiums and costs. A positive EV therefore means the model genuinely disagrees with the market, usually on volatility (forecast range narrower or wider than implied), sometimes on direction.
 
@@ -137,7 +214,8 @@ api.py       FastAPI + SSE;  web/  the dashboard
 
 ## Honest limitations
 
-* Yahoo's intraday data is delayed, and NSE's site throttles scrapers. For serious intraday use in either market, plug in a broker or data feed (above).
+* Yahoo's free data can lag by a minute or so, and Yahoo slows down busy IP addresses. The app throttles, caches and serves stale data rather than failing, but for serious intraday use in either market plug in a broker or data feed (above). NSE's website blocks most cloud servers; use the Upstox token there.
+* Validation on real history covers daily forecasts for US indices, the only real price history that ships with the code (see [Validated on real data](#validated-on-real-data)). The Nifty and intraday models are checked on live data by the track record, which needs a few weeks of running before it means much.
 * Fundamentals from Yahoo are current snapshots, so value and quality factors can't be backtested without look-ahead bias. Only the price/ML component is backtested.
 * The US screener covers 86 large caps, not the whole S&P 500, to keep refreshes quick and the free data sources unthrottled. Set `US_UNIVERSE` to your own list.
 * US options are deliberately not covered.
@@ -146,14 +224,20 @@ api.py       FastAPI + SSE;  web/  the dashboard
 
 ## Tests
 
-`python -m pytest` runs 33 offline tests. They cover:
+`python -m pytest` runs 48 offline tests in about 30 seconds. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
 * **Models:** features have no look-ahead; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found.
+* **Real data:** on real S&P 500 history (2005-2018 out of sample) the 90% band covers 87-93% of outcomes, and GARCH beats EWMA on the interval score.
 * **Calendars:** NYSE holidays, half-days and daylight saving.
 * **News:** sentiment directions and ticker matching for both markets.
-* **Live data:** parsers checked against canned Yahoo/NSE payloads for both markets.
+* **Live data:**
+  * parsers checked against canned Yahoo, NSE and Upstox payloads;
+  * one cached series serves every period, refreshes fetch only new bars, and a dividend re-adjustment forces a full download;
+  * failures and rate limits serve the last good data, pause requests and back off; the disk cache survives a restart;
+  * streamed quotes are decoded and used when fresh; the Upstox chain falls back to NSE.
 * **Engine and API:**
   * prediction-log scoring and the compute queue's priorities;
+  * paper trades close at the target, the stop (when a day touches both) or the time limit, net of costs, against the index;
   * a full refresh of both markets, then every API route;
   * every forecast point falls inside its own exchange's sessions;
   * with a password set, every route except the health check needs the login.

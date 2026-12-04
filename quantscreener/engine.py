@@ -15,7 +15,7 @@ import math
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -95,6 +95,9 @@ class MarketDesk:
             flows = self._safe(self.p.institutional_flows) if self.m.id == "IN" else None
             self._log_predictions(fc)
             self._score_predictions()
+            if screen:
+                self._safe(self._log_signals, fc)
+            self._safe(self._score_signals)
             self.state.update({
                 "status": "ok", "updated_at": now.isoformat(), "cycle_seconds": round(time.time() - t0, 2),
                 "market_open": self.cal.is_open(), "data_mode": self.p.name,
@@ -115,19 +118,24 @@ class MarketDesk:
         return fc
 
     def maybe_backtest(self):
-        """Daily walk-forward backtests, queued behind everything else on the
-        compute thread (the engine only asks once every market has a snapshot)."""
+        """Daily walk-forward backtests (the engine only asks once every market
+        has a snapshot). Downloads run on a thread of their own; the fitting is
+        queued behind everything else on the compute thread."""
         if time.time() - self._last["backtest"] > 24 * 3600:
             self._last["backtest"] = time.time()
-            COMPUTE.submit(self._backtests, priority=BACKGROUND)
+            threading.Thread(target=self._backtests, name=f"backtest-{self.m.id}", daemon=True).start()
 
     def _backtests(self):
         try:
-            res = {"index": self.index.run_backtests(), "screener": self.screener.run_backtest()}
+            inputs, data = self.index.inputs(), self.screener.load()  # network I/O, off the compute thread
+            res = COMPUTE.run(self._backtest_models, inputs, data, priority=BACKGROUND)
             self.state["backtests"] = res
             self.store.put(f"backtests:{self.m.id}", res)
         except Exception:
             log.error("%s backtests failed:\n%s", self.m.id, traceback.format_exc())
+
+    def _backtest_models(self, inputs: dict, data) -> dict:
+        return {"index": self.index.run_backtests(inputs=inputs), "screener": self.screener.run_backtest(data=data)}
 
     @staticmethod
     def _safe(fn, *a):
@@ -195,6 +203,60 @@ class MarketDesk:
                 target = datetime.fromtimestamp(p["t"], self.cal.tz).isoformat()
                 pu = fc["intraday"]["horizons"].get(str(k + 1), {}).get("p_up", 0.5)
                 self.store.log_prediction(made, target, sym, f"intraday_{k + 1}bars", spot, p, pu)
+
+    BUY_SIGNALS = ("Strong buy candidate", "Buy candidate")
+    SIGNAL_SESSIONS = 10  # the screener's holding window
+
+    def _log_signals(self, fc: dict):
+        """Paper-trade every buy signal: enter at the signal's price, exit at its
+        target or stop, or after 10 sessions. Scored later by _score_signals."""
+        rows = (self.screener.last or {}).get("rows", [])
+        now = self.cal.now()
+        today = now.date()
+        due = self.cal.next_trading_days(today, self.SIGNAL_SESSIONS)[-1].isoformat()
+        idx_price = fc.get("spot")
+        for r in rows:
+            if r.get("signal") not in self.BUY_SIGNALS or not r.get("price") or not idx_price:
+                continue
+            tgt, stop = r.get("target_10d"), r.get("stop_loss")
+            self.store.open_signal(self.m.id, r["symbol"], r["signal"], r.get("score") or 0, now.isoformat(),
+                                   today.isoformat(), r["price"], tgt if tgt and tgt == tgt else None,
+                                   stop if stop and stop == stop else None, due, self.m.index_symbol, idx_price,
+                                   self.screener.cost)
+
+    def _score_signals(self):
+        """Close paper trades whose target, stop or time limit was reached. Days
+        are checked from the session after entry; if a day touched both the stop
+        and the target, the stop is assumed (the conservative reading)."""
+        open_ = self.store.open_signals(self.m.id)
+        if not open_:
+            return
+        today = self.cal.now().date()
+        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)
+        idx_close = {d: float(c) for d, c in zip(idx.index.date, idx["close"])}
+        for r in open_:
+            h = to_tz(self.p.history(self.m.ysym(r["symbol"]), "1d", "1y"), self.cal.tz)
+            if h.empty:
+                continue
+            entry_d = date.fromisoformat(r["entry_date"])
+            due_d = date.fromisoformat(r["due_date"])
+            done = due_d < today or (due_d == today and not self.cal.is_open())
+            window = h[(h.index.date > entry_d) & (h.index.date <= due_d)]
+            if today in set(window.index.date) and self.cal.is_open():
+                window = window[window.index.date < today]  # today's bar is still forming
+            exit_ = None
+            for ts, bar in window.iterrows():
+                if r["stop"] and bar["low"] <= r["stop"]:
+                    exit_ = (ts.date(), min(r["stop"], bar["open"]), "stop")  # a gap down fills at the open
+                elif r["target"] and bar["high"] >= r["target"]:
+                    exit_ = (ts.date(), max(r["target"], bar["open"]), "target")
+                if exit_:
+                    break
+            if exit_ is None and done and len(window) and window.index[-1].date() == due_d:
+                exit_ = (due_d, float(window["close"].iloc[-1]), "time")
+            if exit_:
+                d, px, outcome = exit_
+                self.store.close_signal(r["id"], d.isoformat(), float(px), idx_close.get(d), outcome)
 
     def _score_predictions(self):
         sym = self.m.index_symbol
@@ -273,8 +335,8 @@ class MarketDesk:
         """1-15 session forecast for one stock (runs on the compute thread)."""
         f = daily_features(hist, vix)
         vix_al = IndexService._align_daily(vix, hist.index)
-        m = MultiHorizonForecaster([1, 2, 5, 10, 15], self.m.days_per_year, 20, max_iter=80).fit(
-            f, hist["close"], vix_al)
+        m = MultiHorizonForecaster([1, 2, 5, 10, 15], self.m.days_per_year, 20, max_iter=80,
+                                   vol_model=self.s.daily_vol_model).fit(f, hist["close"], vix_al)
         pred = m.predict_last(f, hist["close"], vix_al, tilt)
         return {str(h): {"p_up": d["p_up"], **{f"q{int(q*100):02d}": v for q, v in d["q"].items()},
                          "shrink": d["metrics"]["shrink"], "val_hit_rate": d["metrics"]["val_hit_rate"]}

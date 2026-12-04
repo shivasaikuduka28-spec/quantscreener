@@ -1,4 +1,4 @@
-"""CLI: python -m quantscreener {serve|once|backtest|screen|report SYMBOL} [--market IN|US]"""
+"""CLI: python -m quantscreener {serve|once|backtest|screen|report SYMBOL|validate} [--market IN|US]"""
 from __future__ import annotations
 
 import argparse
@@ -15,6 +15,9 @@ def main():
                         ("screen", "print the top of the equity screener")):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--market", "-m", help="IN or US (default: every enabled market)")
+    vp = sub.add_parser("validate", help="walk-forward test of the daily model on real S&P 500 / NASDAQ history "
+                                         "(bundled, offline), comparing volatility models")
+    vp.add_argument("--quick", action="store_true", help="S&P 500, 1-day horizon only")
     rp = sub.add_parser("report", help="analyst report for one stock (market detected from the symbol)")
     rp.add_argument("symbol")
     rp.add_argument("--market", "-m", help="IN or US")
@@ -37,6 +40,11 @@ def main():
 
 
 def _command(args):
+    if args.cmd == "validate":
+        from .models import validate
+        kw = {"datasets": ("sp500",), "horizons": (1,)} if args.quick else {}
+        validate.run(**kw)
+        return
     from .engine import Engine
 
     eng = Engine(markets=args.market.upper() if getattr(args, "market", None) and args.cmd != "report" else None)

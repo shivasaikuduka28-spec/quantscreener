@@ -399,6 +399,22 @@ function renderBacktests(bt, track) {
     : '<tbody><tr><td class="empty">No forecasts have matured yet. Leave the app running.</td></tr></tbody>';
 }
 
+function renderSignals(sig) {
+  const sm = sig?.summary || {};
+  $("sig-sum").textContent = sm.closed ? `${sm.closed} closed, ${sm.open} open. Win rate ${pp(sm.win_rate)}, average ${pct(100 * sm.avg_return, 2)} per trade` +
+    (sm.avg_excess_vs_index != null ? `, ${pct(100 * sm.avg_excess_vs_index, 2)} vs the index (beat it ${pp(sm.beat_index_rate)} of the time)` : "") +
+    `; ${pp(sm.hit_target)} reached the target, ${pp(sm.stopped_out)} were stopped out.`
+    : `${sm.open || 0} open; none closed yet. Trades close at their target, stop or after 10 sessions.`;
+  const rows = [...(sig?.open || []).map((r) => ({ ...r, state: "open" })), ...(sig?.closed || [])];
+  $("tbl-signals").innerHTML = rows.length ? `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th>Opened</th><th>Entry</th><th>Target</th><th>Stop</th>
+    <th>Closed</th><th>Exit</th><th class="l">Outcome</th><th>Return</th><th>vs index</th></tr></thead><tbody>` +
+    rows.slice(0, 60).map((r) => `<tr><td class="l">${esc(r.symbol)}</td><td class="l">${esc(r.signal)}</td><td>${esc(r.entry_date)}</td>
+      <td>${money(r.entry, 2)}</td><td>${money(r.target, 2)}</td><td>${money(r.stop, 2)}</td><td>${esc(r.exit_date || (r.state === "open" ? `due ${r.due_date}` : ""))}</td>
+      <td>${money(r.exit, 2)}</td><td class="l">${esc(r.outcome || "open")}</td><td class="${cls(r.ret)}">${r.ret != null ? pct(100 * r.ret, 2) : "–"}</td>
+      <td class="${cls(r.excess)}">${r.excess != null ? pct(100 * r.excess, 2) : "–"}</td></tr>`).join("") + "</tbody>"
+    : '<tbody><tr><td class="empty">No buy signals yet. They are recorded each time the screener runs.</td></tr></tbody>';
+}
+
 /* ---------------- status, loading, live updates ---------------- */
 function renderStatus(st) {
   if (st.markets) { MARKETS = st.markets; renderSwitch(); }
@@ -406,7 +422,11 @@ function renderStatus(st) {
   const open = me ? me.open : st.market_open;
   $("mkt-dot").className = `dot ${st.status === "ok" ? (open ? "good" : "off") : "warn"}`;
   $("mkt-label").textContent = st.status === "ok" ? `${MK.exchange} ${open ? "open" : "closed"}` : st.status === "refreshing" ? "Refreshing…" : st.status === "error" ? "Refresh failed, retrying" : "Warming up models…";
-  $("src-label").textContent = st.data_mode ? `Data: ${st.data_mode}${st.llm?.grok ? " · Grok on" : ""}${st.llm?.claude ? " · Claude on" : ""}` : "";
+  const dh = st.data || {};
+  const live = [dh.stream?.connected ? "streaming quotes" : null,
+                dh.yahoo?.paused_seconds ? `Yahoo paused ${dh.yahoo.paused_seconds}s (rate limit)` : null,
+                dh.options?.source ? `options: ${dh.options.source}` : null].filter(Boolean).join(" · ");
+  $("src-label").textContent = st.data_mode ? `Data: ${st.data_mode}${live ? " · " + live : ""}${st.llm?.grok ? " · Grok on" : ""}${st.llm?.claude ? " · Claude on" : ""}` : "";
   $("upd-label").textContent = st.updated_at ? `Updated ${when(st.updated_at, false)} ${MK.tz_label}` + (st.next_refresh ? ` · next ${when(st.next_refresh, false)}` : "") : "";
   if (st.disclaimer) $("disclaimer").textContent = st.disclaimer;
 }
@@ -451,12 +471,12 @@ async function loadAll(force = false) {
   try {
     const st = await api(mq("/api/status")); renderStatus(st);
     if (st.status !== "ok" && !st.updated_at) { warmTimer = setTimeout(() => loadAll(), 4000); return; }
-    const [fc, opt, mkt, news, alerts, bt, track] = await Promise.all([
+    const [fc, opt, mkt, news, alerts, bt, track, sig] = await Promise.all([
       api(mq("/api/forecast")), MK.has_options ? api(mq("/api/options")) : null, api(mq("/api/market")), api(mq("/api/news")),
-      api("/api/alerts"), api(mq("/api/backtests")), api(mq("/api/track-record"))]);
+      api("/api/alerts"), api(mq("/api/backtests")), api(mq("/api/track-record")), api(mq("/api/signals"))]);
     if (id !== MK.id) return; // the user switched markets while this was loading
     renderIndex(fc, mkt.cues, mkt.flows, news); if (MK.has_options) renderOptions(opt); renderNews(news);
-    renderAlerts(alerts, st.channels); renderBacktests(bt, track);
+    renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }
   } catch (e) {

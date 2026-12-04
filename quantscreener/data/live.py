@@ -1,24 +1,64 @@
-"""Live data: Yahoo Finance (prices and fundamentals for NSE and US listings)
-plus the NSE website (Nifty option chain, FII/DII flows). Both are free and
-need no key. Symbols are Yahoo symbols (RELIANCE.NS, AAPL, ^NSEI, ^GSPC) and
-bars keep the exchange's own time zone. Yahoo intraday data is delayed by a
-minute or so; for tick-level data plug in a broker feed (Zerodha Kite, Upstox,
-Dhan or Angel SmartAPI in India; Alpaca, Polygon or Interactive Brokers in the
-US) by implementing the same methods.
+"""Live data: Yahoo Finance (prices and fundamentals for NSE and US listings),
+the NSE website (Nifty option chain, FII/DII flows) and, when configured,
+Upstox (Nifty option chain for servers NSE blocks). None needs a paid plan.
+Symbols are Yahoo symbols (RELIANCE.NS, AAPL, ^NSEI, ^GSPC) and bars keep the
+exchange's own time zone.
+
+Built to survive a server's life on free data:
+* every Yahoo request goes through one throttle (RateGate) that also pauses
+  after a "too many requests" answer instead of hammering;
+* each (symbol, interval) series is kept once, at the longest period anyone
+  asked for, and on disk; refreshes fetch only the last few bars and merge
+  them (a full re-download runs weekly, or at once if a dividend or split
+  re-adjusted the history);
+* a failed or throttled request serves the last good data, never an empty
+  frame;
+* live quotes come from Yahoo's streaming feed when it is reachable, which
+  costs no REST requests.
 """
 from __future__ import annotations
 
 import logging
 import threading
 import time as _time
+from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 import pandas as pd
 
 from .base import IST, Quote, normalize_ohlcv
+from .cache import DiskCache, RateGate
 
 log = logging.getLogger(__name__)
+
+PERIOD_DAYS = {"1d": 1, "5d": 5, "1mo": 31, "3mo": 92, "6mo": 183, "1y": 366, "2y": 731, "5y": 1827,
+               "10y": 3653, "ytd": 366, "max": 36600}
+FUND_FIELDS = [
+    "longName", "sector", "industry", "marketCap", "trailingPE", "forwardPE",
+    "priceToBook", "pegRatio", "trailingEps", "forwardEps", "bookValue",
+    "returnOnEquity", "returnOnAssets", "debtToEquity", "currentRatio",
+    "revenueGrowth", "earningsGrowth", "profitMargins", "operatingMargins",
+    "freeCashflow", "totalRevenue", "dividendYield", "beta",
+    "targetMeanPrice", "targetHighPrice", "targetLowPrice",
+    "numberOfAnalystOpinions", "recommendationMean", "heldPercentInsiders",
+    "heldPercentInstitutions", "fiftyTwoWeekHigh", "fiftyTwoWeekLow",
+    "currentPrice", "enterpriseToEbitda", "longBusinessSummary", "currency", "exchange",
+    "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd",
+]
+
+
+def period_days(period: str) -> int:
+    if period in PERIOD_DAYS:
+        return PERIOD_DAYS[period]
+    if period.endswith("d") and period[:-1].isdigit():
+        return int(period[:-1])
+    return 366
+
+
+def _intraday(interval: str) -> bool:
+    return interval.endswith("m") or interval.endswith("h")
 
 
 class _TTLCache:
@@ -40,35 +80,164 @@ class _TTLCache:
 
 class LiveProvider:
     name = "live"
+    INTRADAY_TTL, DAILY_TTL, FUND_TTL = 60, 900, 24 * 3600
 
-    def __init__(self):
-        import yfinance as yf  # imported lazily so synthetic mode needs no network libs
-
-        self._yf = yf
+    def __init__(self, settings=None, yf_module=None, cache_dir: str | Path | None = None,
+                 gate: RateGate | None = None, stream=None, nse=None, upstox=None):
+        if settings is None:
+            from ..config import get_settings
+            settings = get_settings()
+        if yf_module is None:
+            import yfinance as yf  # imported lazily so synthetic mode needs no network libs
+            yf_module = yf
+        self._yf = yf_module
+        cache_dir = cache_dir if cache_dir is not None else getattr(settings, "cache_dir", "")
+        self._disk = DiskCache(Path(cache_dir) / "yahoo") if cache_dir else None
+        if cache_dir and hasattr(self._yf, "set_tz_cache_location"):
+            # yfinance keeps time zones and cookies on disk; keep them in our volume
+            # (the container user has no home directory)
+            try:
+                loc = Path(cache_dir) / "yfinance"
+                loc.mkdir(parents=True, exist_ok=True)
+                self._yf.set_tz_cache_location(str(loc))
+            except Exception as e:
+                log.info("yfinance cache location not set: %s", e)
+        self._gate = gate or RateGate(rate=float(getattr(settings, "yahoo_requests_per_second", 2.0)))
+        self._series: dict[tuple, dict] = {}
+        self._empty_streak = 0
+        self._key_locks: dict[tuple, threading.Lock] = defaultdict(threading.Lock)
+        self._lock = threading.Lock()
         self._cache = _TTLCache()
-        self._nse = NSEClient()
+        if stream is None and getattr(settings, "yahoo_stream", False):
+            from .stream import YahooStream
+            stream = YahooStream()
+        self._stream = stream or None
+        self._nse = nse if nse is not None else NSEClient()
+        token = getattr(settings, "upstox_analytics_token", "")
+        if upstox is None and token:
+            from .upstox import UpstoxClient
+            upstox = UpstoxClient(token)
+        self._upstox = upstox
+        self.option_source: str | None = None
+
+    # ---- Yahoo plumbing -------------------------------------------------
+    def _rate_limited(self, e: Exception) -> bool:
+        exc = getattr(getattr(self._yf, "exceptions", None), "YFRateLimitError", None)
+        return (exc is not None and isinstance(e, exc)) or "Too Many Requests" in str(e) or "429" in str(e)
+
+    def _call(self, what: str, fn):
+        """Run one Yahoo request through the throttle; None on failure."""
+        if self._gate.cooling():
+            return None
+        try:
+            with self._gate:
+                out = fn()
+            self._gate.ok()
+            return out
+        except Exception as e:  # network / symbol errors must not kill the engine
+            if self._rate_limited(e):
+                self._gate.penalize("Yahoo rate limit")
+            else:
+                log.warning("%s failed: %s", what, e)
+            return None
+
+    def _fetch(self, symbol: str, interval: str, period: str) -> pd.DataFrame | None:
+        if self._gate.cooling():
+            return None
+        raw = self._call(f"history({symbol},{interval},{period})", lambda: self._yf.Ticker(symbol).history(
+            period=period, interval=interval, auto_adjust=True, prepost=False))
+        df = None if raw is None else normalize_ohlcv(raw)
+        # yfinance reports network failures as empty results. Twenty empty answers
+        # in a row means Yahoo is unreachable, not twenty delisted stocks: pause
+        # (30 s, doubling) instead of spending every refresh on failing requests.
+        if df is None or df.empty:
+            self._empty_streak += 1
+            if self._empty_streak >= 20:
+                self._empty_streak = 0
+                self._gate.penalize("returned no data 20 times in a row (unreachable?)")
+        else:
+            self._empty_streak = 0
+        return df
+
+    @staticmethod
+    def _slice(df: pd.DataFrame, days: int) -> pd.DataFrame:
+        if df.empty or days >= 36000:
+            return df
+        return df[df.index >= df.index[-1] - pd.Timedelta(days=days)]
 
     # ---- prices ---------------------------------------------------------
     def history(self, symbol: str, interval: str = "1d", period: str = "5y") -> pd.DataFrame:
-        ttl = 60 if interval.endswith("m") else 3600
-        key = ("h", symbol, interval, period)
-        hit = self._cache.get(key, ttl)
-        if hit is not None:
-            return hit
-        try:
-            raw = self._yf.Ticker(symbol).history(
-                period=period, interval=interval, auto_adjust=True, prepost=False
-            )
-            df = normalize_ohlcv(raw)
-        except Exception as e:  # network / symbol errors must not kill the engine
-            log.warning("history(%s,%s) failed: %s", symbol, interval, e)
-            df = normalize_ohlcv(None)
-        self._cache.put(key, df)
-        return df
+        want = period_days(period)
+        key = (symbol, interval)
+        ttl = self.INTRADAY_TTL if _intraday(interval) else self.DAILY_TTL
+        with self._key_locks[key]:
+            e = self._series.get(key)
+            if e is None and self._disk is not None:
+                got = self._disk.get_frame(key)
+                if got is not None:
+                    df, meta = got
+                    e = self._series[key] = {"df": df, **meta}
+            if e is not None and _time.time() - e["fetched"] < ttl and e["days"] >= want:
+                return self._slice(e["df"], want)
+            new = self._update(symbol, interval, period, want, e)
+            if new is not None:
+                e = new
+            elif e is not None:
+                e["fetched"] = max(e["fetched"], _time.time() - ttl / 2)  # retry soon, not on every call
+            return self._slice(e["df"], want) if e is not None else normalize_ohlcv(None)
+
+    def _update(self, symbol: str, interval: str, period: str, want: int, e: dict | None) -> dict | None:
+        now = _time.time()
+        intraday = _intraday(interval)
+        merged = None
+        full_at = e["full"] if e else 0.0
+        if (e is not None and e["days"] >= want and len(e["df"])
+                and now - full_at < (2 if intraday else 7) * 86400
+                and now - e["fetched"] < (3 if intraday else 25) * 86400):
+            new = self._fetch(symbol, interval, "5d" if intraday else "1mo")
+            if new is None or new.empty:
+                return None
+            base = e["df"]
+            overlap = base.index.intersection(new.index)
+            consistent = len(overlap) >= 1
+            if len(overlap) >= 2:
+                chk = overlap[:-1]  # the newest shared bar may still have been forming
+                drift = (new.loc[chk, "close"] / base.loc[chk, "close"] - 1).abs().max()
+                consistent = bool(drift < 0.002)  # a dividend or split re-adjusts history
+            if consistent:
+                merged = pd.concat([base[~base.index.isin(new.index)], new]).sort_index()
+        days = max(want, e["days"] if e else 0)
+        per = e["period"] if e is not None and e["days"] >= want else period
+        if merged is None:
+            full = self._fetch(symbol, interval, per)
+            if full is None or full.empty:
+                return None
+            merged, full_at = full, now
+        merged = self._slice(merged, days + 7)
+        entry = {"df": merged, "fetched": now, "full": full_at, "period": per, "days": days}
+        self._series[(symbol, interval)] = entry
+        if self._disk is not None:
+            self._disk.put_frame((symbol, interval), merged,
+                                 {"fetched": now, "full": full_at, "period": per, "days": days})
+        return entry
 
     def quote(self, symbol: str) -> Quote | None:
-        df = self.history(symbol, "5m", "5d")
         daily = self.history(symbol, "1d", "1mo")
+        tick = None
+        if self._stream is not None:
+            self._stream.watch(symbol)
+            tick = self._stream.last(symbol)
+        if tick:
+            tz = getattr(daily.index, "tz", None) or IST
+            ts = datetime.fromtimestamp(tick["ts"], tz)
+            prev = tick.get("prev_close")
+            if not prev and len(daily):
+                before = daily[daily.index.date < ts.date()]
+                prev = float(before["close"].iloc[-1]) if len(before) else None
+            if prev:
+                return Quote(symbol, tick["price"], prev, ts, 100 * (tick["price"] / prev - 1),
+                             extra={"source": "stream"})
+        df = self.history(symbol, "5m", "5d")
         if df.empty or daily.empty:
             return None
         last = df.iloc[-1]
@@ -82,62 +251,79 @@ class LiveProvider:
     # ---- fundamentals ---------------------------------------------------
     def fundamentals(self, symbol: str) -> dict:
         key = ("f", symbol)
-        hit = self._cache.get(key, 6 * 3600)
+        hit = self._cache.get(key, self.FUND_TTL)
         if hit is not None:
             return hit
-        out: dict = {}
-        try:
-            t = self._yf.Ticker(symbol)
-            info = t.info or {}
-            fields = [
-                "longName", "sector", "industry", "marketCap", "trailingPE", "forwardPE",
-                "priceToBook", "pegRatio", "trailingEps", "forwardEps", "bookValue",
-                "returnOnEquity", "returnOnAssets", "debtToEquity", "currentRatio",
-                "revenueGrowth", "earningsGrowth", "profitMargins", "operatingMargins",
-                "freeCashflow", "totalRevenue", "dividendYield", "beta",
-                "targetMeanPrice", "targetHighPrice", "targetLowPrice",
-                "numberOfAnalystOpinions", "recommendationMean", "heldPercentInsiders",
-                "heldPercentInstitutions", "fiftyTwoWeekHigh", "fiftyTwoWeekLow",
-                "currentPrice", "enterpriseToEbitda", "longBusinessSummary", "currency", "exchange",
-                "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd",
-            ]
-            out = {k: info.get(k) for k in fields if info.get(k) is not None}
-            try:
-                fin = t.quarterly_income_stmt
-                if fin is not None and not fin.empty:
-                    rows = {}
-                    for label in ["Total Revenue", "Net Income", "Operating Income", "Diluted EPS"]:
-                        if label in fin.index:
-                            s = fin.loc[label].dropna().sort_index()
-                            rows[label] = {str(k.date()): float(v) for k, v in s.tail(8).items()}
-                    out["quarterly"] = rows
-            except Exception:
-                pass
-        except Exception as e:
-            log.warning("fundamentals(%s) failed: %s", symbol, e)
+        doc = self._disk.get_json(("fund", symbol)) if self._disk is not None else None
+        if doc and _time.time() - doc.get("_fetched", 0) < self.FUND_TTL:
+            out = doc.get("data") or {}
+            self._cache.put(key, out)
+            return out
+        stale = (doc or {}).get("data") or {}
+        if self._gate.cooling():
+            return stale
+        t = self._yf.Ticker(symbol)
+        info = self._call(f"fundamentals({symbol})", lambda: t.info)
+        if not info:
+            if stale:
+                self._cache.put(key, stale)  # keep serving it; try again after the TTL
+            return stale
+        out = {k: info.get(k) for k in FUND_FIELDS if info.get(k) is not None}
+        if len(out) < 3 and len(stale) >= 3:  # Yahoo sometimes answers with an almost empty stub
+            self._cache.put(key, stale)
+            return stale
+        fin = self._call(f"income statement({symbol})", lambda: t.quarterly_income_stmt)
+        if fin is not None and not getattr(fin, "empty", True):
+            rows = {}
+            for label in ["Total Revenue", "Net Income", "Operating Income", "Diluted EPS"]:
+                if label in fin.index:
+                    s = fin.loc[label].dropna().sort_index()
+                    rows[label] = {str(k.date()): float(v) for k, v in s.tail(8).items()}
+            out["quarterly"] = rows
+        elif stale.get("quarterly"):
+            out["quarterly"] = stale["quarterly"]
         self._cache.put(key, out)
+        if self._disk is not None:
+            self._disk.put_json(("fund", symbol), {"_fetched": _time.time(), "data": out})
         return out
 
-    # ---- NSE ------------------------------------------------------------
+    # ---- NSE / Upstox -----------------------------------------------------
     def option_chain(self, symbol: str = "NIFTY") -> dict | None:
         key = ("oc", symbol)
         hit = self._cache.get(key, 120)
         if hit is not None:
             return hit
-        oc = self._nse.option_chain(symbol)
-        if oc:
-            self._cache.put(key, oc)
-        return oc
+        for src in [x for x in (self._upstox, self._nse) if x]:  # nse=False disables NSE
+            try:
+                oc = src.option_chain(symbol)
+            except Exception as e:
+                log.info("%s option chain failed: %s", type(src).__name__, e)
+                oc = None
+            if oc:
+                self.option_source = oc.get("source")
+                self._cache.put(key, oc)
+                return oc
+        return None
 
     def institutional_flows(self) -> dict | None:
         key = ("fii",)
         hit = self._cache.get(key, 1800)
         if hit is not None:
             return hit
-        f = self._nse.fii_dii()
+        f = self._nse.fii_dii() if self._nse else None
         if f:
             self._cache.put(key, f)
         return f
+
+    def status(self) -> dict:
+        """Data-source health for the dashboard (no secrets)."""
+        out = {"yahoo": {"paused_seconds": round(self._gate.cooling()), "rate_limit_hits": self._gate.penalties,
+                         "series_cached": len(self._series)},
+               "options": {"source": self.option_source,
+                           "upstox": None if self._upstox is None else (self._upstox.last_error or "ok")}}
+        if self._stream is not None:
+            out["stream"] = self._stream.status()
+        return out
 
 
 class NSEClient:

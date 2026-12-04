@@ -1,0 +1,53 @@
+# QuantScreener on any machine with Docker (a VPS, a home PC, a Raspberry Pi 5).
+#
+#   cp .env.example .env        # set APP_PASSWORD (required online), keys, NTFY_TOPIC
+#   docker compose up -d                          # app only, http://<host>:8000
+#   DOMAIN=quant.example.com docker compose --profile https up -d
+#                                                 # + Caddy: automatic HTTPS for your domain
+#   docker compose --profile tunnel up -d         # + Cloudflare quick tunnel: a public
+#                                                 #   https://*.trycloudflare.com URL, no domain,
+#                                                 #   no open ports (see: docker compose logs tunnel)
+#
+# Data (forecast log, alerts, price cache) lives in the qs-data volume.
+services:
+  app:
+    build: .
+    image: quantscreener:latest
+    env_file: .env
+    environment:
+      DB_PATH: /app/data/quantscreener.db
+      CACHE_DIR: /app/data/cache
+      HOST: 0.0.0.0
+      PORT: "8000"
+    volumes:
+      - qs-data:/app/data
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}   # a name whose DNS points at this server
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    restart: unless-stopped
+
+  tunnel:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    depends_on: [app]
+    # With a Cloudflare account and a named tunnel, use instead:
+    #   command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate --url http://app:8000
+    restart: unless-stopped
+
+volumes:
+  qs-data:
+  caddy-data:

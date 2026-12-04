@@ -77,7 +77,7 @@ def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log
             if log:
                 log(f"{name}: only {len(idx)} daily bars from the data source; skipped")
             continue
-        f = daily_features(idx, vix, cues)
+        f = daily_features(idx, vix, cues, svc.cutoffs(idx.index))
         v = svc._align_daily(vix, idx.index)
         for h in horizons:
             for vm in vol_models:

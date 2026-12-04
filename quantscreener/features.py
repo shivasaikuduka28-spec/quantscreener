@@ -76,13 +76,49 @@ def intraday_features(df5: pd.DataFrame, vix_daily: pd.Series | None = None, ope
     if vix_daily is not None and len(vix_daily):
         v = vix_daily.copy()
         v.index = pd.Index([d.date() for d in v.index])
+        v = v[~v.index.duplicated(keep="last")]
         v_prev = v.shift(1)  # yesterday's close is known all day
         f["vix"] = day.map(v_prev) / 100
         f["vix_chg"] = day.map(np.log(v_prev / v_prev.shift(1)))
     return f.replace([np.inf, -np.inf], np.nan)
 
 
-def daily_features(df: pd.DataFrame, vix: pd.Series | None = None, cues: dict[str, pd.Series] | None = None) -> pd.DataFrame:
+def cue_known_at(close: pd.Series, symbol: str) -> pd.Series:
+    """Re-index a cue's daily closes by the moment each close is known (UTC).
+    `close` must keep the cue exchange's own time zone (bars at local midnight)."""
+    from .universe import CUE_CLOSE
+
+    hh, mm = (int(x) for x in CUE_CLOSE.get(symbol, "23:59").split(":"))
+    idx = pd.DatetimeIndex(close.index)
+    if idx.tz is None:
+        idx = idx.tz_localize("UTC")
+    out = close.astype(float).copy()
+    out.index = (idx.normalize() + pd.Timedelta(hours=hh, minutes=mm)).tz_convert("UTC")
+    out = out.dropna()
+    return out[~out.index.duplicated(keep="last")].sort_index()
+
+
+def _levels_asof(levels: pd.Series, at) -> np.ndarray:
+    """The last value of `levels` (indexed by the UTC time it became known) known at each time in `at`."""
+    at = pd.DatetimeIndex(at)
+    at = (at.tz_localize("UTC") if at.tz is None else at.tz_convert("UTC")).as_unit("ns")
+    right = pd.DataFrame({"t": pd.DatetimeIndex(levels.index).tz_convert("UTC").as_unit("ns"),
+                          "v": levels.to_numpy(dtype=float)}).sort_values("t")
+    order = np.argsort(at.asi8, kind="stable")
+    left = pd.DataFrame({"t": at[order]})
+    vals = pd.merge_asof(left, right, on="t", direction="backward")["v"].to_numpy()
+    out = np.empty(len(at))
+    out[order] = vals
+    return out
+
+
+def daily_features(df: pd.DataFrame, vix: pd.Series | None = None, cues: dict[str, pd.Series] | None = None,
+                   cutoffs=None) -> pd.DataFrame:
+    """Daily features for each bar. Cues are overseas closes indexed by the UTC
+    time they became known (cue_known_at); row T uses the cue moves known by
+    cutoffs[T], the next session's open, so a forecast made before that open
+    could have used them. Without cutoffs, only moves known before the start
+    of day T count (strict, no look-ahead)."""
     f = _common(df, lags=[1, 2, 5, 10, 20, 60], vol_windows=[5, 20, 60])
     c = df["close"]
     f["gap"] = np.log(df["open"] / c.shift())
@@ -94,23 +130,23 @@ def daily_features(df: pd.DataFrame, vix: pd.Series | None = None, cues: dict[st
     if vix is not None and len(vix):
         v = vix.copy()
         v.index = pd.Index([d.date() for d in v.index])
-        v = v.reindex(d_index).ffill()
+        v = v[~v.index.duplicated(keep="last")].reindex(d_index).ffill()
         f["vix"] = v.to_numpy() / 100
         f["vix_chg_1"] = np.log(v / v.shift(1)).to_numpy()
         f["vix_chg_5"] = np.log(v / v.shift(5)).to_numpy()
         # variance risk premium proxy: implied minus realised
         f["vrp"] = f["vix"] - f["vol_20"] * np.sqrt(252)
+    at = pd.DatetimeIndex(df.index) if cutoffs is None else pd.DatetimeIndex(cutoffs)
     for name, s in (cues or {}).items():
         if s is None or s.empty:
             continue
-        s = s.copy()
-        s.index = pd.Index([d.date() for d in s.index])
-        s = s[~s.index.duplicated(keep="last")]
-        r = np.log(s / s.shift(1))
         key = "cue_" + "".join(ch for ch in name.lower() if ch.isalnum())
-        # Same-date overseas return: US closes after India, so for a forecast made
-        # for the NEXT Indian session it is known. Live, the partial bar is used.
-        f[key] = r.reindex(d_index).ffill().to_numpy()
+        # The cue's move between the previous row's cutoff and this row's: e.g.
+        # the US session that ends before India opens, but not the Nikkei
+        # session that closes two hours into it. Live, a cue session still in
+        # progress counts with its latest price.
+        lv = np.log(_levels_asof(s, at))
+        f[key] = np.r_[np.nan, np.diff(lv)] if len(lv) else lv
     return f.replace([np.inf, -np.inf], np.nan)
 
 

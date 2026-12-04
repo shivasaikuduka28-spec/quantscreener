@@ -8,13 +8,14 @@ import logging
 import math
 import threading
 import time
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
 from ..data.base import Calendar, to_tz
-from ..features import daily_features, intraday_features
+from ..features import cue_known_at, daily_features, intraday_features
 from .backtest import walk_forward
 from .forecaster import QUANTILES, MultiHorizonForecaster
 
@@ -99,10 +100,22 @@ class IndexService:
         cues = {}
         if not self.s.synthetic:
             for name in self.m.feature_cues:
-                h = self._hist(self.m.global_cues[name], "1d", "10y")
+                sym = self.m.global_cues[name]
+                h = self.p.history(sym, "1d", "10y")  # keep the cue exchange's own time zone
                 if not h.empty:
-                    cues[name] = h["close"]
+                    cues[name] = cue_known_at(h["close"], sym)
         return idx, vix, cues
+
+    def cutoffs(self, index: pd.DatetimeIndex) -> list:
+        """For each daily row, the next session's open: the cue information a
+        forecast for that row may use must be known by then."""
+        out, memo = [], {}
+        for d in pd.DatetimeIndex(index).date:
+            if d not in memo:
+                nd = self.cal.next_trading_days(d, 1)[0]
+                memo[d] = pd.Timestamp(datetime.combine(nd, self.cal.open, self.cal.tz))
+            out.append(memo[d])
+        return out
 
     def _intraday_inputs(self):
         bars = self._hist(self.m.index_symbol, "5m", "60d")
@@ -134,7 +147,7 @@ class IndexService:
                 idx, vix, cues = inputs.get("daily") or self._daily_inputs()
                 if len(idx) > 400:
                     idx = self._complete_daily(idx)
-                    f = daily_features(idx, vix, cues)
+                    f = daily_features(idx, vix, cues, self.cutoffs(idx.index))
                     vix_al = self._align_daily(vix, idx.index)
                     self.daily_model = MultiHorizonForecaster(DAILY_H, self.daily_bpy, 20,
                                                               vol_model=self.s.daily_vol_model).fit(f, idx["close"], vix_al)
@@ -205,7 +218,7 @@ class IndexService:
         idx, dvix, cues = inputs.get("daily") or self._daily_inputs()
         complete = self._complete_daily(idx)
         if self.daily_model and self.daily_model.fits and len(complete):
-            f = daily_features(complete, dvix, cues)
+            f = daily_features(complete, dvix, cues, self.cutoffs(complete.index))
             vix_al = self._align_daily(dvix, complete.index)
             dfc = self.daily_model.predict_last(f, complete["close"], vix_al, news_shift)
             base_close = float(complete["close"].iloc[-1])
@@ -300,7 +313,7 @@ class IndexService:
         idx, vix, cues = inputs.get("daily") or self._daily_inputs()
         idx = self._complete_daily(idx)
         if len(idx) > 600:
-            f = daily_features(idx, vix, cues)
+            f = daily_features(idx, vix, cues, self.cutoffs(idx.index))
             v = self._align_daily(vix, idx.index)
             for h in (1, 2, 5):
                 r = walk_forward(f, idx["close"], v, h, self.daily_bpy, 20, min_train=500, step=63,

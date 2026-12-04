@@ -66,6 +66,18 @@ US_CUES = {
     "Hang Seng": "^HSI",
 }
 
+# Local time at which each cue's daily bar closes, in the time zone Yahoo lists
+# it in. A cue's move may only be used once it is known: model features use a
+# cue session only if it closed before the forecast market's next open
+# (features.daily_features). FX and crypto bars span the whole calendar day.
+CUE_CLOSE = {
+    "^GSPC": "16:00", "^IXIC": "16:00", "^DJI": "16:00", "^RUT": "16:00",  # New York
+    "^TNX": "15:00",                                                      # Cboe, Chicago time
+    "DX-Y.NYB": "17:00", "ES=F": "17:00", "NQ=F": "17:00", "CL=F": "17:00", "GC=F": "17:00", "BZ=F": "17:00",
+    "^N225": "15:30", "^HSI": "16:10", "^GDAXI": "17:30", "^FTSE": "16:30",
+    "INR=X": "23:59", "BTC-USD": "23:59",
+}
+
 # 86 US large caps covering all 11 GICS sectors (Yahoo tickers; BRK-B uses a dash).
 US_LARGE_CAP: dict[str, str] = {
     # Information Technology

@@ -1,5 +1,6 @@
 """The live connectors can't reach the network in CI, so their parsing is
 tested against canned payloads shaped like the real Yahoo/NSE responses."""
+import numpy as np
 import pandas as pd
 
 from quantscreener.data.base import IST
@@ -97,8 +98,8 @@ class _CountingYF:
                 if yf.mode == "fail":
                     raise RuntimeError("connection reset")
                 days = {"1mo": 22, "5y": 1250, "10y": 2500}.get(period, 22)
-                idx = pd.bdate_range(end=yf.end.tz_localize(None), periods=days).tz_localize(IST)
-                close = [100.0 + i for i in range(len(idx))]
+                # second resolution, as yfinance builds its index under pandas 3
+                idx = pd.bdate_range(end=yf.end.tz_localize(None), periods=days).tz_localize(IST).as_unit("s")
                 base = len(pd.bdate_range("2017-01-01", yf.end.tz_localize(None))) - len(idx)
                 close = [(100.0 + base + i) * yf.scale for i in range(len(idx))]
                 return pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close,
@@ -175,12 +176,15 @@ def test_readjusted_history_triggers_a_full_download(tmp_path):
 
 def test_disk_cache_survives_a_restart(tmp_path):
     yf = _CountingYF()
-    _lp(yf, tmp_path).history("^NSEI", "1d", "10y")
+    first = _lp(yf, tmp_path).history("^NSEI", "1d", "10y")
     yf.mode = "fail"
     lp2 = _lp(yf, tmp_path)  # new process, Yahoo down
     lp2._series.clear()
     d = lp2.history("^NSEI", "1d", "10y")
     assert len(d) > 2000 and str(d.index.tz) == "Asia/Kolkata"
+    # same bars and dates (a cache that misread the time unit put them all in 1970)
+    assert d.index.equals(first.index) and d.index.is_unique
+    assert np.allclose(d["close"].to_numpy(), first["close"].to_numpy())
 
 
 def test_fundamentals_are_kept_and_reused(tmp_path):

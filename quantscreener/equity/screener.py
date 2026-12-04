@@ -89,6 +89,7 @@ class Screener:
         for sym, df in prices.items():
             df = df.copy()
             df.index = df.index.normalize()
+            df = df[~df.index.duplicated(keep="last")]  # a live bar stamped mid-session next to the day's bar
             m = mkt.copy()
             m.index = m.index.normalize()
             m = m[~m.index.duplicated(keep="last")]

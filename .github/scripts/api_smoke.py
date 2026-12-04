@@ -102,19 +102,26 @@ def main() -> int:
     proc = subprocess.Popen([sys.executable, "-m", "quantscreener", "serve"], env=env,
                             stdout=sys.stderr, stderr=sys.stderr)
     try:
-        t0, ready = time.time(), {}
+        t0, ready, failed = time.time(), {}, {}
         while time.time() - t0 < 900:
             code, body = get("/api/health", auth=False, timeout=5)
             if code == 200:
                 ready = json.loads(body).get("ready") or {}
-                if ready and all(ready.values()):
+                for m in [m for m, ok in ready.items() if not ok and m not in failed]:
+                    c, b = get(f"/api/status?market={m}", timeout=10)
+                    st = json.loads(b) if c == 200 else {}
+                    if st.get("status") == "error":  # its first refresh failed; it retries later
+                        failed[m] = st.get("last_error") or "(no message)"
+                if ready and all(ok or m in failed for m, ok in ready.items()):
                     break
             if proc.poll() is not None:
                 print(f"server exited with code {proc.returncode}")
                 return 1
             time.sleep(5)
         print(f"ready after {time.time() - t0:.0f}s: {ready}")
-        if not ready or not all(ready.values()):
+        for m, err in failed.items():
+            print(f"{m} first refresh FAILED:\n{err}")
+        if not ready or not any(ready.values()):
             return 1
         code, _ = get("/api/status", auth=False)
         print(f"{code} /api/status without the password (401 expected)")

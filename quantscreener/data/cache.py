@@ -89,6 +89,13 @@ def _fname(*parts: str) -> str:
     return "__".join(_SAFE.sub(lambda m: f"%{ord(m.group()):02X}", p) for p in parts)
 
 
+def _guess_unit(t: np.ndarray) -> str:
+    """Files written before the unit was stored hold epoch counts in the
+    index's own unit; any date after 1973 tells them apart by magnitude."""
+    big = float(np.abs(t).max()) if len(t) else 0.0
+    return "s" if big < 1e11 else "ms" if big < 1e14 else "us" if big < 1e17 else "ns"
+
+
 class DiskCache:
     """Price frames as .npz (no pickle) and small JSON documents, one file per
     key, written atomically. Safe to delete at any time."""
@@ -114,8 +121,10 @@ class DiskCache:
         if df is None or df.empty or getattr(df.index, "tz", None) is None:
             return
         idx = df.index
-        arrays = {"t": idx.tz_convert("UTC").tz_localize(None).asi8.astype(np.int64),
-                  "tz": np.array(str(idx.tz)), "meta": np.array(json.dumps(meta))}
+        # pandas 3 keeps whatever resolution the source used (yfinance builds
+        # second-resolution indexes), and asi8 counts in that unit: pin it to ns
+        arrays = {"t": idx.tz_convert("UTC").tz_localize(None).as_unit("ns").asi8.astype(np.int64),
+                  "unit": np.array("ns"), "tz": np.array(str(idx.tz)), "meta": np.array(json.dumps(meta))}
         for c in self.COLS:
             arrays[c] = df[c].to_numpy(dtype=float) if c in df else np.zeros(len(df))
         try:
@@ -129,7 +138,9 @@ class DiskCache:
             return None
         try:
             with np.load(path, allow_pickle=False) as z:
-                idx = pd.DatetimeIndex(pd.to_datetime(z["t"], unit="ns", utc=True)).tz_convert(str(z["tz"]))
+                t = z["t"].astype(np.int64)
+                unit = str(z["unit"]) if "unit" in z.files else _guess_unit(t)
+                idx = pd.DatetimeIndex(pd.to_datetime(t, unit=unit, utc=True)).tz_convert(str(z["tz"]))
                 df = pd.DataFrame({c: z[c] for c in self.COLS}, index=idx)
                 meta = json.loads(str(z["meta"]))
             return df, meta

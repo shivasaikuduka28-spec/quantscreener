@@ -56,19 +56,54 @@ def backtests(text: str) -> str:
     return "\n".join(lines) + "\n\n" + "\n\n".join(other)
 
 
+TS = re.compile(r"^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[,.]\d+)? ?")
+
+
 def log_lines() -> str:
     seen, keep = set(), []
     for p in sorted(out.glob("*.log")):
         for line in p.read_text(errors="replace").splitlines():
             if not re.search(r"\b(WARNING|ERROR|CRITICAL)\b|Traceback|Error:", line):
                 continue
-            msg = re.sub(r"^\S+ \S+ ", "", line)  # drop the timestamp so repeats collapse
+            msg = TS.sub("", line)  # drop the timestamp so repeats collapse
             key = re.sub(r"\d+", "#", msg)[:160]
             if key in seen:
                 continue
             seen.add(key)
             keep.append(f"[{p.stem}] {msg[:300]}")
     return block("\n".join(keep[:80]), 12000) if keep else "None."
+
+
+def tracebacks() -> str:
+    """Every distinct traceback in the logs, whole: the last frame and the
+    exception are what a fix needs."""
+    seen, keep = set(), []
+    for p in sorted(out.glob("*.log")):
+        lines = p.read_text(errors="replace").splitlines()
+        i = 0
+        while i < len(lines):
+            if lines[i].startswith("Traceback"):
+                j = i + 1
+                while j < len(lines) and (lines[j].startswith((" ", "\t")) or not lines[j].strip()):
+                    j += 1
+                tb = lines[max(0, i - 1): j + 1]  # the log line that announced it, the frames, the exception
+                key = re.sub(r"\d+", "#", "\n".join(tb[-3:]))
+                if key not in seen:
+                    seen.add(key)
+                    keep.append(f"[{p.stem}]\n" + "\n".join(tb[-60:]))
+                i = j + 1
+            else:
+                i += 1
+    return block("\n\n".join(keep[:6]), 15000) if keep else "None."
+
+
+def tails(n: int = 40) -> str:
+    parts = []
+    for p in sorted(out.glob("*.log")):
+        lines = p.read_text(errors="replace").splitlines()
+        if lines:
+            parts.append(f"**{p.name}** (last {min(n, len(lines))} of {len(lines)} lines)\n" + block("\n".join(lines[-n:]), 6000))
+    return "\n\n".join(parts) or "No logs."
 
 
 now = datetime.now(timezone.utc)
@@ -82,5 +117,7 @@ parts = [
     "## Backtests (`backtest`)", backtests(read("backtest.json")),
     "## Dashboard API on live data", block(read("api.txt")),
     "## Warnings and errors in the logs", log_lines(),
+    "## Tracebacks", tracebacks(),
+    "## Log tails", tails(),
 ]
 print("\n\n".join(parts))

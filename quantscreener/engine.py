@@ -529,7 +529,7 @@ class Engine:
                     d.cycle()
                 except Exception:
                     log.error("%s cycle failed:\n%s", d.m.id, traceback.format_exc())
-                    d.state["last_error"] = traceback.format_exc(limit=3)
+                    d.state["last_error"] = traceback.format_exc(limit=-4)  # the innermost frames say where
                     d.state["status"] = "ok" if d.state.get("updated_at") else "error"
                     d.state["next_refresh"] = (d.cal.now() + timedelta(seconds=d.interval())).isoformat()
             if all(x.state.get("updated_at") for x in self.desks.values()):

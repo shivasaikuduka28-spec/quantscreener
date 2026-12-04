@@ -176,6 +176,15 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
         rec["open"] = eng.store.open_signals(d.m.id)
         return J(rec)
 
+    @app.get("/api/option-trades")
+    def option_trades(market: str | None = None):
+        d = D(market or "IN")
+        if not d.m.has_options:
+            return J({"error": f"Options cover the Nifty (India) only; the {d.m.name} side is equity-only."})
+        rec = eng.store.option_trade_record(d.m.id)
+        rec["open"] = eng.store.open_option_trades(d.m.id)
+        return J(rec)
+
     @app.get("/api/track-record")
     def track(market: str | None = None):
         d = D(market)

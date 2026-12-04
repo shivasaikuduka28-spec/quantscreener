@@ -200,3 +200,72 @@ def test_paper_trades_of_buy_signals(tmp_path, monkeypatch):
     sm = rec["summary"]
     assert sm["closed"] == 3 and sm["open"] == 0 and abs(sm["win_rate"] - 2 / 3) < 1e-12
     assert abs(sm["hit_target"] - 1 / 3) < 1e-12 and abs(sm["stopped_out"] - 1 / 3) < 1e-12
+
+
+def test_option_paper_trades_open_once_and_settle_at_expiry(tmp_path, monkeypatch):
+    """The desk's top pick is paper-traded once per day and expiry, after 10:00,
+    only if its EV survives slippage, and settles at the expiry-day close."""
+    import pandas as pd
+
+    from quantscreener.config import Settings
+    from quantscreener.data.base import IST
+    from quantscreener.engine import Engine
+
+    days = pd.bdate_range("2026-11-02", periods=20).tz_localize(IST)
+    closes = [22600.0] * 20
+    closes[3], closes[8] = 22610.0, 23300.0  # expiry 1 settles inside the condor, expiry 2 above it
+
+    class P:
+        name = "stub"
+        def history(self, sym, interval="1d", period="1y"):
+            return pd.DataFrame({"open": closes, "high": closes, "low": closes, "close": closes,
+                                 "volume": [1.0] * 20}, index=days)
+
+    eng = Engine(settings=Settings(db_path=str(tmp_path / "o.db")), provider=P(), markets="IN")
+    d = eng.desks["IN"]
+    clock = {"now": days[0].to_pydatetime().replace(hour=9, minute=40), "open": True}
+    monkeypatch.setattr(d.cal, "now", lambda: clock["now"])
+    monkeypatch.setattr(d.cal, "is_open", lambda ts=None: clock["open"])
+
+    def opt(expiry, ev):
+        legs = [{"type": "P", "strike": 22300.0, "side": "SELL", "premium": 40.0},
+                {"type": "P", "strike": 22100.0, "side": "BUY", "premium": 15.0},
+                {"type": "C", "strike": 22900.0, "side": "SELL", "premium": 35.0},
+                {"type": "C", "strike": 23100.0, "side": "BUY", "premium": 12.0}]
+        return {"lot_size": 75, "summary": {"spot": 22600.0}, "expiry_forecast": {"date": expiry},
+                "strategies": [{"name": "Iron condor (~1 SD)", "view": "range-bound", "legs": legs,
+                                "expected_pnl_per_lot": ev, "prob_profit": 0.7, "max_loss_per_lot": -11250.0}]}
+
+    e1, e2 = days[3].date().isoformat(), days[8].date().isoformat()
+    d._log_option_trade(opt(e1, 400.0), 22600.0)
+    assert d.store.open_option_trades("IN") == []  # before 10:00: no trade
+    clock["now"] = clock["now"].replace(hour=11)
+    d._log_option_trade(opt(e1, 100.0), 22600.0)  # EV 100 < slippage 4 legs x 0.5 x 75 = 150: skipped
+    assert d.store.open_option_trades("IN") == []
+    d._log_option_trade(opt(e1, 400.0), 22600.0)
+    d._log_option_trade(opt(e1, 400.0), 22600.0)  # same day and expiry: still one position
+    clock["now"] = days[1].to_pydatetime().replace(hour=11)
+    d._log_option_trade(opt(e2, 400.0), 22600.0)
+    open_ = d.store.open_option_trades("IN")
+    assert len(open_) == 2
+    t = open_[0]
+    assert [leg["fill"] for leg in t["legs"]] == [39.5, 15.5, 34.5, 12.5]  # slippage against us on every leg
+    assert t["net_premium"] == (39.5 - 15.5 + 34.5 - 12.5) * 75 and t["expected_pnl"] == 400.0 - 150.0
+    assert t["cost"] == 4 * 60.0
+
+    # expiry day of the first trade, before close + 45 minutes: nothing settles yet
+    clock.update(now=days[3].to_pydatetime().replace(hour=15, minute=50), open=False)
+    d._score_option_trades()
+    assert len(d.store.open_option_trades("IN")) == 2
+    # long after both expiries
+    clock["now"] = days[19].to_pydatetime().replace(hour=18)
+    d._score_option_trades()
+    rec = d.store.option_trade_record("IN")
+    by = {r["expiry"]: r for r in rec["closed"]}
+    assert by[e1]["settle"] == 22610.0 and by[e1]["outcome"] == "win"
+    assert abs(by[e1]["pnl"] - (46.0 * 75 - 240.0)) < 1e-9  # every leg expires worthless: keep the credit
+    # settle 23300: short 22900 call loses 400 - 34.5, long 23100 call gains 200 - 12.5, puts keep 39.5 - 15.5
+    assert by[e2]["outcome"] == "loss" and abs(by[e2]["pnl"] - (-154.0 * 75 - 240.0)) < 1e-9
+    sm = rec["summary"]
+    assert sm["closed"] == 2 and sm["open"] == 0 and sm["win_rate"] == 0.5
+    assert sm["by_strategy"]["Iron condor (~1 SD)"]["trades"] == 2

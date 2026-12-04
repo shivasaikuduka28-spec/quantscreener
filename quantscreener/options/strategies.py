@@ -15,6 +15,7 @@ from scipy.stats import norm
 
 from .analytics import chain_summary
 
+COST_PER_LEG = 60.0  # brokerage, exchange fees, GST and stamp duty per leg and lot (INR, rough)
 Q_LEVELS = np.array([0.05, 0.25, 0.5, 0.75, 0.95])
 Z_LEVELS = norm.ppf(Q_LEVELS)
 
@@ -82,7 +83,7 @@ def candidate_strategies(chain: dict, step: float = 50.0) -> list[dict]:
 
 
 def rank_strategies(chain: dict, expiry_quantiles: dict[float, float], lot_size: int,
-                    t_years: float, cost_per_leg: float = 60.0) -> dict:
+                    t_years: float, cost_per_leg: float = COST_PER_LEG) -> dict:
     """expiry_quantiles: forecast Nifty level quantiles at expiry close."""
     summary = chain_summary(chain, t_years)
     s_t = sample_from_quantiles(expiry_quantiles)

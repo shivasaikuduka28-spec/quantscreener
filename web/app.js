@@ -415,6 +415,24 @@ function renderSignals(sig) {
     : '<tbody><tr><td class="empty">No buy signals yet. They are recorded each time the screener runs.</td></tr></tbody>';
 }
 
+function renderOptionTrades(ot) {
+  if (!ot || ot.error) { $("otr-sum").textContent = ot?.error || ""; $("tbl-otrades").innerHTML = ""; return; }
+  const sm = ot.summary || {};
+  $("otr-sum").textContent = (sm.closed ? `${sm.closed} settled, ${sm.open} open. Win rate ${pp(sm.win_rate)}, total ${money(sm.total_pnl, 0)}, ` +
+    `average ${money(sm.avg_pnl, 0)} per lot against ${money(sm.avg_expected_pnl, 0)} expected.`
+    : `${sm.open || 0} open; none settled yet.`) +
+    " One position per day and expiry, taken after 10:00 IST when the top strategy's expected value is positive after slippage; held to expiry and settled at the Nifty close, net of costs.";
+  const legs = (r) => r.legs.map((l) => `${l.side === "BUY" ? "+" : "−"}${l.strike}${l.type === "C" ? "CE" : "PE"} @${Number(l.fill).toFixed(1)}`).join(" ");
+  const rows = [...(ot.open || []).map((r) => ({ ...r, state: "open" })), ...(ot.closed || [])];
+  $("tbl-otrades").innerHTML = rows.length ? `<thead><tr><th class="l">Strategy</th><th>Opened</th><th>Expiry</th><th class="l">Legs (per unit)</th><th>Spot</th>
+    <th>Premium/lot</th><th>Expected</th><th>Settle</th><th>P&amp;L/lot</th></tr></thead><tbody>` +
+    rows.slice(0, 60).map((r) => `<tr><td class="l">${esc(r.strategy)}</td><td>${esc(r.entry_date)}</td><td>${esc(r.expiry)}</td>
+      <td class="l">${esc(legs(r))}</td><td>${fmt(r.entry_spot, 0)}</td><td class="${cls(r.net_premium)}">${money(r.net_premium, 0)}</td>
+      <td>${money(r.expected_pnl, 0)}</td><td>${r.settle != null ? fmt(r.settle, 1) : "open"}</td>
+      <td class="${cls(r.pnl)}">${r.pnl != null ? money(r.pnl, 0) : "–"}</td></tr>`).join("") + "</tbody>"
+    : '<tbody><tr><td class="empty">No paper trades yet. The desk takes one each trading day after 10:00 IST when its top strategy has a positive expected value.</td></tr></tbody>';
+}
+
 /* ---------------- status, loading, live updates ---------------- */
 function renderStatus(st) {
   if (st.markets) { MARKETS = st.markets; renderSwitch(); }
@@ -475,7 +493,8 @@ async function loadAll(force = false) {
       api(mq("/api/forecast")), MK.has_options ? api(mq("/api/options")) : null, api(mq("/api/market")), api(mq("/api/news")),
       api("/api/alerts"), api(mq("/api/backtests")), api(mq("/api/track-record")), api(mq("/api/signals"))]);
     if (id !== MK.id) return; // the user switched markets while this was loading
-    renderIndex(fc, mkt.cues, mkt.flows, news); if (MK.has_options) renderOptions(opt); renderNews(news);
+    renderIndex(fc, mkt.cues, mkt.flows, news); renderNews(news);
+    if (MK.has_options) { renderOptions(opt); api(mq("/api/option-trades")).then(renderOptionTrades).catch(() => {}); }
     renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }

@@ -59,6 +59,9 @@ def test_nifty_alias_and_options_are_india_only(client):
     o = client.get("/api/options").json()
     assert o["summary"]["max_pain"] and o["strategies"] and o["lot_size"] == 65
     assert "India" in client.get("/api/options?market=US").json()["error"]
+    ot = client.get("/api/option-trades").json()  # paper trades of the top strategy
+    assert ot["summary"]["open"] == len(ot["open"]) and all(t["expiry"] >= t["entry_date"] for t in ot["open"])
+    assert "India" in client.get("/api/option-trades?market=US").json()["error"]
     assert client.get("/api/market").json()["flows"] and client.get("/api/market?market=US").json()["flows"] is None
     us_cues = {c["name"] for c in client.get("/api/market?market=US").json()["cues"]}
     assert {"S&P 500", "Nasdaq Composite", "Dow Jones", "VIX"} <= us_cues

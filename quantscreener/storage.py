@@ -23,6 +23,11 @@ CREATE TABLE IF NOT EXISTS signals (id INTEGER PRIMARY KEY AUTOINCREMENT, market
     due_date TEXT, index_symbol TEXT, index_entry REAL, exit_date TEXT, exit REAL, index_exit REAL,
     outcome TEXT, cost REAL);
 CREATE INDEX IF NOT EXISTS signals_open ON signals(market, outcome);
+CREATE TABLE IF NOT EXISTS option_trades (id INTEGER PRIMARY KEY AUTOINCREMENT, market TEXT, underlying TEXT,
+    opened_at TEXT, entry_date TEXT, expiry TEXT, strategy TEXT, view TEXT, legs TEXT, lot_size INTEGER,
+    entry_spot REAL, net_premium REAL, expected_pnl REAL, prob_profit REAL, max_loss REAL, cost REAL,
+    settle REAL, pnl REAL, exit_date TEXT, outcome TEXT);
+CREATE INDEX IF NOT EXISTS option_trades_open ON option_trades(market, outcome);
 """
 # Columns added after the first release; created on old databases at startup.
 MIGRATIONS = {"news": {"market": "TEXT"}, "alerts": {"market": "TEXT"}}
@@ -158,6 +163,59 @@ class Store:
                 "beat_index_rate": sum(e > 0 for e in ex) / len(ex) if ex else None,
                 "hit_target": sum(r["outcome"] == "target" for r in closed) / n,
                 "stopped_out": sum(r["outcome"] == "stop" for r in closed) / n,
+            })
+        return {"summary": summary, "closed": closed[:limit]}
+
+    # paper trades of the options desk's top pick
+    def open_option_trade(self, market: str, underlying: str, opened_at: str, entry_date: str, expiry: str,
+                          strategy: str, view: str, legs: list[dict], lot_size: int, entry_spot: float,
+                          net_premium: float, expected_pnl: float, prob_profit: float, max_loss: float | None,
+                          cost: float) -> bool:
+        """One paper position per trading day and expiry."""
+        if self._query("SELECT 1 FROM option_trades WHERE market=? AND entry_date=? AND expiry=?",
+                       (market, entry_date, expiry)):
+            return False
+        self._exec("INSERT INTO option_trades (market,underlying,opened_at,entry_date,expiry,strategy,view,legs,"
+                   "lot_size,entry_spot,net_premium,expected_pnl,prob_profit,max_loss,cost) "
+                   "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (market, underlying, opened_at, entry_date, expiry, strategy, view, json.dumps(legs), lot_size,
+                    entry_spot, net_premium, expected_pnl, prob_profit, max_loss, cost))
+        return True
+
+    def open_option_trades(self, market: str) -> list[dict]:
+        rows = self._query("SELECT * FROM option_trades WHERE market=? AND outcome IS NULL ORDER BY opened_at",
+                           (market,))
+        for r in rows:
+            r["legs"] = json.loads(r["legs"])
+        return rows
+
+    def close_option_trade(self, tid: int, exit_date: str, settle: float, pnl: float, outcome: str):
+        self._exec("UPDATE option_trades SET exit_date=?, settle=?, pnl=?, outcome=? WHERE id=?",
+                   (exit_date, settle, pnl, outcome, tid))
+
+    def option_trade_record(self, market: str, limit: int = 100) -> dict:
+        closed = self._query("SELECT * FROM option_trades WHERE market=? AND outcome IS NOT NULL "
+                             "ORDER BY exit_date DESC, id DESC", (market,))
+        for r in closed:
+            r["legs"] = json.loads(r["legs"])
+        n = len(closed)
+        summary = {"closed": n, "open": len(self.open_option_trades(market))}
+        if n:
+            by: dict[str, dict] = {}
+            for r in closed:
+                b = by.setdefault(r["strategy"], {"trades": 0, "wins": 0, "pnl": 0.0, "expected": 0.0})
+                b["trades"] += 1
+                b["wins"] += r["pnl"] > 0
+                b["pnl"] += r["pnl"]
+                b["expected"] += r["expected_pnl"] or 0.0
+            summary.update({
+                "win_rate": sum(r["pnl"] > 0 for r in closed) / n,
+                "total_pnl": sum(r["pnl"] for r in closed),
+                "avg_pnl": sum(r["pnl"] for r in closed) / n,
+                "avg_expected_pnl": sum(r["expected_pnl"] or 0.0 for r in closed) / n,
+                "by_strategy": {k: {"trades": v["trades"], "win_rate": v["wins"] / v["trades"],
+                                    "avg_pnl": v["pnl"] / v["trades"], "avg_expected_pnl": v["expected"] / v["trades"]}
+                                for k, v in by.items()},
             })
         return {"summary": summary, "closed": closed[:limit]}
 

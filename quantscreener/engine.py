@@ -16,6 +16,7 @@ import threading
 import time
 import traceback
 from datetime import date, datetime, timedelta
+from datetime import time as dtime
 
 import pandas as pd
 
@@ -32,7 +33,7 @@ from .models.forecaster import MultiHorizonForecaster
 from .models.index import IndexService
 from .news.engine import NewsEngine
 from .notify.channels import Notifier
-from .options.strategies import rank_strategies
+from .options.strategies import COST_PER_LEG, rank_strategies
 from .storage import Store
 
 log = logging.getLogger(__name__)
@@ -98,6 +99,10 @@ class MarketDesk:
             if screen:
                 self._safe(self._log_signals, fc)
             self._safe(self._score_signals)
+            if self.m.has_options:
+                if opt:
+                    self._safe(self._log_option_trade, opt, fc.get("spot"))
+                self._safe(self._score_option_trades)
             self.state.update({
                 "status": "ok", "updated_at": now.isoformat(), "cycle_seconds": round(time.time() - t0, 2),
                 "market_open": self.cal.is_open(), "data_mode": self.p.name,
@@ -257,6 +262,70 @@ class MarketDesk:
             if exit_:
                 d, px, outcome = exit_
                 self.store.close_signal(r["id"], d.isoformat(), float(px), idx_close.get(d), outcome)
+
+    # options desk: paper-trade the top pick, settle at expiry
+    OPTION_ENTRY_AFTER = dtime(10, 0)  # skip the noisy first 45 minutes of the session
+    OPTION_SETTLE_DELAY = timedelta(minutes=45)  # give the data source time to post the official close
+
+    @staticmethod
+    def _option_fill(leg: dict) -> float:
+        """Paper fill with slippage against us: half a point or 1% of the premium,
+        whichever is larger (the chain shows last-traded prices, not our fills)."""
+        prem = float(leg["premium"])
+        slip = max(0.5, 0.01 * prem)
+        return prem + slip if leg["side"] == "BUY" else max(prem - slip, 0.05)
+
+    def _log_option_trade(self, opt: dict, spot: float | None):
+        """Paper-trade the options desk's top-ranked strategy: at most one position
+        per trading day and expiry, taken after 10:00 and only if its expected
+        value stays positive after slippage. Held to expiry and settled at the
+        index close, as Nifty options are European and cash-settled."""
+        if not opt.get("strategies") or not self.cal.is_open():
+            return
+        now = self.cal.now()
+        if now.time() < self.OPTION_ENTRY_AFTER:
+            return
+        best = opt["strategies"][0]
+        lot = int(opt.get("lot_size") or self.s.nifty_lot_size)
+        legs = [{**leg, "fill": round(self._option_fill(leg), 2)} for leg in best["legs"]]
+        slippage = sum(abs(leg["fill"] - leg["premium"]) for leg in legs) * lot
+        ev = float(best.get("expected_pnl_per_lot") or 0) - slippage
+        if ev <= 0:
+            return
+        net = -sum((1 if leg["side"] == "BUY" else -1) * leg["fill"] for leg in legs) * lot
+        self.store.open_option_trade(
+            self.m.id, "NIFTY", now.isoformat(), now.date().isoformat(), opt["expiry_forecast"]["date"],
+            best["name"], best.get("view") or "", legs, lot, float(spot or opt["summary"].get("spot") or 0), net, ev,
+            float(best.get("prob_profit") or 0), best.get("max_loss_per_lot"), COST_PER_LEG * len(legs))
+
+    @staticmethod
+    def option_pnl(legs: list[dict], settle: float, lot: int, cost: float) -> float:
+        pts = 0.0
+        for leg in legs:
+            intrinsic = max(settle - leg["strike"], 0.0) if leg["type"] == "C" else max(leg["strike"] - settle, 0.0)
+            pts += (1 if leg["side"] == "BUY" else -1) * (intrinsic - leg["fill"])
+        return pts * lot - cost
+
+    def _score_option_trades(self):
+        open_ = self.store.open_option_trades(self.m.id)
+        if not open_:
+            return
+        now = self.cal.now()
+        due = [r for r in open_ if now >= self.cal.session_close(date.fromisoformat(r["expiry"])) + self.OPTION_SETTLE_DELAY]
+        if not due:
+            return
+        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "3mo"), self.cal.tz)
+        close_on = {d: float(c) for d, c in zip(idx.index.date, idx["close"])}
+        for r in due:
+            exp = date.fromisoformat(r["expiry"])
+            settle = close_on.get(exp)
+            if settle is None:  # the expiry-day bar is missing: wait a few days, then use the last close before it
+                before = [d for d in close_on if d <= exp]
+                if (now.date() - exp).days < 4 or not before:
+                    continue
+                settle = close_on[max(before)]
+            pnl = self.option_pnl(r["legs"], settle, r["lot_size"], r["cost"] or 0.0)
+            self.store.close_option_trade(r["id"], exp.isoformat(), settle, pnl, "win" if pnl > 0 else "loss")
 
     def _score_predictions(self):
         sym = self.m.index_symbol

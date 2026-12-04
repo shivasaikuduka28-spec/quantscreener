@@ -17,7 +17,9 @@ Real-time index forecasts, options analytics (India) and equity research for the
 * **Equity screener (both markets).** Every stock gets a 0–100 score from value (fair value vs price), quality, momentum and a machine-learned 10/15-day return forecast. It also gets an entry zone, target, stop and reward-to-risk ratio, and a flag when **results (earnings) fall inside the 10–15 session holding window**. Click a stock for fundamentals, a 15-session forecast cone and an **LLM-written analyst report**.
 * **News engine.** Each market's feeds are scored for sentiment and impact and matched to stocks (US matching also understands `$TICKER` and `NASDAQ:TICKER`). A finance lexicon works with no key; with an xAI key, Grok scores headlines and writes a live market brief using web and X search.
 * **Push alerts.** Undervalued buy setups, big forecast moves for the Nifty or the S&P 500, positive-EV Nifty option trades and high-impact news go to your phone (ntfy or Telegram), email, a webhook and the browser. Each alert names its market.
-* **Backtests and a live track record.** Walk-forward backtests for every model in each market, plus a log of every forecast the app makes, scored against what actually happened.
+* **Backtests and a live track record.** Walk-forward backtests for every model in each market, plus a log of every forecast the app makes, scored against what actually happened. Two paper-trading ledgers show whether the advice makes money:
+  * every screener buy signal is entered at its price and closed at its target, stop or after 10 sessions, net of costs, against the index;
+  * the options desk's top Nifty strategy is entered once a day (after 10:00 IST, only if its expected value survives slippage), held to expiry and settled at the Nifty close, net of costs.
 
 > **Read this first.** No software predicts markets precisely, and anything claiming otherwise is selling something. This app produces *calibrated probabilities*: when it says "90% band", about 90% of outcomes should land inside. Each model is validated on held-out data, and its directional view is **shrunk toward zero** unless it has shown real out-of-sample skill. When there is no edge, the dashboard says so ("edge used 0%") rather than inventing a direction. Use the backtest and track-record tabs to judge how much to trust it. This is research tooling, not investment advice; it is not a SEBI- or SEC-registered adviser.
 
@@ -71,7 +73,7 @@ python -m pytest                          # test suite (runs offline)
 
 ### API
 
-Every data route takes `?market=IN` or `?market=US` (default: the first market): `/api/forecast`, `/api/market` (cues and flows), `/api/screener`, `/api/news`, `/api/backtests`, `/api/track-record`, `/api/signals` (paper trades of the screener's buy signals), `/api/status` and `POST /api/refresh`. `/api/options` is India only. `/api/stock/{symbol}` and `POST /api/stock/{symbol}/report` work out the market from the symbol. `/api/markets` lists the markets, `/api/alerts` returns alerts from all of them, and `/api/stream` pushes server-sent events when a market updates. `/api/nifty/forecast` remains as an alias for the India forecast.
+Every data route takes `?market=IN` or `?market=US` (default: the first market): `/api/forecast`, `/api/market` (cues and flows), `/api/screener`, `/api/news`, `/api/backtests`, `/api/track-record`, `/api/signals` (paper trades of the screener's buy signals), `/api/status` and `POST /api/refresh`. `/api/options` and `/api/option-trades` (paper trades of the top option strategy) are India only. `/api/stock/{symbol}` and `POST /api/stock/{symbol}/report` work out the market from the symbol. `/api/markets` lists the markets, `/api/alerts` returns alerts from all of them, and `/api/stream` pushes server-sent events when a market updates. `/api/nifty/forecast` remains as an alias for the India forecast.
 
 ## API keys and data sources
 
@@ -231,7 +233,7 @@ These are US indices, the only real history that ships with the code. The Nifty 
 
 GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second workflow, **Live data check** (`.github/workflows/live-check.yml`), runs the whole app against live market data on a GitHub runner: `check`, `validate --live`, a refresh cycle, the backtests and every API route. It attaches the results to the commit as a check run called "Live data report". Start it from the Actions tab with "Run workflow".
 
-`python -m pytest` runs 49 offline tests in about 40 seconds. They cover:
+`python -m pytest` runs 50 offline tests in about 40 seconds. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
 * **Models:** features have no look-ahead; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found.
 * **Real data:** on real S&P 500 history (2005-2018 out of sample) the 90% band covers 87-93% of outcomes, and GARCH beats EWMA on the interval score.
@@ -246,6 +248,7 @@ GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second
 * **Engine and API:**
   * prediction-log scoring and the compute queue's priorities;
   * paper trades close at the target, the stop (when a day touches both) or the time limit, net of costs, against the index;
+  * option paper trades open once per day and expiry, after 10:00 and only with positive EV after slippage, and settle at the expiry-day close;
   * a full refresh of both markets, then every API route;
   * every forecast point falls inside its own exchange's sessions;
   * with a password set, every route except the health check needs the login.

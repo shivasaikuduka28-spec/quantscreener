@@ -433,6 +433,26 @@ function renderOptionTrades(ot) {
     : '<tbody><tr><td class="empty">No paper trades yet. The desk takes one each trading day after 10:00 IST when its top strategy has a positive expected value.</td></tr></tbody>';
 }
 
+function renderOptionBacktest(bt) {
+  if (!bt || bt.error) {
+    $("obt-sum").textContent = bt?.error ? `Not available: ${bt.error}` :
+      "Runs once a day on NSE's end-of-day F&O files (real option prices); the first run downloads about a year of files.";
+    $("tbl-obt").innerHTML = ""; return;
+  }
+  $("obt-sum").textContent = `${bt.start} to ${bt.end}, ${bt.days_ranked} trading days. Each day the desk ranked the strategies for the next weekly expiry ` +
+    `against that day's closing premiums, using only what its model knew at the close; positions are held to expiry and settled at the Nifty close, ` +
+    `after slippage and ₹${bt.cost_per_leg} per leg. Compare the desk with simply trading one strategy every day.`;
+  const row = (name, st, strong) => !st || !st.trades ? "" : `<tr${strong ? ' class="strong"' : ""}><td class="l">${esc(name)}</td><td>${st.trades}</td>
+    <td>${pp(st.win_rate)}</td><td class="${cls(st.total_pnl)}">${money(st.total_pnl, 0)}</td><td class="${cls(st.avg_pnl)}">${money(st.avg_pnl, 0)}</td>
+    <td>${money(st.worst, 0)}</td><td>${money(st.max_drawdown, 0)}</td>
+    <td class="${cls(st.return_on_risk)}">${st.return_on_risk == null ? "–" : (100 * st.return_on_risk).toFixed(1) + "%"}</td></tr>`;
+  const always = Object.entries(bt.always || {}).sort((a, b) => (b[1].total_pnl || 0) - (a[1].total_pnl || 0));
+  $("tbl-obt").innerHTML = `<thead><tr><th class="l">Rule</th><th>Trades</th><th>Win rate</th><th>Total P&amp;L/lot</th><th>Average</th>
+    <th>Worst</th><th>Max drawdown</th><th>Return on risk</th></tr></thead><tbody>` +
+    row("Desk: top pick when its expected value is positive", bt.desk, true) + row("Desk: top pick every day", bt.desk_every_day) +
+    always.map(([k, st]) => row(`Always: ${k}`, st)).join("") + "</tbody>";
+}
+
 /* ---------------- status, loading, live updates ---------------- */
 function renderStatus(st) {
   if (st.markets) { MARKETS = st.markets; renderSwitch(); }
@@ -494,7 +514,10 @@ async function loadAll(force = false) {
       api("/api/alerts"), api(mq("/api/backtests")), api(mq("/api/track-record")), api(mq("/api/signals"))]);
     if (id !== MK.id) return; // the user switched markets while this was loading
     renderIndex(fc, mkt.cues, mkt.flows, news); renderNews(news);
-    if (MK.has_options) { renderOptions(opt); api(mq("/api/option-trades")).then(renderOptionTrades).catch(() => {}); }
+    if (MK.has_options) {
+      renderOptions(opt);
+      api(mq("/api/option-trades")).then((ot) => { renderOptionTrades(ot); renderOptionBacktest(ot.backtest); }).catch(() => {});
+    }
     renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }

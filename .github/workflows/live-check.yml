@@ -57,6 +57,18 @@ jobs:
         timeout-minutes: 25
         run: python -m quantscreener backtest > out/backtest.json 2> out/backtest.log
 
+      - name: Restore the NSE bhavcopy cache
+        uses: actions/cache@v4
+        with:
+          path: run/cache/bhavcopy
+          key: bhavcopy-${{ github.run_id }}
+          restore-keys: bhavcopy-
+
+      - name: Backtest the options desk on real NSE prices
+        continue-on-error: true
+        timeout-minutes: 30
+        run: python -m quantscreener options-backtest --days 250 > out/options.txt 2> out/options.log
+
       - name: Serve the dashboard and call its API
         continue-on-error: true
         timeout-minutes: 20

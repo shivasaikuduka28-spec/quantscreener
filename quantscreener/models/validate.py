@@ -75,7 +75,7 @@ def _fmt(row: dict) -> str:
             f"({row['n_predictions']} forecasts {row['start']} to {row['end']}, {row['seconds']}s)")
 
 
-INTRADAY_VOL = ("ewma", "session:0.5", "session:1", "session:3")
+INTRADAY_VOL = ("ewma", "session:1")
 
 
 def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log=print,

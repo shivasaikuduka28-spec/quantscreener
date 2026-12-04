@@ -89,15 +89,21 @@ class Settings(BaseSettings):
     # (GJR-GARCH, from the arch package; narrower bands at the same coverage in
     # walk-forward tests on real S&P 500 / NASDAQ data) or "ewma".
     daily_vol_model: str = "garch"
-    # Volatility model behind the intraday (5-minute) bands: "ewma", or
-    # "session[:days]", which knows the overnight gap and the intraday
-    # pattern (busy open and close), with its daily level's half-life in days.
-    intraday_vol_model: str = "ewma"
+    # Volatility model behind the intraday (5-minute) bands: "session[:days]"
+    # knows the overnight gap and the intraday pattern (busy open and close);
+    # its daily level has a half-life of `days`. In walk-forward tests on 60
+    # days of live Nifty and S&P 500 bars it scored 14-25% better than "ewma"
+    # on the next-hour and today-close bands (README, "Validated on real data").
+    intraday_vol_model: str = "session:1"
 
     # --- Options ------------------------------------------------------------
     nifty_lot_size: int = 65                 # verify against the current NSE circular
     risk_free_rate: float = 0.065
     weekly_expiry_weekday: int = 1           # 0=Mon ... 1=Tue (NSE Nifty weekly expiry)
+    # Backtest the options desk on NSE's end-of-day F&O bhavcopies (real
+    # option prices) over this many trading days, once a day; 0 turns it off.
+    # The first run downloads ~1-2 MB per day from nsearchives.nseindia.com.
+    options_backtest_days: int = 250
 
     # --- Storage ------------------------------------------------------------
     db_path: str = str(ROOT / "data" / "quantscreener.db")

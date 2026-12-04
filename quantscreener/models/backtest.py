@@ -137,3 +137,32 @@ def walk_forward_to_close(feats: pd.DataFrame, close: pd.Series, vix: pd.Series 
     return {"horizon": "close", "vol_model": m.vol_name, **out,
             "coverage_early_session": float(cov[early].mean()), "coverage_late_session": float(cov[~early].mean()),
             "_frame": df}
+
+
+def walk_forward_quantiles(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, horizons: list[int],
+                           bars_per_year: float, halflife: int, rows: list[int], refit_every: int = 21,
+                           vol_model: str = "ewma", min_train: int = 500,
+                           conformal: bool = True) -> dict[int, dict[int, dict[float, float]]]:
+    """Out-of-sample forecast quantiles (log-returns) for each row in `rows` and
+    each horizon. A model is trained on what was known at the close of the first
+    row of each block (targets that end later are unknown, so they drop out)
+    and serves the next `refit_every` rows. Returns {row: {h: {q: log-return}}}."""
+    from .forecaster import QUANTILES
+    rows = sorted(r for r in rows if r >= min_train)
+    out: dict[int, dict[int, dict[float, float]]] = {}
+    for i in range(0, len(rows), refit_every):
+        COMPUTE.service()
+        block = rows[i: i + refit_every]
+        known = close.iloc[: block[0] + 1]
+        m = MultiHorizonForecaster(horizons, bars_per_year, halflife, val_frac=0.25, vol_model=vol_model,
+                                   conformal=conformal)
+        m.fit(feats.loc[known.index], known, vix)
+        if not m.fits:
+            continue
+        X = feats.iloc[block][m.feature_names].to_numpy(dtype=float)
+        hs, z = m._z(X)
+        upto = close.iloc[: block[-1] + 1]  # each bar's sigma uses data up to that bar
+        sig = {h: m.sigma_h(upto, vix, int(h)).to_numpy()[block] for h in hs}
+        for j, r in enumerate(block):
+            out[r] = {int(h): {q: float(z[q][j, k] * sig[h][j]) for q in QUANTILES} for k, h in enumerate(hs)}
+    return out

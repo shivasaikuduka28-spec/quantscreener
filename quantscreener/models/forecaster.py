@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
 SHRINK_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
 MIN_WINDOWS = 60  # non-overlapping validation windows wanted for tail quantiles
+SHRINK_PRIOR = 100  # direction calls are trusted in proportion n / (n + this), n = validation windows
 
 
 def conformal_quantiles(resid: np.ndarray, n_eff: float) -> dict[float, float]:
@@ -323,7 +324,8 @@ def make_vol(kind: str, bars_per_year: float, halflife: int, max_h: int):
 class HorizonFit:
     h: int
     alpha: float = 0.0
-    resid_q: dict = field(default_factory=dict)
+    resid_q: dict = field(default_factory=dict)      # band quantiles (finite-sample corrected)
+    resid_q_raw: dict = field(default_factory=dict)  # plain empirical quantiles (unbiased, for expected values)
     resid: np.ndarray | None = None
     hgb: object = None
     ridge: object = None
@@ -345,8 +347,9 @@ def _make_models(n: int, max_iter: int = 250):
 
 class MultiHorizonForecaster:
     def __init__(self, horizons: list[int], bars_per_year: float, vol_halflife: int, val_frac: float = 0.25,
-                 max_iter: int = 250, vol_model: str = "ewma"):
+                 max_iter: int = 250, vol_model: str = "ewma", conformal: bool = True):
         self.max_iter = max_iter
+        self.conformal = conformal  # False: bands from the plain empirical quantiles
         self.vol_kind = vol_model
         self.horizons = list(horizons)
         self.bars_per_year = bars_per_year
@@ -389,9 +392,16 @@ class MultiHorizonForecaster:
                     if mse < best[0]:
                         best = (mse, a, w)
             _, alpha, w = best
+            # The shrinkage was picked on n_val / h independent windows; with few
+            # of them (long intraday horizons on 60 days of bars) that pick is
+            # mostly luck, so direction calls are trusted in proportion
+            # n / (n + 100), and so is the validation period's median move.
+            windows = n_val / h
+            rel = windows / (windows + SHRINK_PRIOR)
+            alpha *= rel
             p_val = alpha * (w * ph + (1 - w) * pr)
             resid = yvv - p_val
-            n_eff = n_val / h
+            n_eff = windows
             if n_eff < MIN_WINDOWS:
                 # Too few independent validation windows for tail quantiles (a
                 # one-session-ahead target on 60 days of 5-minute bars has ~15):
@@ -400,6 +410,7 @@ class MultiHorizonForecaster:
                 p_tr = alpha * (w * hgb.predict(X[:n_tr]) + (1 - w) * ridge.predict(X[:n_tr]))
                 resid = np.r_[yv[:n_tr] - p_tr, resid]
                 n_eff = len(resid) / h
+            resid = resid - (1 - rel) * np.median(resid)  # a trend in a short window is not a forecast
             fitobj = HorizonFit(h=h, alpha=alpha, w_hgb=w)
             # refit on all rows for recency; calibration keeps validation residuals
             hgb2, ridge2 = _make_models(n, self.max_iter)
@@ -407,16 +418,19 @@ class MultiHorizonForecaster:
             ridge2.fit(X, yv)
             fitobj.hgb, fitobj.ridge = hgb2, ridge2
             fitobj.resid = np.sort(resid)
-            fitobj.resid_q = conformal_quantiles(resid, n_eff)
+            fitobj.resid_q_raw = {q: float(np.quantile(resid, q)) for q in QUANTILES}
+            fitobj.resid_q = conformal_quantiles(resid, n_eff) if self.conformal else dict(fitobj.resid_q_raw)
             raw_p = w * ph + (1 - w) * pr
             hit = np.mean(np.sign(raw_p) == np.sign(yvv)) if alpha > 0 else 0.5
             ic = float(pd.Series(raw_p).corr(pd.Series(yvv), method="spearman")) if np.std(raw_p) > 0 else 0.0
             lo, hi = fitobj.resid_q[0.05], fitobj.resid_q[0.95]
             fitobj.metrics = {
-                "val_rows": int(n_val), "train_rows": int(n_tr), "shrink": alpha, "w_hgb": w,
+                "val_rows": int(n_val), "train_rows": int(n_tr), "shrink": alpha, "w_hgb": w, "reliability": rel,
                 "val_hit_rate": float(hit), "val_ic": ic,
                 "val_mse_vs_zero": float(best[0] / np.mean(yvv ** 2)),
                 "band90_width_sigma": float(hi - lo), "calib_windows": round(float(n_eff), 1),
+                # how much wider the bands are than the plain empirical quantiles
+                "band_inflation": float((hi - lo) / max(fitobj.resid_q_raw[0.95] - fitobj.resid_q_raw[0.05], 1e-9)),
             }
             self.fits[h] = fitobj
         self.trained_rows = len(close)

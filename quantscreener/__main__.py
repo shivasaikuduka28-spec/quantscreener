@@ -1,4 +1,4 @@
-"""CLI: python -m quantscreener {serve|check|once|backtest|screen|report SYMBOL|validate} [--market IN|US]"""
+"""CLI: python -m quantscreener {serve|check|once|backtest|options-backtest|screen|report SYMBOL|validate} [--market IN|US]"""
 from __future__ import annotations
 
 import argparse
@@ -26,6 +26,10 @@ def main():
     vp.add_argument("--live", action="store_true", help="use each market's own index history from Yahoo instead "
                                                         "(Nifty 50, S&P 500; needs internet), plus the intraday model")
     vp.add_argument("--market", "-m", help="with --live: IN or US (default: every enabled market)")
+    op = sub.add_parser("options-backtest", help="the Nifty options desk on real NSE end-of-day option prices "
+                                                 "(downloads NSE's F&O bhavcopy archive once, then caches it)")
+    op.add_argument("--days", type=int, default=250, help="trading days to test (archive starts July 2024)")
+    op.add_argument("--json", action="store_true", help="print the full result as JSON")
     rp = sub.add_parser("report", help="analyst report for one stock (market detected from the symbol)")
     rp.add_argument("symbol")
     rp.add_argument("--market", "-m", help="IN or US")
@@ -69,6 +73,15 @@ def _command(args):
         return
     from .engine import Engine
 
+    if args.cmd == "options-backtest":
+        from .options import backtest as obt
+        eng = Engine(markets="IN")
+        d = eng.desks["IN"]
+        res = obt.run(d.index, days=args.days, log_fn=print)
+        if not res.get("error"):
+            eng.store.put("options_backtest:IN", res)
+        print(json.dumps(res, indent=2, default=str) if args.json else obt.text(res))
+        return
     eng = Engine(markets=args.market.upper() if getattr(args, "market", None) and args.cmd != "report" else None)
     if args.cmd == "report":
         d = eng.desk_for_symbol(args.symbol, args.market)

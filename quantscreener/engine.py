@@ -138,6 +138,22 @@ class MarketDesk:
             self.store.put(f"backtests:{self.m.id}", res)
         except Exception:
             log.error("%s backtests failed:\n%s", self.m.id, traceback.format_exc())
+            return
+        if self.m.has_options and self.s.options_backtest_days > 0 and not self.s.synthetic:
+            try:
+                from .options import backtest as obt
+                from .options.bhavcopy import BhavcopyArchive
+                arc = BhavcopyArchive(self.s.cache_dir or "data/cache")
+                daily = inputs["daily"]
+                arc.prefetch(obt.backtest_days(self.index, self.s.options_backtest_days, daily))  # downloads here
+                res = COMPUTE.run(obt.run, self.index, self.s.options_backtest_days, archive=arc, inputs=daily,
+                                  priority=BACKGROUND)
+                if res.get("error"):
+                    log.info("%s options backtest: %s", self.m.id, res["error"])
+                else:
+                    self.store.put(f"options_backtest:{self.m.id}", res)
+            except Exception:
+                log.error("%s options backtest failed:\n%s", self.m.id, traceback.format_exc())
 
     def _backtest_models(self, inputs: dict, data) -> dict:
         return {"index": self.index.run_backtests(inputs=inputs), "screener": self.screener.run_backtest(data=data)}
@@ -179,6 +195,15 @@ class MarketDesk:
         if pt is None:  # expiry beyond the daily path: scale the last point
             pt = path[-1]
         q = {0.05: pt["q05"], 0.25: pt["q25"], 0.5: pt["q50"], 0.75: pt["q75"], 0.95: pt["q95"]}
+        # undo the bands' coverage-safe widening: expected values need the plain
+        # (unbiased) distribution, or buying options would look better than it is
+        skill = fc["daily"].get("skill") or {}
+        h = len([d for d in self.cal.next_trading_days(now.date(), 12) if d <= exp]) or 1
+        hs = sorted(int(k) for k in skill) or [h]
+        infl = float((skill.get(min(hs, key=lambda k: abs(k - h))) or skill.get(str(min(hs, key=lambda k: abs(k - h))))
+                      or {}).get("band_inflation") or 1.0)
+        if infl > 1.0:
+            q = {k: q[0.5] + (v - q[0.5]) / infl for k, v in q.items()}
         # Re-centre on the live chain spot, then on the forward: option prices are
         # fair against S*e^(rT), so a forecast with no view must land on the
         # forward or the ranking would mistake cost-of-carry for an edge in puts.

@@ -115,6 +115,7 @@ parts = [
     "## Forecast validation on live index history (`validate --live`)", block(read("validate.txt")),
     "## One refresh cycle (`once`)", block(read("once.txt")),
     "## Backtests (`backtest`)", backtests(read("backtest.json")),
+    "## Options desk on real NSE closing prices (`options-backtest`)", block(read("options.txt"), 12000),
     "## Dashboard API on live data", block(read("api.txt")),
     "## Warnings and errors in the logs", log_lines(),
     "## Tracebacks", tracebacks(),

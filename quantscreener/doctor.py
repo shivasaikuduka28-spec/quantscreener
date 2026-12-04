@@ -164,7 +164,8 @@ def _bhavcopy(cal):
                 with zipfile.ZipFile(io.BytesIO(r.content)) as z:
                     text = z.read(z.namelist()[0]).decode("utf-8", "replace")
                 lines = text.splitlines()
-                return "ok", f"{d}: {len(lines) - 1:,} contracts; columns {lines[0][:300]}"
+                return "ok", (f"{d}: {len(lines) - 1:,} contracts ({len(r.content) / 1e6:.1f} MB zipped); "
+                              f"columns {lines[0][:300]}")
         return "fail", last
     return fn
 

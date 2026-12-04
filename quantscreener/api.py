@@ -183,6 +183,7 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
             return J({"error": f"Options cover the Nifty (India) only; the {d.m.name} side is equity-only."})
         rec = eng.store.option_trade_record(d.m.id)
         rec["open"] = eng.store.open_option_trades(d.m.id)
+        rec["backtest"] = eng.store.get(f"options_backtest:{d.m.id}")  # real NSE closing prices
         return J(rec)
 
     @app.get("/api/track-record")

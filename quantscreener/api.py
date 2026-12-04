@@ -7,13 +7,16 @@ in the MARKETS setting). /api/nifty/forecast is kept as an alias of
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import math
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .engine import DISCLAIMER, Engine, MarketDesk
@@ -54,6 +57,30 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
 
     app = FastAPI(title="QuantScreener", version="0.2.0", lifespan=lifespan)
     app.state.engine = eng
+
+    def authorized(header: str) -> bool:
+        if not header.lower().startswith("basic "):
+            return False
+        try:
+            user, _, pw = base64.b64decode(header[6:], validate=True).decode("utf-8").partition(":")
+        except (binascii.Error, UnicodeDecodeError):
+            return False
+        # compare both parts in constant time
+        return secrets.compare_digest(user.encode(), eng.s.app_username.encode()) & \
+            secrets.compare_digest(pw.encode(), eng.s.app_password.encode())
+
+    @app.middleware("http")
+    async def login(request: Request, call_next):
+        if eng.s.app_password and request.url.path != "/api/health" \
+                and not authorized(request.headers.get("authorization", "")):
+            return Response("Login required", status_code=401,
+                            headers={"WWW-Authenticate": 'Basic realm="QuantScreener", charset="UTF-8"'})
+        return await call_next(request)
+
+    @app.get("/api/health")
+    def health():
+        """Open (no login) for the host's health checks: liveness and readiness only."""
+        return {"ok": True, "ready": {m: bool(d.state.get("updated_at")) for m, d in eng.desks.items()}}
 
     def D(market: str | None) -> MarketDesk:
         try:

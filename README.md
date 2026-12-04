@@ -31,6 +31,20 @@ python -m quantscreener serve # open http://localhost:8000
 
 The first run downloads about five years of history for the indices and every stock in both screeners, then trains the models. Expect a few minutes; the first market in `MARKETS` (India by default) is ready first. After that each market refreshes every 5 minutes during its own trading hours and every 30 minutes outside them.
 
+### Run it online (your own private server)
+
+The app is a single container, so any host that runs Docker works: Railway, Render, Fly.io, or a small VPS. It needs about 330 MB of memory at peak, so a 1 GB plan is enough; 2 vCPUs make the first refresh faster.
+
+```bash
+docker build -t quantscreener .
+docker run -d --restart unless-stopped -p 8000:8000 -v qs-data:/app/data --env-file .env quantscreener
+```
+
+* **Set `APP_PASSWORD`** (and optionally `APP_USERNAME`, default `admin`) before it goes on the internet. The browser then asks for them on every page and API route. Serve it over HTTPS, as all the platforms above do by default, because the browser sends the password with each request.
+* **Keep `/app/data` on a persistent volume.** The forecast log behind the track record, alerts and analyst reports live there.
+* **Put your other settings in environment variables**, for example `XAI_API_KEY` and `NTFY_TOPIC`. Hosting platforms set `PORT` themselves, and the app follows it.
+* **Point the platform's health check at `/api/health`.** It needs no login and reports whether each market has finished its first refresh.
+
 ### Choosing markets
 
 | Setting | Default | Meaning |
@@ -132,7 +146,7 @@ api.py       FastAPI + SSE;  web/  the dashboard
 
 ## Tests
 
-`python -m pytest` runs 32 offline tests. They cover:
+`python -m pytest` runs 33 offline tests. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
 * **Models:** features have no look-ahead; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found.
 * **Calendars:** NYSE holidays, half-days and daylight saving.
@@ -141,4 +155,5 @@ api.py       FastAPI + SSE;  web/  the dashboard
 * **Engine and API:**
   * prediction-log scoring and the compute queue's priorities;
   * a full refresh of both markets, then every API route;
-  * every forecast point falls inside its own exchange's sessions.
+  * every forecast point falls inside its own exchange's sessions;
+  * with a password set, every route except the health check needs the login.

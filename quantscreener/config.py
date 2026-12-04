@@ -81,7 +81,14 @@ class Settings(BaseSettings):
     cache_dir: str = str(ROOT / "data" / "cache")
 
     host: str = "0.0.0.0"
-    port: int = 8000
+    port: int = 8000              # hosting platforms set PORT
+
+    # --- Login --------------------------------------------------------------
+    # Set APP_PASSWORD whenever the app is reachable from the internet: every
+    # page and API route then asks for this username and password (HTTP Basic
+    # auth, so use HTTPS). /api/health stays open for the host's health checks.
+    app_username: str = "admin"
+    app_password: str = ""
 
     @property
     def synthetic(self) -> bool:

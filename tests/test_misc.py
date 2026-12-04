@@ -121,3 +121,26 @@ def test_compute_queue_runs_urgent_work_inside_long_jobs():
     assert order == ["backtest", "stock page", "IN refresh", "US refresh", "backtest-0", "backtest-1"]
     with pytest.raises(ZeroDivisionError):
         c.run(lambda: 1 / 0)
+
+
+def test_password_protects_everything_but_health():
+    import base64
+
+    from fastapi.testclient import TestClient
+
+    from quantscreener.api import create_app
+    from quantscreener.config import Settings
+    from quantscreener.engine import Engine
+
+    eng = Engine(settings=Settings(app_password="s3cret pass"), markets="IN")
+    with TestClient(create_app(eng, start_loop=False)) as c:
+        assert c.get("/api/health").json() == {"ok": True, "ready": {"IN": False}}
+        r = c.get("/")
+        assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Basic")
+        assert c.get("/api/markets").status_code == 401
+        good = base64.b64encode(b"admin:s3cret pass").decode()
+        bad = base64.b64encode(b"admin:wrong").decode()
+        assert c.get("/api/markets", headers={"Authorization": f"Basic {bad}"}).status_code == 401
+        assert c.get("/api/markets", headers={"Authorization": "Basic %%%"}).status_code == 401
+        assert c.get("/api/markets", headers={"Authorization": f"Basic {good}"}).status_code == 200
+        assert c.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200

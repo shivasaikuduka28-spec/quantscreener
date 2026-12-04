@@ -3,7 +3,7 @@ payload); the key (prefixed with the market id) plus a cooldown prevents the
 same alert from repeating."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from .data import events
 from .data.base import now_ist
@@ -118,44 +118,51 @@ def _whole(x: float | None, cur: str = "₹") -> str:
     return "n/a" if x is None else f"{'−' if x < 0 else ''}{cur}{abs(x):,.0f}"
 
 
-def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now) -> list[tuple]:
+def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now, force: bool = False) -> list[tuple]:
     """The morning brief: one push per trading day, from an hour before the
-    open until 30 minutes after it, summing up the day ahead."""
-    if m is None or not getattr(s, "alert_morning_brief", True):
+    open until 30 minutes after it, summing up the session ahead. `force`
+    builds it at any time (the `once` command prints it); after the close it
+    is about the next session."""
+    if m is None or not (force or getattr(s, "alert_morning_brief", True)):
         return []
     cal = m.cal
-    if not cal.is_trading_day(now.date()):
-        return []
-    opens = datetime.combine(now.date(), cal.open, cal.tz)
-    if not (-timedelta(minutes=30) <= opens - now <= timedelta(hours=1)):
-        return []
+    if not force:
+        opens = datetime.combine(now.date(), cal.open, cal.tz)
+        if not cal.is_trading_day(now.date()) or not (-timedelta(minutes=30) <= opens - now <= timedelta(hours=1)):
+            return []
     fc = state.get("forecast") or {}
     rows = (fc.get("headline") or {}).get("rows") or []
     if not rows:
         return []
-    r, cur = rows[0], m.currency_symbol
-    name = m.index_name
+    r = rows[0]  # the next close: today's before and during the session
+    day = date.fromisoformat(r["date"])
+    today = day == now.date()
     lines = [f"Close: median {r['median']:,.0f} ({_pct(r['median_change_pct'], 2)}), 90% range "
              f"{r['low90']:,.0f}-{r['high90']:,.0f}. P(up) {100 * r['p_up']:.0f}%."]
-    cues = [c for c in state.get("cues") or [] if c.get("change_pct") is not None
-            and c.get("name") not in (m.index_name, m.vix_name)]
-    if cues:
-        top = sorted(cues, key=lambda c: -abs(c["change_pct"]))[:4]
-        lines.append("Overnight: " + ", ".join(f"{c['name']} {_pct(c['change_pct'])}" for c in top) + ".")
-    vix = next((c for c in state.get("cues") or [] if c.get("name") == m.vix_name), None)
-    if vix and vix.get("price"):
-        lines[-1] += f" {m.vix_name} {vix['price']:.1f}."
+    cues = state.get("cues") or []
+    # overseas markets, rates, currencies and commodities: what moved while this market was shut
+    overseas = [c for c in cues if c.get("name") in m.global_cues and c.get("change_pct") is not None]
+    vix = next((c for c in cues if c.get("name") == m.vix_name and c.get("price")), None)
+    parts = []
+    if overseas:
+        top = sorted(overseas, key=lambda c: -abs(c["change_pct"]))[:4]
+        parts.append("Overnight: " + ", ".join(f"{c['name']} {_pct(c['change_pct'])}" for c in top) + ".")
+    if vix:
+        parts.append(f"{m.vix_name} {vix['price']:.1f}.")
+    if parts:
+        lines.append(" ".join(parts))
     fl = (state.get("flows") or {}) if m.id == "IN" else {}  # FII/DII flows are an NSE series
     if fl.get("fii_net") is not None:
         def cr(x):
-            return f"{'−' if x < 0 else '+'}{abs(x):,.0f} cr"
+            return f"{_signed(x, 0)[0]}{abs(x):,.0f} cr"
         lines.append(f"FII {cr(fl['fii_net'])}, DII {cr(fl.get('dii_net') or 0.0)} ({fl.get('date')}).")
-    # since the last close: what already landed overnight and what is still to come today
-    today = events.session_events(cal, now.date(), m.id)
-    if today:
-        lines.append("Events for today's session: " + "; ".join(
-            f"{e.name} {e.when.astimezone(cal.tz):%H:%M}" + (" (already out)" if e.when <= now else "")
-            for e in today) + ".")
+    # everything since the previous close: what already landed and what is still to come
+    evs = events.session_events(cal, day, m.id)
+    if evs:
+        label = "today's session" if today else f"the {day:%a %d %b} session"
+        lines.append(f"Events for {label}: " + "; ".join(
+            f"{e.name} {e.when.astimezone(cal.tz):{'%H:%M' if e.when.astimezone(cal.tz).date() == now.date() else '%a %H:%M'}}"
+            + (" (already out)" if e.when <= now else "") for e in evs) + ".")
     opt = state.get("options") or {}
     desk = opt.get("desk") or {}
     if opt.get("strategies") and desk:
@@ -163,9 +170,10 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now)
         away = "today" if n == 0 else f"{n} session{'' if n == 1 else 's'} away"
         if desk.get("active"):
             b = opt["strategies"][0]
+            ctx = _desk_context(desk)
             lines.append(f"Options, expiry {exp} ({away}): top pick {b['name']}, "
-                         f"EV {_whole(b['expected_pnl_per_lot'])}/lot, POP {100 * b['prob_profit']:.0f}%. "
-                         + _desk_context(desk))
+                         f"EV {_whole(b['expected_pnl_per_lot'])}/lot, POP {100 * b['prob_profit']:.0f}%." +
+                         (" " + ctx if ctx else ""))
         else:
             lines.append(f"Options: the desk waits (expiry {exp} is {away}; it trades expiries "
                          f"1-{desk.get('max_sessions')} sessions away).")
@@ -177,9 +185,10 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now)
         sc = sent.get("score", 0.0)
         tone = "positive" if sc > 0.1 else "negative" if sc < -0.1 else "neutral"
         lines.append(f"News tone {tone} ({_signed(sc, 2)}, {sent['n']} headlines).")
-    title = f"{name} today: {r['low50']:,.0f}-{r['high50']:,.0f} likely (50% range)"
+    title = (f"{m.index_name} {'today' if today else f'on {day:%a %d %b}'}: "
+             f"{r['low50']:,.0f}-{r['high50']:,.0f} likely (50% range)")
     return [(f"{m.id}:brief:{now.date().isoformat()}", "brief", title, "\n".join(lines), "default",
-             {"market": m.id, "date": now.date().isoformat()})]
+             {"market": m.id, "date": now.date().isoformat(), "session": day.isoformat()})]
 
 
 def news_alerts(news: dict, s, m=None) -> list[tuple]:

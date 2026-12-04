@@ -61,7 +61,7 @@ Synthetic mode generates a realistic fake market for each country, with volatili
 ```bash
 python -m quantscreener check             # test every data source and alert channel from this machine
 python -m quantscreener check --test-alert  # ...and send a test alert to your phone
-python -m quantscreener once              # one refresh per market: index headline (+ Nifty options)
+python -m quantscreener once              # one refresh per market: forecast, Nifty options, events ahead, morning brief
 python -m quantscreener once -m US        # just the US
 python -m quantscreener screen -m IN      # top of the India screener
 python -m quantscreener backtest          # walk-forward backtests (JSON), every market
@@ -107,7 +107,7 @@ Alerts look like this (illustrative numbers):
 
 US alerts read the same in dollars. When results are due inside the holding window, the alert adds "Results due in N sessions … expect a gap". Price-based alerts are only sent while that market is open or in the hour before it opens; news alerts go out at any time.
 
-The morning brief arrives once a trading day per market, between an hour before the open and half an hour after it (`ALERT_MORNING_BRIEF=false` turns it off). Illustrative numbers:
+The morning brief arrives once a trading day per market, between an hour before the open and half an hour after it (`ALERT_MORNING_BRIEF=false` turns it off); `python -m quantscreener once` prints it at any time, for the next session once the market has closed. Illustrative numbers:
 > **Nifty 50 today: 26,100-26,400 likely (50% range)**
 > Close: median 26,250 (+0.21%), 90% range 25,900-26,600. P(up) 55%.
 > Overnight: Nasdaq −1.6%, S&P 500 −1.2%, Crude oil +0.4%. India VIX 13.4.
@@ -303,7 +303,7 @@ What this shows:
 
 GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second workflow, **Live data check** (`.github/workflows/live-check.yml`), runs the whole app against live market data on a GitHub runner: `check`, `validate --live`, a refresh cycle, the backtests, the options backtest on NSE's option files and every API route. It runs after every push and attaches the results to the commit as a check run called "Live data report" (the commit's checks on GitHub). Start it by hand from the Actions tab with "Run workflow".
 
-`python -m pytest` runs 85 offline tests in one to three minutes. They cover:
+`python -m pytest` runs 86 offline tests in one to three minutes. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
 * **Models:** features have no look-ahead, overseas cues included; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found; the small-sample correction widens tails backed by few independent windows.
 * **Intraday volatility:** the session model learns a planted overnight share and the intraday U-shape; the band to today's close leaves out the overnight gap and tomorrow's includes it; the walk-forward today-close test scores exactly the path the dashboard draws.

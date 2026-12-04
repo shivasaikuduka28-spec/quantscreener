@@ -109,6 +109,13 @@ def _command(args):
             top = (d.screener.last or {}).get("rows", [])[:5]
             if top:
                 print(f"Top {d.m.universe_name}: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in top))
+            evs = fc.get("events") or []
+            print("Events ahead: " + ("; ".join(f"{e['name']} {e['when']} (moves the {e['session']} close)" for e in evs)
+                                      if evs else "none on file in the next 10 sessions"))
+            from . import alerts as rules
+            b = rules.brief_alerts(st, d.screener.last, d.news.snapshot(), d.s, d.m, d.cal.now(), force=True)
+            if b:
+                print(f"\nMorning brief as it would read now:\n{b[0][2]}\n{b[0][3]}")
         elif args.cmd == "backtest":
             print(json.dumps({"market": mid, "index": d.index.run_backtests(), "screener": {
                 k: v for k, v in d.screener.run_backtest().items() if k != "equity_curve"}}, indent=2, default=str))

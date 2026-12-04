@@ -1,0 +1,74 @@
+# Runs the app against live market data on a GitHub-hosted runner (a US data
+# centre with open internet) and publishes the results as a check run named
+# "Live data report" on the commit. Start it from the Actions tab ("Run
+# workflow") or push to the development branch. NSE's website usually blocks
+# data-centre addresses, so the NSE rows are expected to fail here; everything
+# else should pass.
+name: Live data check
+
+on:
+  push:
+    branches: [claude/nifty-realtime-predictions-vjelz2]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: live-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DATA_MODE: live
+      DB_PATH: ${{ github.workspace }}/run/quantscreener.db
+      CACHE_DIR: ${{ github.workspace }}/run/cache
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt && mkdir -p out run
+
+      - name: Check every data source
+        continue-on-error: true
+        timeout-minutes: 6
+        run: python -m quantscreener check --stream-seconds 60 > out/check.txt 2> out/check.log
+
+      - name: Validate the forecasts on live index history
+        continue-on-error: true
+        timeout-minutes: 25
+        run: python -m quantscreener validate --live > out/validate.txt 2> out/validate.log
+
+      - name: Run one refresh cycle
+        continue-on-error: true
+        timeout-minutes: 20
+        run: python -m quantscreener once > out/once.txt 2> out/once.log
+
+      - name: Backtest the index models and the screener
+        continue-on-error: true
+        timeout-minutes: 25
+        run: python -m quantscreener backtest > out/backtest.json 2> out/backtest.log
+
+      - name: Serve the dashboard and call its API
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          APP_PASSWORD: ci-check
+        run: python .github/scripts/api_smoke.py > out/api.txt 2> out/api.log
+
+      - name: Publish the report
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/report.py out > out/report.md
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+          python .github/scripts/publish_check.py out/report.md

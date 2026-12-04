@@ -1,0 +1,23 @@
+"""CI helper: attach a Markdown report to the commit as a check run, so it can be
+read through the GitHub API (and in the commit's Checks tab)."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.request
+
+text = open(sys.argv[1], encoding="utf-8").read()
+LIMIT = 65000  # GitHub's cap per output field is 65,535 characters
+output = {"title": "Live data report", "summary": text[:LIMIT]}
+if len(text) > LIMIT:
+    output["text"] = text[LIMIT:2 * LIMIT]
+body = {"name": "Live data report", "head_sha": os.environ["GITHUB_SHA"], "status": "completed",
+        "conclusion": "neutral", "output": output}
+req = urllib.request.Request(
+    f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/check-runs",
+    data=json.dumps(body).encode(), method="POST",
+    headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json",
+             "X-GitHub-Api-Version": "2022-11-28"})
+with urllib.request.urlopen(req, timeout=30) as r:
+    print(r.status, json.load(r).get("html_url"))

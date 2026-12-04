@@ -31,6 +31,8 @@ HINTS = {
     "news": "No news feed answered from this network, so headlines, news sentiment and news alerts are off.",
     "llm": "An LLM key did not work. The app runs without it (no AI notes); fix the key in .env.",
     "alerts": "A notification channel failed; check its settings in .env.",
+    "calendar": "A hand-kept calendar is running out; the detail line says which file to update and where "
+                "the official dates come from.",
     "security": "APP_PASSWORD is empty, so anyone who can reach this server can open the dashboard. "
                 "Set it in .env before exposing the app to the internet.",
 }
@@ -289,6 +291,13 @@ def run(settings=None, markets=None, stream_seconds: float = 30.0, test_alert: b
     c.probe("llm", "Grok (xAI)", _grok(s) if s.xai_api_key else lambda: ("off", "XAI_API_KEY not set"))
     c.probe("llm", "Claude (Anthropic)", _claude(s) if s.anthropic_api_key else lambda: ("off", "ANTHROPIC_API_KEY not set"))
     c.probe("alerts", "Phone alerts", _alerts(s, test_alert))
+    # dates that are typed in by hand and need a yearly update
+    from .data import events
+    from .data.base import nse_holidays_on_file, now_ist
+    today = now_ist().date()
+    if "IN" in ms:
+        c.probe("calendar", "NSE holidays on file", lambda: nse_holidays_on_file(today))
+    c.probe("calendar", "Scheduled events on file", lambda: events.coverage(today))
     c.probe("security", "Dashboard password",
             lambda: ("ok", "APP_PASSWORD is set") if s.app_password else ("warn", "APP_PASSWORD is empty"))
 
@@ -298,7 +307,7 @@ def run(settings=None, markets=None, stream_seconds: float = 30.0, test_alert: b
         groups = []
         for r in c.rows:
             g = "yahoo" if r["group"] in ms else r["group"]
-            needs = r["status"] == "fail" or (g == "security" and r["status"] == "warn")
+            needs = r["status"] == "fail" or (g in ("security", "calendar") and r["status"] == "warn")
             if needs and g in HINTS and g not in groups:
                 groups.append(g)
         nse_ok = any(r["group"] == "upstox" and r["status"] == "ok" for r in c.rows)

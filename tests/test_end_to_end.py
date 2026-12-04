@@ -52,12 +52,20 @@ def test_forecast_shape(client, mid):
     for pt in p:
         d = datetime.fromtimestamp(pt["t"], cal.tz)
         assert cal.is_trading_day(d.date()) and d.time() == cal.close_time(d.date())
+    # scheduled events ahead, each with the session whose close it moves first
+    assert isinstance(fc["events"], list)
+    for e in fc["events"]:
+        assert cal.is_trading_day(date.fromisoformat(e["session"])) and e["name"] and e["when"]
+        assert mid == "IN" or e["region"] == "US"
 
 
 def test_nifty_alias_and_options_are_india_only(client):
     assert client.get("/api/nifty/forecast").json()["market"] == "IN"
     o = client.get("/api/options").json()
     assert o["summary"]["max_pain"] and o["strategies"] and o["lot_size"] == 65
+    dk = o["desk"]  # the desk's rule, and the events before this expiry
+    assert dk["max_sessions"] == 2 and dk["active"] == (1 <= dk["sessions_to_expiry"] <= 2)
+    assert isinstance(dk["events"], list)
     assert "India" in client.get("/api/options?market=US").json()["error"]
     ot = client.get("/api/option-trades").json()  # paper trades of the top strategy
     assert ot["summary"]["open"] == len(ot["open"]) and all(t["expiry"] >= t["entry_date"] for t in ot["open"])

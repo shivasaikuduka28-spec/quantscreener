@@ -14,9 +14,10 @@ Real-time index forecasts, options analytics (India) and equity research for the
 
 * **Index forecast, refreshed every 5 minutes.** A live chart shows the rest of today on 5-minute bars and the next 10 sessions, each with a median path and 50% / 90% probability bands. Headline numbers: **today's close, tomorrow's close, next week**, each with P(up).
 * **Options desk (India).** The live NSE option chain gives PCR, max pain, OI support and resistance, ATM IV and the implied move. Nine strategies are then ranked by **expected P&L per lot** under the model's forecast for expiry day, priced with live premiums. The ranking is backtested on a year of **real NSE closing option prices** (the exchange's daily F&O files). The paper desk trades only expiries 1–2 sessions away: the forecast's direction skill is real only that close in, and entries further out lost money in the backtest.
+* **Scheduled events.** RBI and Fed rate decisions, US inflation (CPI) and jobs reports, and India's Union Budget, from the official calendars. The forecast tiles and the daily path flag the sessions they land in, and the options desk lists those before expiry: option prices include them, the forecast's range does not.
 * **Equity screener (both markets).** Every stock gets a 0–100 score from value (fair value vs price), quality, momentum and a machine-learned 10/15-day return forecast. It also gets an entry zone, target, stop and reward-to-risk ratio, and a flag when **results (earnings) fall inside the 10–15 session holding window**. Click a stock for fundamentals, a 15-session forecast cone and an **LLM-written analyst report**.
 * **News engine.** Each market's feeds are scored for sentiment and impact and matched to stocks (US matching also understands `$TICKER` and `NASDAQ:TICKER`). A finance lexicon works with no key; with an xAI key, Grok scores headlines and writes a live market brief using web and X search.
-* **Push alerts.** Undervalued buy setups, big forecast moves for the Nifty or the S&P 500, positive-EV Nifty option trades and high-impact news go to your phone (ntfy or Telegram), email, a webhook and the browser. Each alert names its market.
+* **Push alerts.** A **morning brief** for each market in the hour before the open: today's likely range, the overnight moves, FII/DII flows, the day's scheduled events, the options desk's pick (or why it is waiting) and the screener's top names. During the day: undervalued buy setups, big forecast moves for the Nifty or the S&P 500, positive-EV Nifty option trades (only for the expiries the desk trades, with its backtest record) and high-impact news. They go to your phone (ntfy or Telegram), email, a webhook and the browser, and each names its market.
 * **Backtests and a live track record.** Walk-forward backtests for every model in each market, the options desk on a year of real NSE option prices, and classic momentum and low-volatility rules as a yardstick for the screener. Every forecast the app makes is logged and scored against what actually happened. Two paper-trading ledgers show whether the advice makes money:
   * every screener buy signal is entered at its price and closed at its target, stop or after 10 sessions, net of costs, against the index;
   * the options desk's top Nifty strategy is entered once a day while the weekly expiry is 1–2 sessions away (after 10:00 IST, only if its expected value survives slippage), held to expiry and settled at the Nifty close, net of costs.
@@ -106,6 +107,16 @@ Alerts look like this (illustrative numbers):
 
 US alerts read the same in dollars. When results are due inside the holding window, the alert adds "Results due in N sessions … expect a gap". Price-based alerts are only sent while that market is open or in the hour before it opens; news alerts go out at any time.
 
+The morning brief arrives once a trading day per market, between an hour before the open and half an hour after it (`ALERT_MORNING_BRIEF=false` turns it off). Illustrative numbers:
+> **Nifty 50 today: 26,100-26,400 likely (50% range)**
+> Close: median 26,250 (+0.21%), 90% range 25,900-26,600. P(up) 55%.
+> Overnight: Nasdaq −1.6%, S&P 500 −1.2%, Crude oil +0.4%. India VIX 13.4.
+> FII −1,235 cr, DII +2,346 cr (03-Dec-2026).
+> Events for today's session: RBI policy decision 10:00.
+> Options, expiry 2026-12-08 (2 sessions away): top pick Bull put spread, EV ₹400/lot, POP 70%. Backtest (103 trades on real NSE prices): made ₹650 a trade vs ₹1,090 expected, t +0.9 (below 2: could be luck).
+> Screener: TCS 81, INFY 72.
+> News tone negative (−0.18, 42 headlines).
+
 ## Deploy
 
 Two facts decide where to run it:
@@ -177,6 +188,7 @@ Generating a new token revokes the old one. If Upstox fails, the app falls back 
 markets.py   the two markets: exchange calendar, index, VIX, currency, costs, universe, cues
 data/        live (Yahoo + NSE + Upstox) and synthetic providers; NSE and NYSE calendars (holidays, half-days, DST)
              cache.py   request throttle and disk cache;  stream.py  Yahoo real-time quotes;  upstox.py  option chain
+             events.py  rate decisions, inflation and jobs reports, the Budget: when each lands and which close it moves
 universe.py  Nifty 50 and US large-cap lists, index and cue symbols
 features.py  technical/vol/VIX/global-cue features (strictly no look-ahead; tested)
 models/      forecaster.py   multi-horizon probabilistic forecaster
@@ -265,6 +277,8 @@ What this shows:
 * **No options rule has proved an edge.** Restricting the desk to expiries 1-2 sessions out (where the forecast's skill is, and how you trade) turned −4.0% into +8.4% on capital at risk. That restriction was chosen after seeing this backtest, and its t of +0.9 is well within luck: |t| above about 2 would be needed. The desk's expected P&L also ran ahead of what it made (₹1,090 a trade expected, ₹650 made). Bearish structures won this year and bullish ones lost; that is how the Nifty moved, not anything the model knew. Paper-trade it and watch the live ledger before risking money.
 * **The ML stock ranking has shown no skill:** its picks beat the universe's median stock 49-51% of the time. Plain 12-1 momentum did better in both markets and beat the equal-weight universe on return but not on risk-adjusted return, over 35 months of a survivorship-biased universe (see the limitations below). In the screener's score the ML leg gets its 30% weight only in proportion to its validated skill (the Screener tab shows how much it is using), so momentum, value and quality always carry at least 70% of it.
 
+**Scheduled events.** Each event is stored at the moment its news lands, in its own time zone, and moves the first close after that moment in each market. A US report at 08:30 New York time moves that day's S&P 500 close and the next Nifty close, because the NSE has already shut; a Fed decision at 14:00 New York time lands at 00:30 IST, before the next Nifty session. The Nifty answers to the Fed and US data as well as the RBI and the Budget; the S&P 500 only to US events. The forecast does not model the events: its bands come from ordinary days, so on an event day the real range can be wider. Option prices do include them (implied volatility rises before a big announcement), which is why the options desk names the events before expiry: a forecast range narrower than the implied one is expected then, not an edge. The dates come from the Fed's FOMC calendar, the BLS release schedule and the RBI's MPC schedule, and need a yearly update in `quantscreener/data/events.py`. `check` warns three weeks before a list runs out.
+
 **Options (India).** The forecast distribution for expiry-day close is centred on the market forward, so a forecast with no view produces ≈₹0 EV for every strategy. The test suite checks this to within 1% of premium. Strategy payoffs are then integrated over that distribution using live chain premiums and costs. A positive EV therefore means the model disagrees with the market, usually on volatility (forecast range narrower or wider than implied), sometimes on direction. It does not mean the model is right: in the backtest below the desk's expected P&L ran well ahead of what it made.
 
 **Options backtest on real prices.** NSE publishes every F&O contract's closing price each day (the UDiFF bhavcopy, since July 2024). `python -m quantscreener options-backtest` downloads a year of them (1–2 MB a day, cached) and replays the desk. Each day a model trained only on data up to that close ranks the strategies for the next weekly expiry against that day's real closing premiums. The top pick is held to expiry and settled at the Nifty close, after slippage and costs. Every strategy is also settled every day, so the desk can be compared with simply trading one strategy. The t-statistics count expiries, not trades, because positions that settle on the same expiry share one outcome. The app reruns it once a day and shows it on the Options tab.
@@ -281,14 +295,15 @@ What this shows:
 * Fundamentals from Yahoo are current snapshots, so value and quality factors can't be backtested without look-ahead bias. Only the price/ML component is backtested.
 * The US screener covers 86 large caps, not the whole S&P 500, to keep refreshes quick and the free data sources unthrottled. Set `US_UNIVERSE` to your own list.
 * US options are deliberately not covered.
-* NYSE holidays and half-days come from the exchange's rules, so they need no upkeep unless the exchange adds a special closure (add it to `NYSE_SPECIAL_CLOSURES` in `data/base.py`). NSE holidays and the Nifty lot size change every year: update `NSE_HOLIDAYS` and `NIFTY_LOT_SIZE` (in `.env`) from NSE circulars.
+* NYSE holidays and half-days come from the exchange's rules, so they need no upkeep unless the exchange adds a special closure (add it to `NYSE_SPECIAL_CLOSURES` in `data/base.py`). NSE holidays and the Nifty lot size change every year: update `NSE_HOLIDAYS` and `NIFTY_LOT_SIZE` (in `.env`) from NSE circulars. NSE's 2027 holiday list was not out on 4 December 2026 (it usually comes in mid-December); until it is added, those days count as sessions, and `check` warns about it in December.
+* The scheduled events are typed in from the official calendars: Fed decisions to January 2028, US inflation and jobs reports to December 2027, RBI decisions to February 2027 (the RBI publishes its 2027-28 schedule around the end of March) and the 2027 Budget. The forecast does not model them; it only flags them.
 * The app **does not place orders**. Automated execution needs broker integration, risk limits and human sign-off. Build it only after the live track record has earned it.
 
 ## Tests
 
 GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second workflow, **Live data check** (`.github/workflows/live-check.yml`), runs the whole app against live market data on a GitHub runner: `check`, `validate --live`, a refresh cycle, the backtests, the options backtest on NSE's option files and every API route. It runs after every push and attaches the results to the commit as a check run called "Live data report" (the commit's checks on GitHub). Start it by hand from the Actions tab with "Run workflow".
 
-`python -m pytest` runs 73 offline tests in one to three minutes. They cover:
+`python -m pytest` runs 85 offline tests in one to three minutes. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
 * **Models:** features have no look-ahead, overseas cues included; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found; the small-sample correction widens tails backed by few independent windows.
 * **Intraday volatility:** the session model learns a planted overnight share and the intraday U-shape; the band to today's close leaves out the overnight gap and tomorrow's includes it; the walk-forward today-close test scores exactly the path the dashboard draws.
@@ -297,6 +312,7 @@ GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second
 * **Real data:** on real S&P 500 history (2005-2018 out of sample) the 90% band covers 87-93% of outcomes, and GARCH beats EWMA on the interval score.
 * **Calendars:** NYSE holidays, half-days and daylight saving.
 * **News:** sentiment directions and ticker matching for both markets; off-topic headlines (films, lifestyle, gadgets) are dropped.
+* **Events and alerts:** each event moves the first close after it lands (US data at 08:30 New York time moves that day's S&P 500 close and the next Nifty close; the Fed's 14:00 decision moves the next Nifty session); the morning brief goes out once a trading day in the hour before the open, marks events already out and says when the options desk is waiting; option alerts come only for the desk's expiries and carry its backtest record; `check` warns when the hand-kept dates run short.
 * **Live data:**
   * parsers checked against canned Yahoo, NSE and Upstox payloads;
   * one cached series serves every period, refreshes fetch only new bars, and a dividend re-adjustment forces a full download;

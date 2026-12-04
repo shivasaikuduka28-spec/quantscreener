@@ -26,6 +26,21 @@ NSE_HOLIDAYS = {
     # 2027 (placeholder, extend when published)
     "2027-01-26",
 }
+
+
+def nse_holidays_on_file(today: date) -> tuple[str, str]:
+    """('ok' or 'warn', detail) for the `check` command: NSE publishes the next
+    year's holidays in a December circular; until they are added here, those
+    days count as sessions (forecast paths and option expiries shift)."""
+    nxt = today.year + 1
+    n = sum(s.startswith(str(nxt)) for s in NSE_HOLIDAYS)
+    if n >= 5:
+        return "ok", f"NSE holidays on file for {today.year} and {nxt}"
+    status = "warn" if today.month == 12 else "ok"
+    return status, (f"NSE holidays for {nxt}: {n} date{'s' if n != 1 else ''} on file. Add the rest to NSE_HOLIDAYS in "
+                    "quantscreener/data/base.py once NSE's circular is out (usually mid-December)")
+
+
 # One-off NYSE closures that no rule predicts (e.g. national days of mourning).
 NYSE_SPECIAL_CLOSURES = {"2025-01-09"}
 

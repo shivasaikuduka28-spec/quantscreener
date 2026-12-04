@@ -78,6 +78,8 @@ def test_check_reports_every_source_with_advice(monkeypatch):
     assert by["Grok (xAI)"]["status"] == "off"
     assert by["Phone alerts"]["status"] == "off"
     assert by["Dashboard password"]["status"] == "warn"
+    assert by["NSE holidays on file"]["status"] in ("ok", "warn")  # warns in December until next year's list is in
+    assert by["Scheduled events on file"]["status"] in ("ok", "warn") and "Fed meetings to" in by["Scheduled events on file"]["detail"]
     text = "\n".join(lines)
     assert by["F&O bhavcopy (NSE archive)"]["status"] == "fail" and "home connection" in text
     assert "Set UPSTOX_ANALYTICS_TOKEN" in text  # the NSE failure comes with the fix

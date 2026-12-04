@@ -70,6 +70,7 @@ class Settings(BaseSettings):
                                                                           "alert_nifty_move_pct"))
     alert_news_sentiment: float = 0.6        # |sentiment| of a high-impact headline
     alert_cooldown_minutes: int = 120
+    alert_morning_brief: bool = True         # one summary push per market, in the hour before the open
 
     # --- Data sources -------------------------------------------------------
     # Yahoo Finance throttle (requests per second, shared by every thread).

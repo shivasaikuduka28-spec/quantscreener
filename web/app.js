@@ -20,6 +20,7 @@ const fmt = (x, d) => { x = num(x); if (x === null) return "–"; if (d === unde
   return x.toLocaleString(MK.locale, { minimumFractionDigits: d, maximumFractionDigits: d }); };
 const pct = (x, d = 2) => { x = num(x); return x === null ? "–" : `${x >= 0 ? "+" : ""}${x.toFixed(d)}%`; };
 const pp = (x) => { x = num(x); return x === null ? "–" : `${Math.round(100 * x)}%`; };
+const tnum = (t) => { t = num(t); return t === null ? "–" : `${t > 0 ? "+" : t < 0 ? "−" : ""}${Math.abs(t).toFixed(1)}`; }; // a t-statistic
 const cls = (x) => (num(x) === null ? "muted" : x > 0 ? "up" : x < 0 ? "down" : "muted");
 const money = (x, d = 0, cur = MK.currency_symbol) => { x = num(x); return x === null ? "–" : `${x < 0 ? "−" : ""}${cur}${fmt(Math.abs(x), d)}`; };
 const inr = (x, d = 0) => money(x, d, "₹"); // options and FII/DII flows are India-only
@@ -122,13 +123,20 @@ function ensureCharts() {
 }
 
 /* ---------------- Index forecast view ---------------- */
-function tile(el, row) {
+// a scheduled event (rate decision, inflation or jobs report, Budget): name and local time
+const evShort = (e) => { const w = String(e.when).split(" "); return `${String(e.name).replace(/ \(.*\)$/, "")} (${w[0]} ${w[w.length - 1]})`; };
+const evTag = (e) => `<span class="tag ev" title="${esc(e.name)}, ${esc(e.when)} ${esc(MK.tz_label)}"><span class="dot warn"></span>${esc(evShort(e))}</span>`;
+
+function tile(el, row, evs = []) {
   if (!row) { el.innerHTML = ""; return; }
+  // every event that lands before this close is inside the outcome, but not inside the bands
+  const before = evs.filter((e) => e.session <= row.date);
   el.innerHTML = `
     <div class="label">${esc(row.name)} · ${esc(row.date)}</div>
     <div class="value">${fmt(row.median, 0)} <span class="${cls(row.median_change_pct)}" style="font-size:14px">${pct(row.median_change_pct)}</span></div>
     <div class="meta">50%: ${fmt(row.low50, 0)}–${fmt(row.high50, 0)} · 90%: ${fmt(row.low90, 0)}–${fmt(row.high90, 0)}</div>
-    <div class="prob"><span>P(up) ${pp(row.p_up)}</span><span class="meter" role="img" aria-label="Probability up ${pp(row.p_up)}"><span style="width:${100 * row.p_up}%"></span></span></div>`;
+    <div class="prob"><span>P(up) ${pp(row.p_up)}</span><span class="meter" role="img" aria-label="Probability up ${pp(row.p_up)}"><span style="width:${100 * row.p_up}%"></span></span></div>` +
+    (before.length ? `<div class="meta ev-line" title="Scheduled events before this close. The bands do not include them; option prices do."><span class="dot warn"></span>Before this close: ${esc(before.map(evShort).join(", "))}</div>` : "");
 }
 
 function renderIndex(fc, cues, flows, news) {
@@ -138,7 +146,8 @@ function renderIndex(fc, cues, flows, news) {
   $("spot-delta").textContent = spotCue ? pct(spotCue.change_pct) : ""; $("spot-delta").className = `delta ${cls(spotCue?.change_pct)}`;
   $("spot-meta").textContent = `Last bar ${when(fc.last_bar)} ${MK.tz_label}`;
   const rows = fc.headline?.rows || [];
-  ["h0", "h1", "h2"].forEach((id, i) => tile($(id), rows[i]));
+  const evs = fc.events || [];
+  ["h0", "h1", "h2"].forEach((id, i) => tile($(id), rows[i], evs));
 
   if (fc.intraday) {
     const cand = fc.intraday.history.map((b) => ({ time: shift(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
@@ -153,7 +162,7 @@ function renderIndex(fc, cues, flows, news) {
     fitOnce(charts.daily, $("chart-daily"));
     const spot = fc.spot || fc.daily.base_close;
     $("tbl-path").innerHTML = `<thead><tr><th>Session</th><th>Median</th><th>Change</th><th>50% band</th><th>90% band</th><th>P(up)</th></tr></thead><tbody>` +
-      fc.daily.path.map((p) => `<tr><td>${esc(p.date)}${p.label ? ` <span class="muted">(${esc(p.label)})</span>` : ""}</td><td>${fmt(p.q50, 0)}</td>
+      fc.daily.path.map((p) => `<tr><td>${esc(p.date)}${p.label ? ` <span class="muted">(${esc(p.label)})</span>` : ""}${evs.filter((e) => e.session === p.date).map((e) => `<br>${evTag(e)}`).join("")}</td><td>${fmt(p.q50, 0)}</td>
         <td class="${cls(p.q50 - spot)}">${pct(100 * (p.q50 / spot - 1))}</td><td>${fmt(p.q25, 0)}–${fmt(p.q75, 0)}</td>
         <td>${fmt(p.q05, 0)}–${fmt(p.q95, 0)}</td><td>${pp(p.p_up)}</td></tr>`).join("") + "</tbody>";
   }
@@ -192,8 +201,12 @@ function renderOptions(o) {
     t("Max pain", fmt(s.max_pain, 0), `ATM ${fmt(s.atm_strike, 0)} · straddle ${fmt(s.atm_straddle, 1)}`) +
     t("Expected move to expiry", `±${fmt(o.implied_sd_points, 0)}`, `Implied (ATM IV ${pp(s.atm_iv)}) vs model ±${fmt(o.model_sd_points, 0)}`);
   const dk = o.desk || {};
-  const deskNote = dk.max_sessions ? (dk.active ? ` The paper desk trades this expiry (${dk.sessions_to_expiry} session${dk.sessions_to_expiry === 1 ? "" : "s"} away).`
-    : ` The paper desk is waiting: it trades only expiries 1-${dk.max_sessions} sessions away (this one: ${dk.sessions_to_expiry}).`) : "";
+  const bt = dk.backtest || {};
+  const deskNote = (dk.max_sessions ? (dk.active ? ` The paper desk trades this expiry (${dk.sessions_to_expiry} session${dk.sessions_to_expiry === 1 ? "" : "s"} away).`
+    : ` The paper desk is waiting: it trades only expiries 1-${dk.max_sessions} sessions away (this one: ${dk.sessions_to_expiry}).`) : "") +
+    (bt.trades ? ` In the backtest on real NSE prices (${bt.trades} trades, ${bt.start} to ${bt.end}) the desk made ${inr(bt.avg_realised)} a trade vs ${inr(bt.avg_expected)} expected,` +
+      ` ${pct(bt.return_on_risk == null ? null : 100 * bt.return_on_risk, 1)} on risk, t ${tnum(bt.t_stat)}${bt.t_stat != null && Math.abs(bt.t_stat) < 2 ? " (below 2: could be luck)" : ""}.` : "") +
+    ((dk.events || []).length ? ` Before expiry: ${dk.events.map((e) => `${e.name} (${e.when} ${MK.tz_label})`).join("; ")}. Option prices include these events; the forecast's range does not.` : "");
   $("opt-sub").textContent = `${o.vol_view}. Forecast median at expiry ${fmt(o.forecast_median, 0)}. Lot size ${o.lot_size}.${deskNote} ` +
     `Support (put OI): ${s.support.map((x) => fmt(x.strike, 0)).join(", ")} · Resistance (call OI): ${s.resistance.map((x) => fmt(x.strike, 0)).join(", ")}.`;
   $("tbl-strats").innerHTML = `<thead><tr><th>Strategy</th><th class="l">View</th><th class="l">Legs</th><th>Net premium / lot</th><th>Expected P&amp;L / lot</th>
@@ -453,7 +466,7 @@ function renderOptionBacktest(bt) {
     `against that day's closing premiums, using only what its model knew at the close; positions are held to expiry and settled at the Nifty close, ` +
     `after slippage and ₹${bt.cost_per_leg} per leg. The live desk trades only expiries 1-${n} sessions away. ` +
     `t is the average divided by its standard error, counting expiries rather than trades: below about 2 the result could well be luck.`;
-  const tcell = (t) => t == null ? "–" : `<span class="${Math.abs(t) >= 2 ? cls(t) : "muted"}">${t > 0 ? "+" : t < 0 ? "−" : ""}${Math.abs(t).toFixed(1)}</span>`;
+  const tcell = (t) => t == null ? "–" : `<span class="${Math.abs(t) >= 2 ? cls(t) : "muted"}">${tnum(t)}</span>`;
   const row = (name, st, strong) => !st || !st.trades ? "" : `<tr${strong ? ' class="strong"' : ""}><td class="l">${esc(name)}</td><td>${st.trades}</td>
     <td>${pp(st.win_rate)}</td><td class="${cls(st.total_pnl)}">${money(st.total_pnl, 0)}</td><td class="${cls(st.avg_pnl)}">${money(st.avg_pnl, 0)}</td>
     <td>${money(st.worst, 0)}</td><td>${money(st.max_drawdown, 0)}</td>

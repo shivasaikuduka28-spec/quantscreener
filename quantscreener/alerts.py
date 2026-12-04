@@ -3,8 +3,9 @@ payload); the key (prefixed with the market id) plus a cooldown prevents the
 same alert from repeating."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+from .data import events
 from .data.base import now_ist
 
 SHORT = {"IN": "India", "US": "US"}
@@ -69,19 +70,116 @@ def index_alerts(fc: dict, s, m=None) -> list[tuple]:
 nifty_alerts = index_alerts  # backwards-compatible name
 
 
+def _desk_context(desk: dict, cur: str = "₹") -> str:
+    """The desk's backtest record and the events before expiry, for alerts."""
+    out = []
+    bt = desk.get("backtest") or {}
+    if bt.get("trades"):
+        t = bt.get("t_stat")
+        sig = "" if t is None else f", t {_signed(t)}" + (" (below 2: could be luck)" if abs(t) < 2 else "")
+        out.append(f"Backtest ({bt['trades']} trades on real NSE prices): made {_whole(bt.get('avg_realised'), cur)} "
+                   f"a trade vs {_whole(bt.get('avg_expected'), cur)} expected{sig}.")
+    if desk.get("events"):
+        out.append("Before expiry: " + "; ".join(f"{e['name']} {e['when']}" for e in desk["events"]) +
+                   ". Option prices include these events; the forecast's range does not.")
+    return " ".join(out)
+
+
 def options_alerts(opt: dict | None, s, m=None) -> list[tuple]:
-    """Nifty options (India only)."""
+    """Nifty options (India only): the desk's top idea, only for the expiries it
+    trades (1-2 sessions out by default)."""
     if not opt or not opt.get("strategies"):
+        return []
+    desk = opt.get("desk") or {}
+    if not desk.get("active", True):
         return []
     best = opt["strategies"][0]
     if best["expected_pnl_per_lot"] > 0 and best["prob_profit"] >= 0.6 and (best["ev_to_risk"] or 0) >= 0.1:
         legs = ", ".join(f"{l['side']} {l['strike']:.0f}{l['type']}E @ {l['premium']:.1f}" for l in best["legs"])
+        body = (f"{legs}. Model EV {_money(best['expected_pnl_per_lot'])}/lot, POP {100 * best['prob_profit']:.0f}%, "
+                f"max loss {_money(abs(best['max_loss_per_lot']))}/lot. {opt['vol_view']}.")
+        ctx = _desk_context(desk)
         return [(f"IN:opt:{opt['summary'].get('expiry')}:{best['name']}", "options",
                  f"Nifty options idea: {best['name']} ({opt['summary'].get('expiry')})",
-                 f"{legs}. Model EV {_money(best['expected_pnl_per_lot'])}/lot, POP {100 * best['prob_profit']:.0f}%, "
-                 f"max loss {_money(abs(best['max_loss_per_lot']))}/lot. {opt['vol_view']}.", "default",
-                 {"strategy": best, "market": "IN"})]
+                 body + (" " + ctx if ctx else ""), "default", {"strategy": best, "market": "IN"})]
     return []
+
+
+def _signed(x: float, d: int = 1) -> str:
+    return f"{'−' if x < 0 else '+'}{abs(x):.{d}f}"
+
+
+def _pct(x: float | None, d: int = 1) -> str:
+    return "n/a" if x is None else f"{_signed(x, d)}%"
+
+
+def _whole(x: float | None, cur: str = "₹") -> str:
+    """Money without paise or cents (option EVs, P&L per lot)."""
+    return "n/a" if x is None else f"{'−' if x < 0 else ''}{cur}{abs(x):,.0f}"
+
+
+def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now) -> list[tuple]:
+    """The morning brief: one push per trading day, from an hour before the
+    open until 30 minutes after it, summing up the day ahead."""
+    if m is None or not getattr(s, "alert_morning_brief", True):
+        return []
+    cal = m.cal
+    if not cal.is_trading_day(now.date()):
+        return []
+    opens = datetime.combine(now.date(), cal.open, cal.tz)
+    if not (-timedelta(minutes=30) <= opens - now <= timedelta(hours=1)):
+        return []
+    fc = state.get("forecast") or {}
+    rows = (fc.get("headline") or {}).get("rows") or []
+    if not rows:
+        return []
+    r, cur = rows[0], m.currency_symbol
+    name = m.index_name
+    lines = [f"Close: median {r['median']:,.0f} ({_pct(r['median_change_pct'], 2)}), 90% range "
+             f"{r['low90']:,.0f}-{r['high90']:,.0f}. P(up) {100 * r['p_up']:.0f}%."]
+    cues = [c for c in state.get("cues") or [] if c.get("change_pct") is not None
+            and c.get("name") not in (m.index_name, m.vix_name)]
+    if cues:
+        top = sorted(cues, key=lambda c: -abs(c["change_pct"]))[:4]
+        lines.append("Overnight: " + ", ".join(f"{c['name']} {_pct(c['change_pct'])}" for c in top) + ".")
+    vix = next((c for c in state.get("cues") or [] if c.get("name") == m.vix_name), None)
+    if vix and vix.get("price"):
+        lines[-1] += f" {m.vix_name} {vix['price']:.1f}."
+    fl = (state.get("flows") or {}) if m.id == "IN" else {}  # FII/DII flows are an NSE series
+    if fl.get("fii_net") is not None:
+        def cr(x):
+            return f"{'−' if x < 0 else '+'}{abs(x):,.0f} cr"
+        lines.append(f"FII {cr(fl['fii_net'])}, DII {cr(fl.get('dii_net') or 0.0)} ({fl.get('date')}).")
+    # since the last close: what already landed overnight and what is still to come today
+    today = events.session_events(cal, now.date(), m.id)
+    if today:
+        lines.append("Events for today's session: " + "; ".join(
+            f"{e.name} {e.when.astimezone(cal.tz):%H:%M}" + (" (already out)" if e.when <= now else "")
+            for e in today) + ".")
+    opt = state.get("options") or {}
+    desk = opt.get("desk") or {}
+    if opt.get("strategies") and desk:
+        exp, n = opt["summary"].get("expiry"), desk.get("sessions_to_expiry")
+        away = "today" if n == 0 else f"{n} session{'' if n == 1 else 's'} away"
+        if desk.get("active"):
+            b = opt["strategies"][0]
+            lines.append(f"Options, expiry {exp} ({away}): top pick {b['name']}, "
+                         f"EV {_whole(b['expected_pnl_per_lot'])}/lot, POP {100 * b['prob_profit']:.0f}%. "
+                         + _desk_context(desk))
+        else:
+            lines.append(f"Options: the desk waits (expiry {exp} is {away}; it trades expiries "
+                         f"1-{desk.get('max_sessions')} sessions away).")
+    picks = [x for x in (screen or {}).get("rows", []) if x.get("signal") in ("Strong buy candidate", "Buy candidate")]
+    if picks:
+        lines.append("Screener: " + ", ".join(f"{x['symbol']} {x['score']:.0f}" for x in picks[:4]) + ".")
+    sent = (news or {}).get("sentiment") or {}
+    if sent.get("n"):
+        sc = sent.get("score", 0.0)
+        tone = "positive" if sc > 0.1 else "negative" if sc < -0.1 else "neutral"
+        lines.append(f"News tone {tone} ({_signed(sc, 2)}, {sent['n']} headlines).")
+    title = f"{name} today: {r['low50']:,.0f}-{r['high50']:,.0f} likely (50% range)"
+    return [(f"{m.id}:brief:{now.date().isoformat()}", "brief", title, "\n".join(lines), "default",
+             {"market": m.id, "date": now.date().isoformat()})]
 
 
 def news_alerts(news: dict, s, m=None) -> list[tuple]:

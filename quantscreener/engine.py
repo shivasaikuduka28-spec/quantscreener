@@ -24,6 +24,7 @@ from . import alerts as rules
 from .compute import BACKGROUND, COMPUTE, INTERACTIVE, REFRESH
 from .config import get_settings
 from .data import get_provider
+from .data import events
 from .data.base import to_tz
 from .equity.screener import Screener
 from .features import daily_features
@@ -62,7 +63,9 @@ class MarketDesk:
 
     # ------------------------------------------------------------------ schedule
     def interval(self) -> int:
-        return self.s.refresh_seconds if self.cal.is_open() else self.s.offhours_refresh_seconds
+        # the hour before the open refreshes as often as the session does: the
+        # morning brief and the opening forecast should use the latest cues
+        return self.s.refresh_seconds if self._active() else self.s.offhours_refresh_seconds
 
     def due(self) -> bool:
         return time.time() - self._last["cycle"] >= self.interval()
@@ -89,6 +92,8 @@ class MarketDesk:
             screen = time.time() - self._last["screener"] > self.s.screener_refresh_seconds or self.screener.last is None
             data = self.screener.load() if screen else None
             fc = COMPUTE.run(self._models, news["sentiment"]["score"], inputs, data, priority=self.priority)
+            # scheduled events over the next sessions, each with the session whose close it moves first
+            fc["events"] = events.upcoming(self.cal, self.m.id, now)
             if screen:
                 self._last["screener"] = time.time()
             opt = self._options(fc) if self.m.has_options else None
@@ -217,7 +222,17 @@ class MarketDesk:
         # expiries are outside what its forecast and backtest cover)
         max_s = self.s.options_max_sessions or 99
         res["desk"] = {"sessions_to_expiry": sessions, "max_sessions": self.s.options_max_sessions,
-                       "active": 1 <= sessions <= max_s}
+                       "active": 1 <= sessions <= max_s,
+                       # option prices include these events; the forecast's range does not
+                       "events": [events.describe(e, self.cal.tz)
+                                  for e in events.events_between(now, self.cal.session_close(exp), self.m.id)]}
+        bt = self._safe(self.store.get, f"options_backtest:{self.m.id}")
+        if bt and not bt.get("error"):
+            d, ev = bt.get("desk") or {}, bt.get("expected_vs_realised") or {}
+            res["desk"]["backtest"] = {"trades": d.get("trades"), "return_on_risk": d.get("return_on_risk"),
+                                       "t_stat": d.get("t_stat"), "avg_expected": ev.get("avg_expected"),
+                                       "avg_realised": ev.get("avg_realised"), "start": bt.get("start"),
+                                       "end": bt.get("end")}
         res["chain"] = [r for r in chain["rows"] if abs(r["strike"] - chain["spot"]) <= 800]
         return res
 
@@ -388,9 +403,12 @@ class MarketDesk:
         if self.m.has_options and self.cal.is_open():
             cands += rules.options_alerts(opt, self.s, self.m)
         cands += rules.news_alerts(news, self.s, self.m)
-        since = (self.cal.now() - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
+        now = self.cal.now()
+        cands += rules.brief_alerts(self.state, self.screener.last, news, self.s, self.m, now)
+        since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
+        day_start = datetime.combine(now.date(), dtime(0, 0), self.cal.tz).isoformat()
         for key, kind, title, body, prio, payload in cands:
-            if self.store.recent_alert(key, since):
+            if self.store.recent_alert(key, day_start if kind == "brief" else since):  # one brief a day
                 continue
             body = body + "\n— model output, not investment advice."
             delivered = self.notifier.send(title, body, prio, tags=[kind, self.m.id.lower()], payload=payload)

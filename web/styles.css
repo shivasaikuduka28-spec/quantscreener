@@ -147,3 +147,7 @@ header button { white-space: nowrap; }
   .hero .value { font-size: 40px; }
   .drawer { padding: 14px 12px 48px; }
 }
+/* scheduled events (rate decisions, inflation and jobs reports, the Budget) */
+.tile .ev-line { margin-top: 6px; display: flex; gap: 6px; align-items: baseline; }
+.tile .ev-line .dot { width: 7px; height: 7px; flex: none; background: var(--warning); }
+.tag.ev { margin-top: 3px; font-size: 11px; white-space: nowrap; }

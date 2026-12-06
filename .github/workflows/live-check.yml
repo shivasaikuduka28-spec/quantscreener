@@ -69,12 +69,26 @@ jobs:
         timeout-minutes: 30
         run: python -m quantscreener options-backtest --days 250 > out/options.txt 2> out/options.log
 
-      - name: Serve the dashboard and call its API
+      - name: Install a browser for screenshots
+        continue-on-error: true
+        run: pip install playwright && python -m playwright install --with-deps chromium
+
+      - name: Serve the dashboard, call its API and screenshot it
         continue-on-error: true
         timeout-minutes: 20
         env:
           APP_PASSWORD: ci-check
+          SCREENSHOT_DIR: out/screenshots
         run: python .github/scripts/api_smoke.py > out/api.txt 2> out/api.log
+
+      - name: Keep the screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-screenshots
+          path: out/screenshots
+          retention-days: 14
 
       - name: Publish the report
         if: always()

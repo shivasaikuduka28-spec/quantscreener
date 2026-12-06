@@ -139,6 +139,14 @@ def main() -> int:
             code, body = get(p)
             print(f"{code} {p} ({time.time() - t:.1f}s) {summarize(p, body) if code == 200 else body[:200]!r}")
         print(f"SSE /api/stream first line: {first_event('/api/stream')}")
+        if os.environ.get("SCREENSHOT_DIR"):
+            try:
+                sys.path.insert(0, os.path.dirname(__file__))
+                from screenshots import take
+                shots = take(BASE, os.environ.get("APP_PASSWORD", ""), os.environ["SCREENSHOT_DIR"])
+                print(f"screenshots: {len(shots)} saved")
+            except Exception as e:  # screenshots are a nice-to-have
+                print(f"screenshots failed: {type(e).__name__}: {e}")
         return 0
     finally:
         proc.terminate()

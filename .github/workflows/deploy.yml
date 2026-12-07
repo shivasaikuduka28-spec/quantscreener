@@ -1,0 +1,116 @@
+# The hosted QuantScreener: GitHub runs a refresh every 10 minutes while the
+# NSE or NYSE is open (and in the hour before each opens), sends the alerts
+# that are due (the morning brief included) to the channels set as repository
+# secrets, and publishes the dashboard on GitHub Pages. The backtests rerun
+# once a day after the NSE close. The database (track record, paper trades,
+# alert history) and the price cache carry over between runs in the Actions
+# cache.
+#
+# One-time setup: Settings -> Pages -> Source: "GitHub Actions"; for phone
+# alerts, Settings -> Secrets and variables -> Actions -> NTFY_TOPIC (and/or
+# TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID, XAI_API_KEY, ANTHROPIC_API_KEY).
+# Schedules only run from the default branch.
+name: Deploy dashboard
+
+on:
+  schedule:
+    - cron: "*/10 2-10 * * 1-5"   # NSE: 07:30-16:30 IST, pre-open brief included
+    - cron: "*/10 13-21 * * 1-5"  # NYSE: 08:00-17:00 New York (winter), 09:00-18:00 (summer)
+    - cron: "45 11 * * 1-5"       # 17:15 IST, after NSE's files are out: daily backtests
+    - cron: "17 6 * * 0,6"        # weekends: keep the site and the cache alive
+  workflow_dispatch:
+    inputs:
+      backtests:
+        description: "Rerun the backtests too (takes 15-30 minutes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DATA_MODE: live
+      DB_PATH: ${{ github.workspace }}/run/quantscreener.db
+      CACHE_DIR: ${{ github.workspace }}/run/cache
+      PYTHONUNBUFFERED: "1"
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt && mkdir -p run/cache
+
+      - name: Restore the database and price cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            run/quantscreener.db
+            run/cache
+            !run/cache/bhavcopy
+          key: qs-state-${{ github.run_id }}
+          restore-keys: qs-state-
+
+      - name: Decide whether to rerun the backtests
+        id: bt
+        run: |
+          if [ "${{ github.event.schedule }}" = "45 11 * * 1-5" ] || [ "${{ inputs.backtests }}" = "true" ] \
+             || [ ! -f run/quantscreener.db ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Restore NSE's option files
+        if: steps.bt.outputs.run == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: run/cache/bhavcopy
+          key: bhavcopy-${{ github.run_id }}
+          restore-keys: bhavcopy-
+
+      - name: Refresh, send alerts and build the site
+        run: python -m quantscreener snapshot site ${{ steps.bt.outputs.run == 'true' && '--backtests' || '' }}
+
+      - name: Save the database and price cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            run/quantscreener.db
+            run/cache
+            !run/cache/bhavcopy
+          key: qs-state-${{ github.run_id }}
+
+      - name: Save NSE's option files
+        if: steps.bt.outputs.run == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: run/cache/bhavcopy
+          key: bhavcopy-${{ github.run_id }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  publish:
+    needs: refresh
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

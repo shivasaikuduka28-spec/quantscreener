@@ -67,6 +67,7 @@ python -m quantscreener screen -m IN      # top of the India screener
 python -m quantscreener backtest          # walk-forward backtests (JSON), every market
 python -m quantscreener options-backtest  # the Nifty options desk on a year of real NSE closing option prices
 python -m quantscreener report TCS        # analyst report; the market comes from the symbol
+python -m quantscreener snapshot site     # one refresh, then the dashboard as a static website in ./site
 python -m quantscreener report NVDA
 python -m quantscreener validate          # the daily model on real S&P 500 / NASDAQ history (offline, ~4 min)
 python -m quantscreener validate --live   # the same on live Nifty 50 and S&P 500 history, plus the intraday model
@@ -131,6 +132,17 @@ Two facts decide where to run it:
 | Setup time | 5 minutes | 20 minutes |
 
 **Recommendation:** start on your laptop today. Move to a VPS with an Upstox token when you want it running around the clock. Avoid free tiers that sleep when idle (Render's free plan, for example): the engine has to keep running to refresh and alert.
+
+### Free on GitHub (no server)
+
+`.github/workflows/deploy.yml` runs the app on GitHub's machines: every 10 minutes while the NSE or the NYSE is open (and in the hour before each opens), a job refreshes both markets, sends the alerts that are due (the morning brief included), and publishes the dashboard at **https://shivasaikuduka28-spec.github.io/quantscreener/**. The backtests rerun once a day after the NSE close. The database (track record, paper trades, alert history) carries over between runs in the Actions cache. NSE's website works from GitHub's machines, so the option chain needs no Upstox token.
+
+One-time setup on GitHub:
+1. **Settings → Pages → Build and deployment → Source: GitHub Actions.**
+2. For phone alerts, **Settings → Secrets and variables → Actions → New repository secret**: `NTFY_TOPIC` (your ntfy topic). Optional: `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, `XAI_API_KEY` (Grok), `ANTHROPIC_API_KEY`, `UPSTOX_ANALYTICS_TOKEN`.
+3. **Actions → Deploy dashboard → Run workflow** for the first build (about 30 minutes with the backtests); after that it runs on its own.
+
+Trade-offs: the site is public (it shows market data only) and has no password; GitHub can start scheduled jobs a few minutes late at busy times; the dashboard's Refresh, Test alert and analyst-report buttons are hidden, and stock detail pages exist for the screener's top 12 names per market. For a private, always-on app with every feature, use a VPS (below).
 
 ### On your laptop (Windows, macOS, Linux)
 
@@ -303,7 +315,7 @@ What this shows:
 
 GitHub Actions runs them on every push (`.github/workflows/tests.yml`). A second workflow, **Live data check** (`.github/workflows/live-check.yml`), runs the whole app against live market data on a GitHub runner: `check`, `validate --live`, a refresh cycle, the backtests, the options backtest on NSE's option files and every API route. It runs after every push and attaches the results to the commit as a check run called "Live data report" (the commit's checks on GitHub). Start it by hand from the Actions tab with "Run workflow".
 
-`python -m pytest` runs 86 offline tests in one to three minutes. They cover:
+`python -m pytest` runs 87 offline tests in one to three minutes. They cover:
 * **Options:** put-call parity, IV round-trips and greeks, exact breakevens, and that a fairly priced chain shows no free lunch.
 * **Models:** features have no look-ahead, overseas cues included; a random walk gets no fake edge, with about 90% band coverage; a planted signal is found; the small-sample correction widens tails backed by few independent windows.
 * **Intraday volatility:** the session model learns a planted overnight share and the intraday U-shape; the band to today's close leaves out the overnight gap and tomorrow's includes it; the walk-forward today-close test scores exactly the path the dashboard draws.

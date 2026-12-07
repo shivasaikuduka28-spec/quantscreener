@@ -287,3 +287,12 @@ def test_option_paper_trades_open_once_and_settle_at_expiry(tmp_path, monkeypatc
     sm = rec["summary"]
     assert sm["closed"] == 2 and sm["open"] == 0 and sm["win_rate"] == 0.5
     assert sm["by_strategy"]["Iron condor (~1 SD)"]["trades"] == 2
+
+
+def test_snapshot_file_names_match_the_dashboard():
+    """The published site's files are named the way web/app.js (staticPath) asks for them."""
+    from quantscreener.snapshot import file_for
+    assert file_for("/api/forecast?market=IN") == "api/forecast-IN.json"
+    assert file_for("/api/stock/BAJAJ-AUTO?market=IN") == "api/stock_BAJAJ-AUTO-IN.json"
+    assert file_for("/api/track-record?market=US") == "api/track-record-US.json"
+    assert file_for("/api/alerts") == "api/alerts.json" and file_for("/api/markets") == "api/markets.json"

@@ -30,6 +30,10 @@ def main():
                                                  "(downloads NSE's F&O bhavcopy archive once, then caches it)")
     op.add_argument("--days", type=int, default=250, help="trading days to test (archive starts July 2024)")
     op.add_argument("--json", action="store_true", help="print the full result as JSON")
+    sp = sub.add_parser("snapshot", help="refresh every market once and write the dashboard as a static website "
+                                         "(for GitHub Pages; see .github/workflows/deploy.yml)")
+    sp.add_argument("out", help="output folder, e.g. site")
+    sp.add_argument("--backtests", action="store_true", help="also rerun the daily backtests first")
     rp = sub.add_parser("report", help="analyst report for one stock (market detected from the symbol)")
     rp.add_argument("symbol")
     rp.add_argument("--market", "-m", help="IN or US")
@@ -44,6 +48,12 @@ def main():
 
         s = get_settings()
         uvicorn.run(create_app(), host=s.host, port=s.port, log_level="info")
+        return
+
+    if args.cmd == "snapshot":  # stock pages queue fits on the compute thread, so not from inside it
+        from . import snapshot
+        from .engine import Engine
+        print(json.dumps(snapshot.build(Engine(), args.out, backtests=args.backtests), indent=2))
         return
 
     from .compute import COMPUTE

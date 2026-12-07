@@ -45,8 +45,18 @@ const shift = (t) => t + tzOffset(t);
 const localDate = (t) => new Date(shift(t) * 1000).toISOString().slice(0, 10);
 const mq = (path) => `${path}${path.includes("?") ? "&" : "?"}market=${encodeURIComponent(MK.id)}`;
 
+// Static mode: the published website (GitHub Pages) reads snapshot files that a
+// scheduled job writes, e.g. /api/forecast?market=IN -> api/forecast-IN.json.
+const STATIC = document.documentElement.dataset.static === "1";
+const staticPath = (path) => {
+  const u = new URL(path, "http://x");
+  const m = u.searchParams.get("market");
+  return `api/${u.pathname.replace(/^\/api\//, "").replace(/\//g, "_")}${m ? "-" + m : ""}.json?v=${Math.floor(Date.now() / 60000)}`;
+};
+
 async function api(path, opts) {
-  const r = await fetch(path, opts);
+  if (STATIC && opts && opts.method && opts.method !== "GET") throw new Error("not available on the published site");
+  const r = await fetch(STATIC ? staticPath(path) : path, opts);
   if (!r.ok) { const e = new Error(`${r.status}`); e.status = r.status; e.body = await r.text(); throw e; }
   return r.json();
 }
@@ -318,7 +328,11 @@ async function openStock(sym) {
   $("d-title").textContent = sym; $("d-sub").textContent = "Training this stock's forecast model… (a few seconds the first time)";
   $("d-report-body").innerHTML = '<span class="muted">Not generated yet.</span>';
   let d;
-  try { d = await api(mq(`/api/stock/${encodeURIComponent(sym)}`)); } catch (e) { $("d-sub").textContent = `Failed to load: ${e.message}`; return; }
+  try { d = await api(mq(`/api/stock/${encodeURIComponent(sym)}`)); } catch (e) {
+    $("d-sub").textContent = STATIC && e.status === 404 ? "The published site has detail pages for the screener's top 12 stocks only; run the app yourself for every stock."
+      : `Failed to load: ${e.message}`;
+    return;
+  }
   if (sym !== currentSym) return; // the user opened another stock meanwhile
   if (d.error) { $("d-sub").textContent = d.error; return; }
   const f = d.fundamentals || {}, r = d.screen || {};
@@ -495,7 +509,8 @@ function renderStatus(st) {
                 dh.yahoo?.paused_seconds ? `Yahoo paused ${dh.yahoo.paused_seconds}s (rate limit)` : null,
                 dh.options?.source ? `options: ${dh.options.source}` : null].filter(Boolean).join(" · ");
   $("src-label").textContent = st.data_mode ? `Data: ${st.data_mode}${live ? " · " + live : ""}${st.llm?.grok ? " · Grok on" : ""}${st.llm?.claude ? " · Claude on" : ""}` : "";
-  $("upd-label").textContent = st.updated_at ? `Updated ${when(st.updated_at, false)} ${MK.tz_label}` + (st.next_refresh ? ` · next ${when(st.next_refresh, false)}` : "") : "";
+  $("upd-label").textContent = !st.updated_at ? "" : STATIC ? `Updated ${when(st.updated_at)} ${MK.tz_label} · refreshes every 10 min in market hours`
+    : `Updated ${when(st.updated_at, false)} ${MK.tz_label}` + (st.next_refresh ? ` · next ${when(st.next_refresh, false)}` : "");
   if (st.disclaimer) $("disclaimer").textContent = st.disclaimer;
 }
 
@@ -599,7 +614,10 @@ async function boot() {
     const want = (new URLSearchParams(location.search).get("market") || localStorage.getItem("qs.market") || r.default).toUpperCase();
     applyMarket(MARKETS.find((m) => m.id === want) || MARKETS.find((m) => m.id === r.default) || MARKETS[0]);
   } catch (e) { console.error(e); }
-  loadAll(); connectStream();
+  loadAll();
+  if (STATIC) {
+    ["btn-refresh", "btn-test", "d-report"].forEach((id) => { $(id).hidden = true; });
+  } else connectStream();
 }
 boot();
-setInterval(loadAll, 120000); // fallback in case the event stream drops
+setInterval(loadAll, STATIC ? 60000 : 120000); // the published site polls; the app's stream may drop

@@ -96,7 +96,7 @@ class LLM:
             return None
 
     # ---------------- Claude ----------------
-    def claude(self, system: str, user: str, max_tokens: int = 16000) -> str | None:
+    def claude(self, system: str, user: str, max_tokens: int = 16000, web_search: bool = False) -> str | None:
         if not self.has_claude or not self.rl.allow():
             return None
         try:
@@ -104,19 +104,28 @@ class LLM:
 
             if self._anthropic is None:
                 self._anthropic = anthropic.Anthropic(api_key=self.s.anthropic_api_key)
-            resp = self._anthropic.beta.messages.create(
-                model=self.s.anthropic_model,
-                max_tokens=max_tokens,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",  # re-route automatically if the model declines
-                output_config={"effort": "high"},
-                system=system,
-                messages=[{"role": "user", "content": user}],
-            )
+            messages = [{"role": "user", "content": user}]
+            extra = {"tools": [{"type": "web_search_20260209", "name": "web_search", "max_uses": 6}]} if web_search else {}
+            for _ in range(3):  # a long server-side search can pause the turn; resume it
+                resp = self._anthropic.beta.messages.create(
+                    model=self.s.anthropic_model,
+                    max_tokens=max_tokens,
+                    betas=["server-side-fallback-2026-07-01"],
+                    fallbacks="default",  # re-route automatically if the model declines
+                    output_config={"effort": "high"},
+                    system=system,
+                    messages=messages,
+                    **extra,
+                )
+                if resp.stop_reason != "pause_turn":
+                    break
+                messages = [messages[0], {"role": "assistant", "content": resp.content}]
             if resp.stop_reason == "refusal":
                 self.last_error = "claude: request declined"
                 return None
-            return "".join(b.text for b in resp.content if b.type == "text") or None
+            texts = [b.text for b in resp.content if b.type == "text"]
+            # with search, the answer is the last text block; earlier ones narrate the search
+            return (texts[-1] if web_search and texts else "".join(texts)) or None
         except Exception as e:
             self.last_error = f"claude: {e}"
             log.warning("Claude call failed: %s", e)

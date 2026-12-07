@@ -248,6 +248,37 @@ const COLS = [
   ["fair_value", "Fair value"], ["upside_pct", "Upside"], ["pe", "P/E"], ["pred_ret_10d", "10d forecast"], ["p_up_10d", "P(up) 10d"],
   ["entry_low", "Buy zone"], ["target_10d", "Target 10d"], ["stop_loss", "Stop"], ["reward_risk", "Reward/risk"],
 ];
+/* News check of the fair value: a recent shock and what the review found. */
+const VFLAG = { unexplained_shock: ["warn", "Shock: news not checked"], structural_hit: ["crit", "Structural hit"],
+  possible_overreaction: ["good", "Possible overreaction"] };
+const valTag = (r) => {
+  const f = VFLAG[r.valuation_flag];
+  if (f) return `<br><span class="tag ev" title="${esc(r.valuation_note || "")}"><span class="dot ${f[0] === "crit" ? "" : f[0]}" style="${f[0] === "crit" ? "background:var(--critical)" : ""}"></span>${f[1]}</span>`;
+  return r.valuation_status === "reviewed" ? `<br><span class="muted" style="font-size:11px" title="${esc(r.valuation_note || "")}">news-checked</span>` : "";
+};
+function valuationHtml(r) {
+  if (!r || r.fair_value_base === undefined) return "";
+  const legs = [["Sector P/E × EPS", r.fv_sector], ["Growth multiple × EPS", r.fv_growth],
+    [`Analyst consensus${r.n_analysts ? ` (${fmt(r.n_analysts, 0)} analysts)` : ""}, may lag news`, r.analyst_target]];
+  let h = `<div class="kv">${legs.map(([n, v]) => `<div><span>${n}</span>${v == null ? "–" : fmt(v)}</div>`).join("")}
+    <div><span>Base fair value (median, consensus counted twice)</span>${fmt(r.fair_value_base)}</div>
+    <div><span>${r.valuation_status === "reviewed" ? "After the news check" : r.valuation_status === "review_needed" ? "Used until the news is checked" : "Fair value used (no shock to check)"}</span><b>${fmt(r.fair_value)}</b> ${r.valuation_adj_pct != null ? `(${pct(r.valuation_adj_pct, 1)})` : ""}</div></div>`;
+  const sh = r.shock;
+  if (sh) h += `<p><b>Price shock:</b> ${sh.kind} of ${pct(sh.move_pct, 1)} since ${esc(sh.date)} while the market moved ${pct(sh.market_move_pct, 1)}; ` +
+    `${pct(sh.excess_pct, 1)} beyond what its beta explains (${fmt(Math.abs(sh.z), 1)}× its usual daily surprise).</p>`;
+  const v = r.review;
+  if (v) {
+    h += `<p><b>${esc(v.classification[0].toUpperCase() + v.classification.slice(1))}</b> · intrinsic value ${pct(v.intrinsic_value_impact_pct, 0)} · confidence ${pp(v.confidence)}` +
+      `${v.horizon ? ` · ${esc(v.horizon)}` : ""}${v.analyst_target_stale ? " · consensus target predates the news" : ""}</p>` +
+      `<p>${esc(v.cause)}${v.summary ? ` ${esc(v.summary)}` : ""}</p>` +
+      (v.evidence?.length ? `<ul>${v.evidence.map((e) => `<li>${esc(e.claim)}${e.source ? ` <span class="muted">(${esc(e.source)}${e.date ? ", " + esc(e.date) : ""})</span>` : ""}</li>`).join("")}</ul>` : "") +
+      (v.watch?.length ? `<p class="muted">Would change the view: ${v.watch.map(esc).join("; ")}</p>` : "") +
+      `<p class="muted">Checked by ${esc(v.by)} at ${when(v.generated_at)} ${MK.tz_label}, price then ${fmt(v.price_at_review)}.</p>`;
+  } else if (r.valuation_status === "review_needed") {
+    h += `<p class="muted">${esc(r.valuation_note)}. With an LLM key set (XAI_API_KEY or ANTHROPIC_API_KEY) the cause is looked up in the news and classified as structural, temporary or noise. Buy signals are held until then.</p>`;
+  }
+  return h;
+}
 const results = (r) => {
   if (!r.earnings_date) return '<span class="muted">–</span>';
   const n = r.earnings_in_sessions, d = new Date(r.earnings_date + "T12:00:00Z").toLocaleDateString(MK.locale, { day: "numeric", month: "short", timeZone: "UTC" });
@@ -275,7 +306,7 @@ function renderScreener(data) {
   $("tbl-screener").innerHTML = `<thead><tr>${COLS.map(([k, n, a]) => `<th class="sortable ${a || ""}" data-k="${k}">${n}${k === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr></thead><tbody>` +
     rows.map((r) => `<tr tabindex="0" data-sym="${esc(r.symbol)}">
       <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td class="l wrap">${esc(r.sector)}</td>
-      <td>${fmt(r.price)}</td><td><b>${fmt(r.score, 1)}</b></td><td class="l">${sigTag(r.signal, true)}</td><td class="l">${results(r)}</td>
+      <td>${fmt(r.price)}</td><td><b>${fmt(r.score, 1)}</b></td><td class="l">${sigTag(r.signal, true)}${valTag(r)}</td><td class="l">${results(r)}</td>
       <td>${fmt(r.score_value, 0)}</td><td>${fmt(r.score_quality, 0)}</td><td>${fmt(r.score_momentum, 0)}</td><td>${fmt(r.score_ml, 0)}</td>
       <td>${fmt(r.fair_value)}</td><td class="${cls(r.upside_pct)}">${pct(r.upside_pct, 1)}</td><td>${fmt(r.pe, 1)}</td>
       <td class="${cls(r.pred_ret_10d)}">${pct(100 * (r.pred_ret_10d ?? 0), 2)}</td><td>${pp(r.p_up_10d)}</td>
@@ -343,10 +374,10 @@ async function openStock(sym) {
   const fc10 = d.forecast?.["10"], fc15 = d.forecast?.["15"];
   $("d-tiles").innerHTML =
     t("Composite score", r.score !== undefined ? fmt(r.score, 1) : "–", r.signal ? sigTag(r.signal) : "") +
-    t("Fair value", fmt(r.fair_value), `${pct(r.upside_pct, 1)} vs price ${fmt(r.price)}`) +
+    t("Fair value", fmt(r.fair_value), `${pct(r.upside_pct, 1)} vs price ${fmt(r.price)}${r.valuation_status === "reviewed" ? " · news-checked" : r.valuation_status === "review_needed" ? " · shock not yet checked" : ""}`) +
     t("10-session forecast", fc10 ? fmt(fc10.q50) : "–", (fc10 ? `This stock's own model: 90% ${fmt(fc10.q05)}–${fmt(fc10.q95)} · P(up) ${pp(fc10.p_up)}${fc10.shrink === 0 ? " · no proven edge" : ""}` : "") +
       (r.pred_ret_10d !== undefined && r.pred_ret_10d !== null ? `<br>Screener model: ${pct(100 * r.pred_ret_10d, 2)} · P(up) ${pp(r.p_up_10d)}` : "")) +
-    t("Trade plan", r.entry_low ? `${fmt(r.entry_low)}–${fmt(r.entry_high)}` : "–", r.target_10d ? `Target ${fmt(r.target_10d)} · stop ${fmt(r.stop_loss)} · R/R ${fmt(r.reward_risk, 2)}` : "");
+    t("Trade plan", r.entry_low ? `${fmt(r.entry_low)}–${fmt(r.entry_high)}` : "–", r.target_10d ? `If long: target ${fmt(r.target_10d)} · stop ${fmt(r.stop_loss)} · R/R ${fmt(r.reward_risk, 2)}` : "");
   if (!stockChart) { stockChart = makeChart($("chart-stock"), { timeVisible: false }); bindReadout(stockChart, $("ro-stock")); }
   const cand = d.history.map((b) => ({ time: localDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
   const lastDate = cand[cand.length - 1]?.time;
@@ -359,6 +390,7 @@ async function openStock(sym) {
     ["Operating margin", f.operatingMargins, pp], ["Debt / equity", f.debtToEquity, (x) => fmt(x, 0)], ["Revenue growth", f.revenueGrowth, pp], ["Earnings growth", f.earningsGrowth, pp],
     ["Dividend yield", f.dividendYield, (x) => fmt(x, 2) + "%"], ["Beta", f.beta, (x) => fmt(x, 2)], ["Analyst target", f.targetMeanPrice, (x) => fmt(x)],
     ["Analysts", f.numberOfAnalystOpinions, (x) => fmt(x, 0)], ["52-week range", f.fiftyTwoWeekLow, () => `${fmt(f.fiftyTwoWeekLow)}–${fmt(f.fiftyTwoWeekHigh)}`]];
+  $("d-val").innerHTML = valuationHtml(r) || '<span class="muted">Not in the screener universe.</span>';
   $("d-fund").innerHTML = F.filter(([, v]) => v !== undefined && v !== null).map(([n, v, g]) => `<div><span>${n}</span>${g(v)}</div>`).join("") +
     (d.summary ? `<div style="grid-column:1/-1"><span>Business</span>${esc(d.summary.slice(0, 600))}</div>` : "");
   if (d.report) $("d-report-body").innerHTML = md(d.report.text) + `<p class="muted">Written by ${esc(d.report.by)}, ${when(d.report.generated_at)} ${MK.tz_label}</p>`;

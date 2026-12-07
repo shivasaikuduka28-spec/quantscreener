@@ -26,6 +26,7 @@ from .config import get_settings
 from .data import get_provider
 from .data import events
 from .data.base import to_tz
+from .equity.review import ValuationReviewer
 from .equity.screener import Screener
 from .features import daily_features
 from .llm.client import LLM
@@ -55,6 +56,8 @@ class MarketDesk:
         self.news = NewsEngine(settings, llm, store, m, synthetic=settings.synthetic)
         self.index = IndexService(provider, settings, m)
         self.screener = Screener(provider, settings, m)
+        self.reviewer = ValuationReviewer(llm, store, self.news, m, settings)
+        self.screener.reviews_source = self.reviewer.cached
         self.state: dict = {"status": "starting", "market": m.id}
         self._stock_cache: dict[str, tuple[float, dict]] = {}
         self._last = {"screener": 0.0, "backtest": 0.0, "cycle": 0.0}
@@ -96,6 +99,12 @@ class MarketDesk:
             fc["events"] = events.upcoming(self.cal, self.m.id, now)
             if screen:
                 self._last["screener"] = time.time()
+            # news-aware fair value: investigate shocks and top picks (LLM calls, off the compute thread)
+            if self.screener.last and self.s.valuation_reviews_per_cycle > 0:
+                n = self._safe(self.reviewer.run, self.screener.last, self.screener.shocks, now,
+                               self.s.valuation_reviews_per_cycle)
+                if n:
+                    COMPUTE.run(self.screener.reapply_reviews, priority=self.priority)
             opt = self._options(fc) if self.m.has_options else None
             cues = self._cues()
             flows = self._safe(self.p.institutional_flows) if self.m.id == "IN" else None
@@ -403,6 +412,8 @@ class MarketDesk:
         if self.m.has_options and self.cal.is_open():
             cands += rules.options_alerts(opt, self.s, self.m)
         cands += rules.news_alerts(news, self.s, self.m)
+        if self.screener.last:
+            cands += rules.review_alerts(self.screener.last, self.s, self.m, self.cal.now())
         now = self.cal.now()
         cands += rules.brief_alerts(self.state, self.screener.last, news, self.s, self.m, now)
         since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()

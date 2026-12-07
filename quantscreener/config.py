@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""      # optional second LLM for analyst notes
     anthropic_model: str = "claude-opus-5-5"
     llm_max_calls_per_hour: int = 30
+    valuation_reviews_per_cycle: int = 4  # LLM news checks of shocked stocks and top picks per refresh
 
     # --- Notifications ------------------------------------------------------
     telegram_bot_token: str = ""

@@ -45,11 +45,48 @@ def stock_alerts(screen: dict, s, m=None) -> list[tuple]:
         body += (f"Buy zone {_money(r['entry_low'], cur)}-{_money(r['entry_high'], cur)}; 10-day target "
                  f"{_money(tgt, cur)} ({gain:+.1f}%), stop {_money(stop, cur)}, reward/risk {r['reward_risk']:.1f}. "
                  f"Model P(up in 10d) {100 * (r.get('p_up_10d') or 0.5):.0f}%.")
+        if r.get("valuation_status") == "reviewed" and r.get("valuation_note"):
+            body += f" News check: {r['valuation_note']}"
         n = r.get("earnings_in_sessions")
         if n is not None and n <= 15:
             body += f" Results due in {n} session{'s' if n != 1 else ''} ({r.get('earnings_date')}): expect a gap."
         out.append((f"{mid}:buy:{r['symbol']}", "stock", f"{SHORT.get(mid, mid)} BUY setup: {r['symbol']} ({r['signal']})",
                     body, "high", {"symbol": r["symbol"], "market": mid}))
+    return out
+
+
+def review_alerts(screen: dict, s, m=None, now=None) -> list[tuple]:
+    """A news check that moved a stock's fair value: structural damage (or a
+    structural boost), or a drop the news doesn't justify. One push per review."""
+    mid, cur = (m.id, m.currency_symbol) if m is not None else ("IN", "₹")
+    out = []
+    for r in (screen or {}).get("rows", []):
+        v, flag = r.get("review"), r.get("valuation_flag")
+        if not v or r.get("valuation_status") != "reviewed":
+            continue
+        big_up = v["classification"] == "structural" and v["intrinsic_value_impact_pct"] >= 5
+        if flag not in ("structural_hit", "possible_overreaction") and not big_up:
+            continue
+        if now is not None:
+            try:
+                from datetime import datetime
+                if (now - datetime.fromisoformat(v["generated_at"])).total_seconds() > 86400:
+                    continue
+            except (KeyError, ValueError, TypeError):
+                continue
+        sh = r.get("shock")
+        what = {"structural_hit": "structural hit", "possible_overreaction": "drop looks overdone"}.get(flag, "structural boost")
+        body = ""
+        if sh:
+            body += f"{sh['kind'].capitalize()} of {sh['move_pct']:+.1f}% since {sh['date']} ({sh['excess_pct']:+.1f}% vs the market). "
+        body += (f"{v['classification'].capitalize()}: {v['cause']} Intrinsic value {v['intrinsic_value_impact_pct']:+.0f}% "
+                 f"(confidence {100 * v['confidence']:.0f}%). Fair value {_money(r.get('fair_value_base'), cur)} -> "
+                 f"{_money(r.get('fair_value'), cur)} vs price {_money(r.get('price'), cur)}.")
+        if v.get("watch"):
+            body += " Watch: " + "; ".join(v["watch"][:2]) + "."
+        out.append((f"{mid}:review:{r['symbol']}:{v['generated_at'][:13]}", "stock",
+                    f"{SHORT.get(mid, mid)} {r['symbol']}: {what}", body,
+                    "high" if flag == "structural_hit" else "default", {"symbol": r["symbol"], "market": mid}))
     return out
 
 

@@ -23,6 +23,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from ..compute import COMPUTE
 from ..data.base import to_tz
 from ..features import _common, atr
+from . import review
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +65,10 @@ class Screener:
         self.model_meta: dict = {}
         self.last: dict | None = None
         self.backtest: dict | None = None
+        self.shocks: dict = {}
+        self.reviews_source = None  # callable(symbols, now) -> {symbol: review}, set by the engine
+        self._reviews: dict = {}
+        self._stage = None
 
     # -------------------------------------------------------------
     def load(self):
@@ -179,6 +184,20 @@ class Screener:
             df[f"p_up_{h}d"] = 1 / (1 + np.exp(-1.7 * (df[f"pred_ret_{h}d"] / sig_h)))  # logistic approx to normal CDF
             df[f"low_{h}d"] = df["price"] * np.exp(df[f"pred_ret_{h}d"] - 1.645 * sig_h)
             df[f"high_{h}d"] = df["price"] * np.exp(df[f"pred_ret_{h}d"] + 1.645 * sig_h)
+        self.shocks = review.detect_shocks(prices, mkt)
+        self._stage = (df.copy(), funds, prices, models)
+        out = self._finish()
+        self._prices, self._panel_cache = prices, panel
+        return out
+
+    def reapply_reviews(self) -> dict | None:
+        """Redo valuation, scores and plans with the latest reviews (cheap: no
+        refitting), after the reviewer has written new ones."""
+        return self._finish() if self._stage is not None else self.last
+
+    def _finish(self) -> dict:
+        df, funds, prices, models = self._stage
+        df = df.copy()
         self._valuation(df, funds)
         self._earnings(df, funds)
         self._score(df, models[10][1]["shrink"] if 10 in models else 0.0)
@@ -190,10 +209,17 @@ class Screener:
             "cost_round_trip": self.cost,
             "data_source": self.p.name,
             "model": {h: meta for h, (_, meta) in models.items()},
+            "shocks": self.shocks,
             "rows": _records(rows),
         }
+        recs = {r["symbol"]: r for r in out["rows"]}
+        for sym, rev in self._reviews.items():
+            if sym in recs:
+                recs[sym]["review"] = {k: v for k, v in rev.items() if k not in ("shock_sig", "news_sig")}
+        for sym, sh in self.shocks.items():
+            if sym in recs:
+                recs[sym]["shock"] = sh
         self.last = out
-        self._prices, self._panel_cache = prices, panel
         return out
 
     # -------------------------------------------------------------
@@ -223,7 +249,22 @@ class Screener:
         fv_growth = (eps * fair_pe_growth).where(eps > 0)
         fv_analyst = df["analyst_target"].where(n_analysts >= 3)
         fv = pd.concat([fv_sector, fv_growth, fv_analyst, fv_analyst], axis=1)  # analysts weighted 2x
-        df["fair_value"] = fv.median(axis=1, skipna=True)
+        df["n_analysts"] = n_analysts
+        df["fv_sector"], df["fv_growth"] = fv_sector, fv_growth
+        df["fair_value_base"] = fv.median(axis=1, skipna=True)
+        ex = pd.concat([fv_sector, fv_growth], axis=1).median(axis=1, skipna=True)
+        # The base value moves only with reported numbers and the consensus
+        # target. A recent shock or a news review adjusts it (see review.py).
+        now = self.m.cal.now()
+        self._reviews = self.reviews_source(list(df.index), now) if self.reviews_source else {}
+        res = {}
+        for sym in df.index:
+            nan = lambda x: None if x is None or pd.isna(x) else float(x)
+            res[sym] = review.apply(nan(df.at[sym, "fair_value_base"]), nan(df.at[sym, "analyst_target"]),
+                                    nan(ex.get(sym)), self.shocks.get(sym), self._reviews.get(sym))
+        for k in ("fair_value", "valuation_status", "valuation_flag", "valuation_adj_pct", "valuation_note"):
+            df[k] = [res[sym][k] for sym in df.index]
+        df["fair_value"] = df["fair_value"].astype(float)
         df["upside_pct"] = 100 * (df["fair_value"] / df["price"] - 1)
         df["analyst_upside_pct"] = 100 * (df["analyst_target"] / df["price"] - 1)
 
@@ -272,6 +313,11 @@ class Screener:
         df.attrs["ml_weight"] = w_ml
         overbought = df["rsi"] > 75
         def tag(r):
+            flag = r.get("valuation_flag")
+            if flag == "unexplained_shock" and r.score > 35:
+                return "Hold / watch"  # until the news behind the move has been checked
+            if flag == "structural_hit" and r.score > 35:
+                return "Hold / watch"
             if r.score >= 75 and r.get("pred_ret_10d", 0) > 0 and (r.upside_pct or 0) > 10 and not overbought[r.name]:
                 return "Strong buy candidate"
             if r.score >= 65 and r.get("pred_ret_10d", 0) > 0:

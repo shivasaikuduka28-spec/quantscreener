@@ -11,6 +11,7 @@ Scoring has two tiers:
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import math
 import re
@@ -300,14 +301,15 @@ class NewsEngine:
             return []
         out = []
         for e in feed.entries[:40]:
-            title = re.sub(r"\s+", " ", e.get("title", "")).strip()
+            # some feeds escape their titles twice ("&amp;amp;"); the dashboard escapes once itself
+            title = html.unescape(html.unescape(re.sub(r"\s+", " ", e.get("title", "")))).strip()
             if not title:
                 continue
             try:
                 ts = parsedate_to_datetime(e.get("published") or e.get("updated")).astimezone(self.tz)
             except Exception:
                 ts = self._now()
-            summary = re.sub(r"<[^>]+>", " ", e.get("summary", ""))[:400]
+            summary = html.unescape(re.sub(r"<[^>]+>", " ", e.get("summary", "")))[:400]
             out.append({"title": title, "summary": summary, "link": e.get("link"), "source": name, "published": ts})
         return out
 

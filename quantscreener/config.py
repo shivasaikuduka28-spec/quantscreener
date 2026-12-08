@@ -48,6 +48,21 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""      # optional second LLM for analyst notes
     anthropic_model: str = "claude-opus-5-5"
     llm_max_calls_per_hour: int = 30
+    # Spend controls, counted in the database so restarts can't reset them (0 = no cap)
+    llm_daily_budget_usd: float = 1.0
+    llm_monthly_budget_usd: float = 20.0
+    # List prices used to estimate spend (USD). xAI's own per-call cost is used when it reports one.
+    # Defaults are on the high side so spend is not understated; update them from your provider's price page.
+    xai_price_input_per_m: float = 3.0
+    xai_price_cached_input_per_m: float = 0.75
+    xai_price_output_per_m: float = 15.0
+    xai_price_search_per_k: float = 5.0        # per 1,000 web/X search tool calls
+    anthropic_price_input_per_m: float = 4.0   # Claude Opus 5.5
+    anthropic_price_cache_read_per_m: float = 0.20
+    anthropic_price_output_per_m: float = 20.0
+    anthropic_price_search_per_k: float = 10.0
+    # Other running costs to show on the Costs tab, e.g. "VPS:6,Domain:1.2" (USD a month)
+    cost_fixed_monthly: str = ""
     valuation_reviews_per_cycle: int = 4  # LLM news checks of shocked stocks and top picks per refresh
 
     # --- Notifications ------------------------------------------------------

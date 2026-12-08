@@ -3,12 +3,15 @@ Claude as a second analyst. Both are optional; every caller has a non-LLM
 fallback. Calls are rate limited to keep API spend predictable."""
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -43,12 +46,107 @@ def _extract_json(text: str):
     return json.loads(text[start:])
 
 
+_PURPOSE = contextvars.ContextVar("llm_purpose", default=("other", None))
+TICKS_PER_USD = 1e10  # xAI reports cost_in_usd_ticks; checked against our own estimate before it is trusted
+
+
+def _get(d, *path, default=0):
+    for k in path:
+        if not isinstance(d, dict):
+            return default
+        d = d.get(k)
+    return default if d is None else d
+
+
+def xai_cost(usage: dict, s, tool_calls: int = 0) -> tuple[float, str, dict]:
+    """Cost of one xAI call: xAI's own figure when its usage reports one that
+    agrees with our estimate within a factor of 20, else the estimate from
+    the configured prices. Reasoning tokens are counted as output, which can
+    overstate but never understate."""
+    usage = usage or {}
+    inp = int(_get(usage, "prompt_tokens") or _get(usage, "input_tokens"))
+    cached = int(_get(usage, "prompt_tokens_details", "cached_tokens") or _get(usage, "input_tokens_details", "cached_tokens"))
+    out = int(_get(usage, "completion_tokens") or _get(usage, "output_tokens"))
+    reasoning = int(_get(usage, "completion_tokens_details", "reasoning_tokens")
+                    or _get(usage, "output_tokens_details", "reasoning_tokens"))
+    searches = int(_get(usage, "num_server_side_tools_used") or tool_calls or _get(usage, "num_sources_used"))
+    est = ((inp - cached) * s.xai_price_input_per_m + cached * s.xai_price_cached_input_per_m
+           + (out + reasoning) * s.xai_price_output_per_m) / 1e6 + searches * s.xai_price_search_per_k / 1000
+    toks = {"input_tokens": inp, "cached_tokens": cached, "output_tokens": out + reasoning, "searches": searches}
+    ticks = usage.get("cost_in_usd_ticks")
+    if isinstance(ticks, (int, float)) and ticks > 0:
+        reported = ticks / TICKS_PER_USD
+        if est <= 0 or 0.05 <= reported / est <= 20:
+            return reported, "reported by xAI", toks
+    return est, "estimate", toks
+
+
+def claude_cost(u, s) -> tuple[float, str, dict]:
+    inp = int(getattr(u, "input_tokens", 0) or 0)
+    cr = int(getattr(u, "cache_read_input_tokens", 0) or 0)
+    cw = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
+    out = int(getattr(u, "output_tokens", 0) or 0)
+    stu = getattr(u, "server_tool_use", None)
+    searches = int(getattr(stu, "web_search_requests", 0) or 0) if stu is not None else 0
+    cost = (inp * s.anthropic_price_input_per_m + cr * s.anthropic_price_cache_read_per_m
+            + cw * s.anthropic_price_input_per_m * 1.25 + out * s.anthropic_price_output_per_m) / 1e6 \
+        + searches * s.anthropic_price_search_per_k / 1000
+    return cost, "estimate from list prices", {"input_tokens": inp + cw, "cached_tokens": cr, "output_tokens": out,
+                                               "searches": searches}
+
+
 class LLM:
-    def __init__(self, settings):
+    def __init__(self, settings, store=None):
         self.s = settings
         self.rl = _RateLimiter(settings.llm_max_calls_per_hour)
         self._anthropic = None
         self.last_error: str | None = None
+        self.store = store  # set by the engine: makes limits and spend survive restarts
+        self.blocked: str | None = None
+
+    @contextmanager
+    def task(self, purpose: str, market: str | None = None):
+        """Label the calls made inside, for the cost breakdown."""
+        tok = _PURPOSE.set((purpose, market))
+        try:
+            yield
+        finally:
+            _PURPOSE.reset(tok)
+
+    def _allow(self) -> bool:
+        """The hourly call limit and the daily and monthly budgets. With a
+        store they are counted in the database, so a process that restarts
+        every few minutes (GitHub Actions) can't reset them."""
+        if self.store is not None:
+            now = datetime.now(timezone.utc)
+            try:
+                if self.store.llm_calls_since((now - timedelta(hours=1)).isoformat()) >= self.s.llm_max_calls_per_hour:
+                    self.blocked = f"hourly limit of {self.s.llm_max_calls_per_hour} calls reached"
+                    return False
+                day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+                if self.s.llm_daily_budget_usd > 0 and self.store.llm_spend_since(day.isoformat()) >= self.s.llm_daily_budget_usd:
+                    self.blocked = f"daily budget of ${self.s.llm_daily_budget_usd:.2f} reached"
+                    return False
+                if self.s.llm_monthly_budget_usd > 0 and \
+                        self.store.llm_spend_since(day.replace(day=1).isoformat()) >= self.s.llm_monthly_budget_usd:
+                    self.blocked = f"monthly budget of ${self.s.llm_monthly_budget_usd:.2f} reached"
+                    return False
+            except Exception as e:  # never let accounting break the app
+                log.warning("LLM budget check failed: %s", e)
+            self.blocked = None
+        return self.rl.allow()
+
+    def _record(self, provider: str, model: str | None, cost: float, basis: str, toks: dict, ok: bool = True,
+                raw: dict | None = None):
+        if self.store is None:
+            return
+        purpose, market = _PURPOSE.get()
+        try:
+            self.store.log_llm({"ts": datetime.now(timezone.utc).isoformat(), "provider": provider, "model": model,
+                                "purpose": purpose, "market": market, "ok": ok, "cost_usd": round(cost, 6),
+                                "cost_basis": basis, "raw": raw, **toks})
+        except Exception as e:
+            log.warning("LLM usage log failed: %s", e)
 
     @property
     def has_grok(self) -> bool:
@@ -65,7 +163,7 @@ class LLM:
     # ---------------- Grok ----------------
     def grok(self, system: str, user: str, want_json: bool = False, live_search: bool = False,
              max_tokens: int = 4000) -> str | None:
-        if not self.has_grok or not self.rl.allow():
+        if not self.has_grok or not self._allow():
             return None
         headers = {"Authorization": f"Bearer {self.s.xai_api_key}", "Content-Type": "application/json"}
         base = self.s.xai_base_url.rstrip("/")
@@ -78,6 +176,9 @@ class LLM:
                 r = httpx.post(f"{base}/responses", headers=headers, json=body, timeout=120)
                 if r.status_code == 200:
                     data = r.json()
+                    calls = sum(1 for item in data.get("output", []) if str(item.get("type", "")).endswith("_call"))
+                    cost, basis, toks = xai_cost(data.get("usage") or {}, self.s, calls)
+                    self._record("xai", data.get("model") or self.s.xai_model, cost, basis, toks, raw=data.get("usage"))
                     texts = [c.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
                              for c in item.get("content", []) if c.get("type") in ("output_text", "text")]
                     if texts:
@@ -89,15 +190,19 @@ class LLM:
                 body["response_format"] = {"type": "json_object"}
             r = httpx.post(f"{base}/chat/completions", headers=headers, json=body, timeout=90)
             r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
+            data = r.json()
+            cost, basis, toks = xai_cost(data.get("usage") or {}, self.s)
+            self._record("xai", data.get("model") or self.s.xai_model, cost, basis, toks, raw=data.get("usage"))
+            return data["choices"][0]["message"]["content"]
         except Exception as e:
             self.last_error = f"grok: {e}"
             log.warning("Grok call failed: %s", e)
+            self._record("xai", self.s.xai_model, 0.0, "failed", {}, ok=False)
             return None
 
     # ---------------- Claude ----------------
     def claude(self, system: str, user: str, max_tokens: int = 16000, web_search: bool = False) -> str | None:
-        if not self.has_claude or not self.rl.allow():
+        if not self.has_claude or not self._allow():
             return None
         try:
             import anthropic
@@ -117,6 +222,8 @@ class LLM:
                     messages=messages,
                     **extra,
                 )
+                cost, basis, toks = claude_cost(resp.usage, self.s)
+                self._record("anthropic", getattr(resp, "model", None) or self.s.anthropic_model, cost, basis, toks)
                 if resp.stop_reason != "pause_turn":
                     break
                 messages = [messages[0], {"role": "assistant", "content": resp.content}]
@@ -129,6 +236,7 @@ class LLM:
         except Exception as e:
             self.last_error = f"claude: {e}"
             log.warning("Claude call failed: %s", e)
+            self._record("anthropic", self.s.anthropic_model, 0.0, "failed", {}, ok=False)
             return None
 
     # ---------------- helpers ----------------

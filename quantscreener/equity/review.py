@@ -220,6 +220,10 @@ class ValuationReviewer:
         }
         user = (f"Review {sym} ({row.get('name')}).\n" + _json(payload) +
                 "\nWhat explains the recent price action, and is the base fair value still right?")
+        with self.llm.task("valuation review", self.m.id):
+            return self._ask(sym, user, heads, row, shock, now)
+
+    def _ask(self, sym, user, heads, row, shock, now):
         raw, by = None, None
         if self.llm.has_grok:
             txt = self.llm.grok(SYSTEM, user, live_search=True, max_tokens=3000)

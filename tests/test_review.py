@@ -80,6 +80,10 @@ def test_review_of_an_older_shock_doesnt_count_for_a_new_one():
 class FakeLLM:
     has_grok, has_claude, available = True, False, True
 
+    def task(self, purpose, market=None):
+        from contextlib import nullcontext
+        return nullcontext()
+
     def __init__(self):
         self.calls = 0
 

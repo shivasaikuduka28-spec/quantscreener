@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS predictions (id INTEGER PRIMARY KEY AUTOINCREMENT, ma
     symbol TEXT, horizon TEXT, spot REAL, q05 REAL, q25 REAL, q50 REAL, q75 REAL, q95 REAL, p_up REAL,
     realised REAL, scored_at TEXT);
 CREATE INDEX IF NOT EXISTS pred_target ON predictions(target, realised);
+CREATE TABLE IF NOT EXISTS llm_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, provider TEXT, model TEXT,
+    purpose TEXT, market TEXT, ok INTEGER, input_tokens INTEGER, cached_tokens INTEGER, output_tokens INTEGER,
+    searches INTEGER, cost_usd REAL, cost_basis TEXT, raw TEXT);
+CREATE INDEX IF NOT EXISTS llm_usage_ts ON llm_usage(ts);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, updated TEXT);
 CREATE TABLE IF NOT EXISTS signals (id INTEGER PRIMARY KEY AUTOINCREMENT, market TEXT, symbol TEXT,
     signal TEXT, score REAL, opened_at TEXT, entry_date TEXT, entry REAL, target REAL, stop REAL,
@@ -65,6 +69,37 @@ class Store:
                    "scored_by, market) VALUES (?,?,?,?,?,?,?,?,?,?)", (
                        it["id"], it["published"].isoformat(), it["source"], it["title"], it.get("link"),
                        it["sentiment"], it["impact"], json.dumps(it.get("symbols", [])), it.get("scored_by"), market))
+
+    def recent_news(self, market: str, since_iso: str) -> list[dict]:
+        rows = self._query("SELECT * FROM news WHERE market=? AND published>=?", (market, since_iso))
+        for r in rows:
+            r["symbols"] = json.loads(r.get("symbols") or "[]")
+        return rows
+
+    # LLM usage and spend (timestamps are UTC ISO strings)
+    def log_llm(self, row: dict):
+        self._exec("INSERT INTO llm_usage (ts,provider,model,purpose,market,ok,input_tokens,cached_tokens,output_tokens,"
+                   "searches,cost_usd,cost_basis,raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (row["ts"], row["provider"], row.get("model"), row.get("purpose"), row.get("market"),
+                    int(row.get("ok", 1)), row.get("input_tokens", 0), row.get("cached_tokens", 0),
+                    row.get("output_tokens", 0), row.get("searches", 0), row.get("cost_usd", 0.0),
+                    row.get("cost_basis"), json.dumps(row.get("raw"), default=str)[:4000] if row.get("raw") else None))
+
+    def llm_calls_since(self, since_iso: str) -> int:
+        return self._query("SELECT COUNT(*) AS n FROM llm_usage WHERE ts>=?", (since_iso,))[0]["n"]
+
+    def llm_spend_since(self, since_iso: str) -> float:
+        return float(self._query("SELECT COALESCE(SUM(cost_usd),0) AS c FROM llm_usage WHERE ts>=?",
+                                 (since_iso,))[0]["c"])
+
+    def llm_usage(self, since_iso: str) -> list[dict]:
+        return self._query("SELECT ts,provider,model,purpose,market,ok,input_tokens,cached_tokens,output_tokens,"
+                           "searches,cost_usd,cost_basis FROM llm_usage WHERE ts>=? ORDER BY ts", (since_iso,))
+
+    def llm_last_raw(self, provider: str) -> dict | None:
+        r = self._query("SELECT raw, model, cost_basis FROM llm_usage WHERE provider=? AND raw IS NOT NULL "
+                        "ORDER BY ts DESC LIMIT 1", (provider,))
+        return {"model": r[0]["model"], "cost_basis": r[0]["cost_basis"], "usage": json.loads(r[0]["raw"])} if r else None
 
     # alerts
     def recent_alert(self, key: str, since_iso: str) -> bool:

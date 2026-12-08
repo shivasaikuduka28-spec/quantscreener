@@ -283,6 +283,26 @@ class NewsEngine:
         self.items: dict[str, dict] = {}
         self.brief: dict | None = None
         self._lock = threading.Lock()
+        self._hydrated = False
+
+    def _hydrate(self):
+        """Reload the last 3 days' scored headlines and the market brief, so a
+        restart (every run on GitHub Actions) doesn't pay to score them again."""
+        self._hydrated = True
+        if self.store is None:
+            return
+        try:
+            since = (self._now() - timedelta(days=3)).isoformat()
+            for r in self.store.recent_news(self.mid, since):
+                ts = datetime.fromisoformat(r["published"])
+                self.items[r["id"]] = {"id": r["id"], "title": r["title"], "summary": "", "link": r.get("link"),
+                                       "source": r.get("source"), "published": ts.astimezone(self.tz),
+                                       "market": self.mid, "sentiment": r.get("sentiment") or 0.0,
+                                       "impact": r.get("impact") or 0.0, "symbols": r.get("symbols") or [],
+                                       "scored_by": r.get("scored_by") or "lexicon"}
+            self.brief = self.store.get(f"news_brief:{self.mid}")
+        except Exception as e:
+            log.info("news reload failed: %s", e)
 
     def _now(self) -> datetime:
         return now_ist().astimezone(self.tz)
@@ -346,6 +366,8 @@ class NewsEngine:
 
     # ------------------------------------------------------------
     def refresh(self, extra_queries: list[str] | None = None) -> dict:
+        if not self._hydrated:
+            self._hydrate()
         if self.synthetic:
             raw = self._synthetic_items()
         else:
@@ -376,7 +398,7 @@ class NewsEngine:
         for it in new:
             self.store.save_news(it, self.mid)
         if self.llm and self.llm.has_grok and (self.brief is None or
-                                               (self._now() - datetime.fromisoformat(self.brief["at"])).total_seconds() > 1800):
+                                               (self._now() - datetime.fromisoformat(self.brief["at"])).total_seconds() > 3600):
             self._grok_brief()
         return self.snapshot()
 
@@ -385,7 +407,14 @@ class NewsEngine:
             batch = items[i:i + 40]
             lines = "\n".join(f"{j}. {it['title']}" for j, it in enumerate(batch))
             us = self.mid == "US"
-            res = self.llm.json_task(
+            with self.llm.task("news scoring", self.mid):
+                res = self._score_batch(lines, us)
+            if not isinstance(res, dict):
+                continue
+            self._apply_scores(res, batch)
+
+    def _score_batch(self, lines: str, us: bool):
+        return self.llm.json_task(
                 f"You are a sell-side {'US' if us else 'Indian'} equity strategist scoring headlines for their likely "
                 f"effect on {'US' if us else 'Indian'} stock prices over the next 1-2 sessions. Be calibrated: most "
                 "headlines are noise (impact < 0.3).",
@@ -393,20 +422,20 @@ class NewsEngine:
                 f"\"impact\": 0..1, \"symbols\": [{'US tickers, e.g. AAPL, BRK-B' if us else 'NSE symbols'} affected], "
                 "\"market_wide\": true/false}]}\n\n" + lines,
             )
-            if not isinstance(res, dict):
+
+    def _apply_scores(self, res: dict, batch: list[dict]):
+        for row in res.get("items", []):
+            try:
+                it = batch[int(row["i"])]
+                it["sentiment"] = float(np.clip(row.get("sentiment", it["sentiment"]), -1, 1))
+                it["impact"] = float(np.clip(row.get("impact", it["impact"]), 0, 1))
+                syms = [str(s).upper().replace(".", "-") for s in row.get("symbols", [])]
+                syms = [s for s in syms if s in self.universe]
+                it["symbols"] = sorted(set(it["symbols"]) | set(syms))
+                it["market_wide"] = bool(row.get("market_wide", False))
+                it["scored_by"] = "grok"
+            except (KeyError, ValueError, IndexError, TypeError):
                 continue
-            for row in res.get("items", []):
-                try:
-                    it = batch[int(row["i"])]
-                    it["sentiment"] = float(np.clip(row.get("sentiment", it["sentiment"]), -1, 1))
-                    it["impact"] = float(np.clip(row.get("impact", it["impact"]), 0, 1))
-                    syms = [str(s).upper().replace(".", "-") for s in row.get("symbols", [])]
-                    syms = [s for s in syms if s in self.universe]
-                    it["symbols"] = sorted(set(it["symbols"]) | set(syms))
-                    it["market_wide"] = bool(row.get("market_wide", False))
-                    it["scored_by"] = "grok"
-                except (KeyError, ValueError, IndexError, TypeError):
-                    continue
 
     def _grok_brief(self) -> None:
         if self.mid == "US":
@@ -421,9 +450,13 @@ class NewsEngine:
                    "global cues (US futures, Asia, crude, dollar, yields), FII/DII flows, RBI/government policy, major "
                    "corporate news, and option-market positioning. End with a one-line bias for the next session "
                    "(bullish/bearish/neutral) and the key risk.")
-        txt = self.llm.grok(sys_p, ask, live_search=True, max_tokens=1500)
-        if txt:
-            self.brief = {"at": self._now().isoformat(), "text": txt, "by": "grok"}
+        with self.llm.task("market brief", self.mid):
+            txt = self.llm.grok(sys_p, ask, live_search=True, max_tokens=1500)
+        # stamp the attempt even when it failed, so a restart doesn't retry every run
+        self.brief = {"at": self._now().isoformat(), "text": txt, "by": "grok"} if txt else \
+            {**(self.brief or {}), "at": self._now().isoformat()}
+        if self.store is not None:
+            self.store.put(f"news_brief:{self.mid}", self.brief)
 
     # ------------------------------------------------------------
     def market_sentiment(self, halflife_hours: float = 6.0) -> dict:
@@ -452,7 +485,7 @@ class NewsEngine:
         items = sorted(self.items.values(), key=lambda x: x["published"], reverse=True)[:limit]
         return {
             "sentiment": self.market_sentiment(),
-            "brief": self.brief,
+            "brief": self.brief if (self.brief or {}).get("text") else None,
             "items": [{**{k: v for k, v in it.items() if k != "published"}, "published": it["published"].isoformat()}
                       for it in items],
         }

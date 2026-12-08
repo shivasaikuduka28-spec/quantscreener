@@ -571,7 +571,8 @@ class MarketDesk:
             f"{self.m.index_name}_outlook": (self.state.get("forecast") or {}).get("headline"),
             "price_last_60d": [round(x["c"], 2) for x in d["history"][-60:]],
         }
-        text, by = self.llm.analyst(sys_prompt, "Data (JSON):\n" + json.dumps(payload, default=str)[:60000])
+        with self.llm.task("analyst report", self.m.id):
+            text, by = self.llm.analyst(sys_prompt, "Data (JSON):\n" + json.dumps(payload, default=str)[:60000])
         if not text:
             text, by = self._rule_report(d, self.m.currency_symbol), "rules"
         rep = {"symbol": sym, "market": self.m.id, "generated_at": self.cal.now().isoformat(), "by": by, "text": text}
@@ -630,7 +631,7 @@ class Engine:
         self.s = settings or get_settings()
         self.p = provider or get_provider()
         self.store = Store(self.s.db_path)
-        self.llm = LLM(self.s)
+        self.llm = LLM(self.s, self.store)
         self.notifier = Notifier(self.s)
         self.markets = get_markets(self.s, markets)
         self.desks = {mid: MarketDesk(m, self.s, self.p, self.store, self.llm, self.notifier)

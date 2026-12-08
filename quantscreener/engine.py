@@ -678,6 +678,17 @@ class Engine:
                 d.maybe_backtest()
             self._stop.wait(15)
 
+    def costs(self) -> dict:
+        from . import costs
+        fx = None
+        d = self.desks.get("IN") or self.desks.get(self.default)
+        for c in (d.state.get("cues") or []) if d else []:
+            if c.get("name") == "USD/INR" and c.get("price"):
+                fx = float(c["price"])
+        rep = costs.report(self.store, self.s, fx)
+        rep["blocked"] = self.llm.blocked
+        return rep
+
     def cycle(self, mid: str | None = None) -> dict:
         """Refresh one market, or all of them (returns {market: state})."""
         if mid:

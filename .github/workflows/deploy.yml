@@ -27,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # this month's run minutes, for the Costs tab
   pages: write
   id-token: write
 
@@ -82,6 +83,8 @@ jobs:
           restore-keys: bhavcopy-
 
       - name: Refresh, send alerts and build the site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python -m quantscreener snapshot site ${{ steps.bt.outputs.run == 'true' && '--backtests' || '' }}
 
       - name: Save the database and price cache

@@ -238,6 +238,50 @@ function renderOptions(o) {
       <td><b>${fmt(r.strike, 0)}</b></td><td>${fmt(r.pe_ltp, 1)}</td><td>${fmt(r.pe_iv, 1)}</td><td>${fmt(r.pe_oi, 0)}</td></tr>`).join("") + "</tbody>";
 }
 
+/* ---------------- Costs ---------------- */
+const usd = (x, d = 2) => (x == null ? "–" : `$${Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`);
+function renderCosts(c) {
+  if (!c) return;
+  const T = c.totals, B = c.budget, fx = c.usd_inr;
+  const inr = (x) => (fx && x != null ? ` · ₹${Number(x * fx).toLocaleString("en-IN", { maximumFractionDigits: 0 })}` : "");
+  const pctOf = (x, cap) => (cap > 0 ? `${fmt(100 * x / cap, 0)}% of the ${usd(cap)} budget` : "no budget cap");
+  const t = (label, value, meta = "") => `<div class="card tile"><div class="label">${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
+  $("cost-tiles").innerHTML =
+    t("Spent this month", usd(T.month_to_date_usd), `${esc(c.month)}${inr(T.month_to_date_usd)}`) +
+    t("Projected for the month", usd(T.projected_month_usd), `at the last 7 days' rate${inr(T.projected_month_usd)}`) +
+    t("AI spend today", usd(T.today_llm_usd, 3), pctOf(T.today_llm_usd, B.daily_usd) + " a day") +
+    t("AI spend this month", usd(T.llm_month_to_date_usd), pctOf(T.llm_month_to_date_usd, B.monthly_usd) +
+      (c.blocked ? `<br><span class="neg">Paused: ${esc(c.blocked)}</span>` : ""));
+  const L = c.llm, gh = c.platform.github_actions, rows = [];
+  const names = { xai: "xAI Grok API", anthropic: "Anthropic Claude API" };
+  for (const k of ["xai", "anthropic"]) {
+    const g = L.by_provider.find((x) => x.key === k);
+    const use = g ? `${fmt(g.calls, 0)} calls${g.failed ? ` (${g.failed} failed)` : ""} · ${fmt(g.input_tokens / 1e3, 0)}k in / ${fmt(g.output_tokens / 1e3, 0)}k out tokens · ${fmt(g.searches, 0)} searches`
+      : (L.keys[k] ? "No calls yet this month" : "Not configured");
+    rows.push([names[k], use, g ? usd(g.cost_usd, 3) : usd(0), L.keys[k] ? "Pay per use" : "Off"]);
+  }
+  rows.push(["GitHub Actions", gh ? (gh.error ? `Usage not available: ${esc(gh.error)}` : `${fmt(gh.runs, 0)} runs · ${fmt(gh.minutes, 0)} minutes`) : "Runs the refreshes (usage appears after the next scheduled run)",
+    usd(gh?.cost_usd || 0), gh?.note || "Free for public repositories"]);
+  for (const f of c.platform.fixed) rows.push([esc(f.name), "Fixed monthly cost (from COST_FIXED_MONTHLY)", usd(f.monthly_usd * (c.platform.fixed_month_to_date_usd / Math.max(c.platform.fixed.reduce((a, x) => a + x.monthly_usd, 0), 1e-9))), `${usd(f.monthly_usd)} a month`]);
+  for (const f of c.free) rows.push([esc(f.name), esc(f.use), usd(0), esc(f.note)]);
+  $("tbl-cost-svc").innerHTML = `<thead><tr><th class="l">Service</th><th class="l">Usage this month</th><th>Cost</th><th class="l">Pricing</th></tr></thead><tbody>` +
+    rows.map((r) => `<tr><td class="l"><b>${r[0]}</b></td><td class="l wrap">${r[1]}</td><td>${r[2]}</td><td class="l wrap muted">${r[3]}</td></tr>`).join("") +
+    `<tr><td class="l"><b>Total</b></td><td class="l"></td><td><b>${usd(T.month_to_date_usd)}</b></td><td class="l muted">${fx ? `≈ ₹${Number(T.month_to_date_usd * fx).toLocaleString("en-IN", { maximumFractionDigits: 0 })} at ₹${fmt(fx, 2)}/$` : ""}</td></tr></tbody>`;
+  $("tbl-cost-purpose").innerHTML = !L.by_purpose.length ? '<tbody><tr><td class="empty">No AI calls this month.</td></tr></tbody>' :
+    `<thead><tr><th class="l">Task</th><th>Calls</th><th>Searches</th><th>Tokens in / out</th><th>Cost</th></tr></thead><tbody>` +
+    L.by_purpose.map((g) => `<tr><td class="l">${esc(g.key)}</td><td>${fmt(g.calls, 0)}</td><td>${fmt(g.searches, 0)}</td>
+      <td>${fmt(g.input_tokens / 1e3, 0)}k / ${fmt(g.output_tokens / 1e3, 0)}k</td><td>${usd(g.cost_usd, 3)}</td></tr>`).join("") + "</tbody>";
+  const mx = Math.max(...L.per_day.map((d) => d.cost_usd), 1e-9);
+  $("tbl-cost-day").innerHTML = `<thead><tr><th class="l">Day</th><th class="l">Cost</th></tr></thead><tbody>` +
+    L.per_day.slice().reverse().map((d) => `<tr><td class="l">${esc(d.date)}</td><td class="l">${usd(d.cost_usd, 3)}<span class="cost-bar" style="width:${Math.round(160 * d.cost_usd / mx)}px"></span></td></tr>`).join("") + "</tbody>";
+  const P = L.prices, basis = Object.entries(L.cost_basis || {}).map(([k, v]) => `${v} ${k}`).join(", ");
+  $("cost-method").innerHTML = `<p>Every AI call is priced when it is made and logged. Where xAI reports a call's cost, that figure is used; otherwise the cost is estimated from list prices${basis ? ` (this month: ${esc(basis)})` : ""}. ` +
+    `Estimates use xAI ${usd(P.xai.input_per_m)} / ${usd(P.xai.output_per_m)} per million input / output tokens and ${usd(P.xai.search_per_k)} per 1,000 searches; ` +
+    `Claude ${usd(P.anthropic.input_per_m)} / ${usd(P.anthropic.output_per_m)} and ${usd(P.anthropic.search_per_k)} per 1,000 searches. The xAI defaults are set high so spend is not understated; set your own in the XAI_PRICE_* settings. Your provider's console shows the billed amount.</p>` +
+    `<p>Spend caps: ${B.daily_usd > 0 ? `AI calls stop for the day at ${usd(B.daily_usd)}` : "no daily cap"}, ${B.monthly_usd > 0 ? `for the month at ${usd(B.monthly_usd)}` : "no monthly cap"}, and at most ${fmt(B.max_calls_per_hour, 0)} calls an hour (LLM_DAILY_BUDGET_USD, LLM_MONTHLY_BUDGET_USD, LLM_MAX_CALLS_PER_HOUR). The app keeps working without them: news falls back to its word lists and fair values to their base estimate.</p>` +
+    `<p>The projection adds the last 7 days' AI rate for the rest of the month to what's spent, plus fixed costs. Totals are in US dollars${fx ? `; rupee figures use today's USD/INR of ${fmt(fx, 2)}` : ""}.</p>`;
+}
+
 /* ---------------- Other forecasts ---------------- */
 const SRC_ORDER = ["ours", "options", "kalshi", "random_walk"];
 function cmpCell(v, spot) {
@@ -649,6 +693,7 @@ async function loadAll(force = false) {
     }
     renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
     api(mq("/api/benchmarks")).then((b) => { if (id === MK.id) renderCompare(b); }).catch(() => {});
+    api("/api/costs").then(renderCosts).catch(() => {});
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }
   } catch (e) {

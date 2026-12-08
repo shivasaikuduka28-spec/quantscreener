@@ -31,6 +31,7 @@
   <button class="tab" data-view="news" role="tab">News</button>
   <button class="tab" data-view="alerts" role="tab">Alerts</button>
   <button class="tab" data-view="backtests" role="tab">Backtests &amp; track record</button>
+  <button class="tab" data-view="costs" role="tab">Costs</button>
 </nav>
 <main>
   <!-- NIFTY -->
@@ -174,6 +175,31 @@
   </section>
 
   <!-- BACKTESTS -->
+  <section class="view" id="view-costs">
+    <div class="grid cols-4" id="cost-tiles"></div>
+    <div class="card mt">
+      <h2>Spend by service, this month</h2>
+      <p class="sub" id="cost-sub">Everything the product uses, paid and free, in US dollars.</p>
+      <div class="table-wrap"><table id="tbl-cost-svc"></table></div>
+    </div>
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <h2>AI spend by task</h2>
+        <p class="sub">What each kind of LLM call cost this month. Searches are the live web and X lookups the model makes.</p>
+        <div class="table-wrap"><table id="tbl-cost-purpose"></table></div>
+      </div>
+      <div class="card">
+        <h2>AI spend per day, last 14 days</h2>
+        <p class="sub" id="cost-day-sub">UTC days.</p>
+        <div class="table-wrap"><table id="tbl-cost-day"></table></div>
+      </div>
+    </div>
+    <div class="card mt">
+      <h2>How costs are counted</h2>
+      <div class="report" id="cost-method"></div>
+    </div>
+  </section>
+
   <section class="view" id="view-backtests">
     <div class="card">
       <h2 id="bt-title">Nifty 50 walk-forward backtests</h2>

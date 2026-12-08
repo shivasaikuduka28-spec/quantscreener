@@ -191,6 +191,11 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
         d = D(market)
         return J(eng.store.track_record(d.m.index_symbol))
 
+    @app.get("/api/costs")
+    def costs():
+        """What the product is spending: LLM calls, hosting and fixed costs."""
+        return J(eng.costs())
+
     @app.get("/api/benchmarks")
     def benchmarks(market: str | None = None):
         """Other forecasts of the same index closes and stocks, and how each scored."""

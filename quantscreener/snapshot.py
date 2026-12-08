@@ -51,6 +51,10 @@ def build(eng, out: str | Path, backtests: bool = False, stocks: int = 12, log_=
             t = time.time()
             d._backtests()  # walk-forward backtests and, for India, the options desk on NSE prices
             log_(f"{mid} backtests in {time.time() - t:.0f}s")
+    from . import costs
+    gh = costs.github_usage()  # only inside GitHub Actions
+    if gh:
+        eng.store.put("platform:github", gh)
     if out.exists():
         shutil.rmtree(out)
     (out / "api").mkdir(parents=True)
@@ -65,7 +69,7 @@ def build(eng, out: str | Path, backtests: bool = False, stocks: int = 12, log_=
         import base64
         tok = base64.b64encode(f"{eng.s.app_username}:{eng.s.app_password}".encode()).decode()
         headers["Authorization"] = f"Basic {tok}"
-    paths = ["/api/markets", "/api/alerts"]
+    paths = ["/api/markets", "/api/alerts", "/api/costs"]
     for mid, d in eng.desks.items():
         q = f"?market={mid}"
         paths += [f"/api/{p}{q}" for p in ("status", "forecast", "market", "news", "backtests", "track-record", "benchmarks",

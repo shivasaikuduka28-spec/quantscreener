@@ -51,3 +51,21 @@ def test_hourly_limit_counts_failed_calls(tmp_path):
     for _ in range(2):
         a._record("xai", "grok-4", 0.0, "failed", {}, ok=False)
     assert not LLM(s, st)._allow()
+
+
+def test_cost_report_totals_and_projection(tmp_path):
+    from quantscreener import costs
+    st = Store(str(tmp_path / "t.db"))
+    s = _s(cost_fixed_monthly="VPS:6, bad, Domain:1.5")
+    now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+    for d in range(1, 11):  # $0.50 a day for ten days
+        st.log_llm({"ts": datetime(2026, 12, d, 9, tzinfo=timezone.utc).isoformat(), "provider": "xai", "model": "grok-4",
+                    "purpose": "news scoring", "cost_usd": 0.5, "input_tokens": 1000, "output_tokens": 100, "searches": 1})
+    st.put("platform:github", {"runs": 300, "minutes": 900, "cost_usd": 0.0, "note": "free"})
+    r = costs.report(st, s, usd_inr=90.0, now=now)
+    assert r["totals"]["llm_month_to_date_usd"] == 5.0
+    assert [f["name"] for f in r["platform"]["fixed"]] == ["VPS", "Domain"]
+    assert abs(r["totals"]["month_to_date_usd"] - (5.0 + 7.5 * 10.5 / 31)) < 1e-6
+    # last 7 days averaged 0.5 x 6 / 7 a day; 20.5 days left
+    assert abs(r["totals"]["projected_month_usd"] - (5.0 + 3.0 / 7 * 20.5 + 7.5)) < 1e-6
+    assert r["llm"]["by_purpose"][0]["calls"] == 10 and r["llm"]["by_purpose"][0]["searches"] == 10

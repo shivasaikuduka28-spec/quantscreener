@@ -85,6 +85,16 @@
       </div>
     </div>
 
+    <div class="card mt">
+      <h2>Compared with other forecasts</h2>
+      <p class="sub" id="cmp-sub">Our forecast next to the market's own: the range the options market prices, the Kalshi crowd's odds (US), and a random walk that knows nothing. Each cell shows the median, the 90% range and, where the source takes a view, P(up).</p>
+      <div class="table-wrap"><table id="tbl-cmp"></table></div>
+      <h3 class="mt">How each source has scored</h3>
+      <p class="sub">Every source is logged at each refresh and scored on the actual close, and only on closes that we also forecast within the same hour. A 90% range should hold about 90% of closes. The quantile loss rewards ranges that are tight and still right; lower is better. "Ours better by" is how much lower our loss was on the same closes.</p>
+      <div class="table-wrap"><table id="tbl-cmp-score"></table></div>
+      <p class="sub mt" id="cmp-eq"></p>
+    </div>
+
     <div class="grid cols-2 mt">
       <div class="card">
         <h2>Market cues</h2>

@@ -31,6 +31,8 @@ HINTS = {
     "news": "No news feed answered from this network, so headlines, news sentiment and news alerts are off.",
     "llm": "An LLM key did not work. The app runs without it (no AI notes); fix the key in .env.",
     "alerts": "A notification channel failed; check its settings in .env.",
+    "benchmarks": "A comparison source did not answer, so its column stays empty on the dashboard; "
+                  "every other source and our own forecasts carry on.",
     "calendar": "A hand-kept calendar is running out; the detail line says which file to update and where "
                 "the official dates come from.",
     "security": "APP_PASSWORD is empty, so anyone who can reach this server can open the dashboard. "
@@ -77,6 +79,54 @@ def _history(p, sym: str, interval: str, period: str, min_rows: int, cal=None):
                 return "warn", detail + f"; newest bar is {age:.0f} min old while the market is open"
             detail += f"; {age:.0f} min behind"
         return "ok", detail
+    return fn
+
+
+def _kalshi(series: str):
+    def fn():
+        from .benchmarks import Kalshi, kalshi_distribution, kalshi_event_date
+        k = Kalshi()
+        ev = k.events(series)
+        if not ev:
+            return "fail", k.last_error or "no open events"
+        dated = sorted((kalshi_event_date(e.get("event_ticker", "")), e) for e in ev
+                       if kalshi_event_date(e.get("event_ticker", "")))
+        if not dated:
+            return "warn", f"{len(ev)} open events, none for a 4pm close: " + ", ".join(e.get("event_ticker", "?") for e in ev[:4])
+        d, e = dated[0]
+        mk = e.get("markets") or []
+        strikes = [x.get("floor_strike") or x.get("cap_strike") for x in mk if x.get("floor_strike") or x.get("cap_strike")]
+        mid = float(sorted(strikes)[len(strikes) // 2]) if strikes else 0
+        dist = kalshi_distribution(mk, mid) if mid else None
+        if not dist:
+            keys = sorted((mk[0] if mk else {}).keys())
+            return "warn", f"{e.get('event_ticker')}: {len(mk)} markets but no usable distribution; market fields: {keys}"
+        return "ok", (f"{len(ev)} open events; {e.get('event_ticker')} ({d}): {dist['buckets']} buckets, "
+                      f"median {dist['q50']:,.0f}, 90% {dist['q05']:,.0f}-{dist['q95']:,.0f}, book sums to {dist['book_total']}")
+    return fn
+
+
+def _equity_iv(p, sym: str):
+    def fn():
+        v = p.equity_atm_iv(sym)
+        if not v:
+            return "fail", getattr(p, "last_error", None) or "no option chain"
+        return "ok", f"{100 * v['iv']:.1f}% a year, expiry {v.get('expiry')}"
+    return fn
+
+
+def _bhav_ivs(cal):
+    def fn():
+        import tempfile
+        from .options.bhavcopy import latest_implied_vols
+        with tempfile.TemporaryDirectory() as tmp:
+            ivs = latest_implied_vols(tmp, cal.now().date())
+        if not ivs:
+            return "fail", "no bhavcopy in the last few days"
+        stocks = [k for k, v in ivs.items() if v.get("kind") == "STO"]
+        nifty = ivs.get("NIFTY")
+        return "ok", (f"{len(stocks)} stocks; " + (f"NIFTY {100 * nifty['iv']:.1f}% ({nifty['date']}, expiry {nifty['expiry']})"
+                                                  if nifty else "no NIFTY row"))
     return fn
 
 
@@ -286,6 +336,20 @@ def run(settings=None, markets=None, stream_seconds: float = 30.0, test_alert: b
         else:
             c.probe("upstox", "Nifty option chain (Upstox)",
                     lambda: ("off", "UPSTOX_ANALYTICS_TOKEN not set (only needed where NSE is blocked)"))
+    from .benchmarks import INDICES
+    for m in ms.values():
+        for name, ysym, _, vix, series in INDICES.get(m.id, []):
+            if ysym != m.index_symbol:
+                c.probe("benchmarks", f"{name} daily (Yahoo)", _history(p, ysym, "1d", "5y", 1000))
+            if vix != m.vix_symbol:
+                c.probe("benchmarks", f"{vix} (Yahoo)", _history(p, vix, "1d", "1y", 100))
+            if series:
+                c.probe("benchmarks", f"Kalshi {name} range markets", _kalshi(series))
+        if m.id == "US":
+            c.probe("benchmarks", "^VIX1D (Yahoo)", _history(p, "^VIX1D", "1d", "1y", 100))
+            c.probe("benchmarks", f"{_stock(m)} option implied vol (Yahoo)", _equity_iv(p, _stock(m)))
+    if "IN" in ms:
+        c.probe("benchmarks", "Stock and index implied vols (NSE bhavcopy)", _bhav_ivs(ms["IN"].cal))
     for m in ms.values():
         c.probe("news", f"News feeds ({m.id})", _news(FEEDS_US if m.id == "US" else FEEDS_IN))
     c.probe("llm", "Grok (xAI)", _grok(s) if s.xai_api_key else lambda: ("off", "XAI_API_KEY not set"))

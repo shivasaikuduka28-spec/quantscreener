@@ -307,6 +307,45 @@ class LiveProvider:
                 return oc
         return None
 
+    def equity_atm_iv(self, symbol: str) -> dict | None:
+        """At-the-money implied vol of a US stock's options from Yahoo: the
+        first expiry at least 5 days out, the strike nearest the price, the
+        average IV implied by the call and put mid prices."""
+        import math
+        from datetime import date as _date
+        from .base import NYSE
+        from ..options.analytics import implied_vol
+        key = ("eqiv", symbol)
+        hit = self._cache.get(key, 6 * 3600)
+        if hit is not None:
+            return hit or None
+        t = self._yf.Ticker(symbol)
+        exps = self._call(f"options({symbol})", lambda: t.options)
+        if not exps:
+            return None
+        today = datetime.now(NYSE.tz).date()
+        exp = next((e for e in exps if (_date.fromisoformat(e) - today).days >= 5), None)
+        q = self.quote(symbol)
+        if not exp or not q:
+            return None
+        ch = self._call(f"option_chain({symbol},{exp})", lambda: t.option_chain(exp))
+        if ch is None:
+            return None
+        s, ty = q.price, ((_date.fromisoformat(exp) - today).days + 0.3) / 365
+        ivs = []
+        for kind, df in (("C", ch.calls), ("P", ch.puts)):
+            if df is None or df.empty:
+                continue
+            for _, r in df.iloc[(df["strike"] - s).abs().argsort()[:2]].iterrows():
+                bid, ask = float(r.get("bid") or 0), float(r.get("ask") or 0)
+                px = (bid + ask) / 2 if bid > 0 and ask > 0 else float(r.get("lastPrice") or 0)
+                iv = implied_vol(px, s, float(r["strike"]), ty, 0.04, kind) if px > 0 else None
+                if iv and 0.03 < iv < 3 and math.isfinite(iv):
+                    ivs.append(iv)
+        out = {"iv": sum(ivs) / len(ivs), "expiry": exp, "date": today.isoformat(), "source": "yahoo"} if ivs else {}
+        self._cache.put(key, out)
+        return out or None
+
     def institutional_flows(self) -> dict | None:
         key = ("fii",)
         hit = self._cache.get(key, 1800)

@@ -238,6 +238,51 @@ function renderOptions(o) {
       <td><b>${fmt(r.strike, 0)}</b></td><td>${fmt(r.pe_ltp, 1)}</td><td>${fmt(r.pe_iv, 1)}</td><td>${fmt(r.pe_oi, 0)}</td></tr>`).join("") + "</tbody>";
 }
 
+/* ---------------- Other forecasts ---------------- */
+const SRC_ORDER = ["ours", "options", "kalshi", "random_walk"];
+function cmpCell(v, spot) {
+  if (!v) return '<td class="cmp"><span class="muted">–</span></td>';
+  const pu = v.p_up == null ? "" : `<br><span class="muted">P(up) ${pp(v.p_up)}</span>`;
+  return `<td class="cmp" title="${esc(v.note || "")}"><b>${fmt(v.q50)}</b> <span class="muted">${pct(100 * (v.q50 / spot - 1), 2)}</span>` +
+    `<br><span class="muted">${fmt(v.q05)}–${fmt(v.q95)}</span>${pu}</td>`;
+}
+function renderCompare(b) {
+  const live = b?.live, names = b?.sources || {};
+  const srcs = SRC_ORDER.filter((s) => (live?.indices || []).some((ix) => (ix.targets || []).some((t) => t.sources[s])));
+  if (!live || !srcs.length) { $("tbl-cmp").innerHTML = '<tbody><tr><td class="empty">Comparison appears after the first refresh.</td></tr></tbody>'; }
+  else {
+    $("tbl-cmp").innerHTML = `<thead><tr><th class="l">Index</th><th class="l">Close of</th><th>Level</th>` +
+      srcs.map((s, i) => `<th class="${i === 1 ? "sep" : ""}">${esc(names[s] || s)}</th>`).join("") + "</tr></thead><tbody>" +
+      live.indices.map((ix) => ix.error ? `<tr><td class="l"><b>${esc(ix.name)}</b></td><td class="l muted" colspan="${2 + srcs.length}">${esc(ix.error)}</td></tr>` :
+        ix.targets.map((t, j) => `<tr><td class="l">${j ? "" : `<b>${esc(ix.name)}</b>`}</td>
+          <td class="l">${esc(new Date(t.target + "T12:00:00Z").toLocaleDateString(MK.locale, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }))}
+          <br><span class="muted" style="font-size:11px">${fmt(t.sessions, 1)} sessions</span></td><td>${j ? "" : fmt(ix.spot)}</td>` +
+          srcs.map((s, i) => cmpCell(t.sources[s], ix.spot).replace('<td class="cmp"', `<td class="cmp${i === 1 ? " sep" : ""}"`)).join("") + "</tr>").join("")).join("") + "</tbody>";
+    const notes = [...new Set(live.indices.flatMap((ix) => (ix.targets || []).flatMap((t) => Object.entries(t.sources)
+      .filter(([s]) => s === "options").map(([, v]) => `${ix.name}: ${v.note}`))))];
+    $("cmp-sub").textContent = "Our forecast next to the market's own: the range the options market prices, the Kalshi crowd's odds (S&P 500 and Nasdaq-100, next close), and a random walk that knows nothing. " +
+      "Each cell shows the median, the 90% range and, where the source takes a view, P(up). Option ranges are risk-neutral, so they usually run a little wide and take no view on direction. " +
+      (notes.length ? `Options basis: ${notes.join("; ")}.` : "") + (live.kalshi_error ? ` Kalshi did not answer: ${live.kalshi_error}.` : "");
+  }
+  const sc = b?.scorecard || [];
+  $("tbl-cmp-score").innerHTML = !sc.length ? '<tbody><tr><td class="empty">Scoring starts when the first forecast close is in: comparisons are on the same closes, so give it a few sessions.</td></tr></tbody>' :
+    `<thead><tr><th class="l">Index</th><th class="l">Horizon</th><th class="l">Source</th><th>Closes</th><th>90% range held</th><th>50% range held</th><th>Quantile loss</th><th>Ours better by</th><th>P(up) Brier: source / ours</th></tr></thead><tbody>` +
+    sc.map((r) => `<tr><td class="l">${esc((live?.indices || []).find((ix) => ix.symbol === r.symbol)?.name || r.symbol)}</td><td class="l">${esc(r.lead)}</td>
+      <td class="l">${r.source === "ours" ? "<b>" + esc(names.ours || "Ours") + "</b>" : esc(names[r.source] || r.source)}</td><td>${fmt(r.n, 0)}</td>
+      <td>${pp(r.band90_coverage)}</td><td>${pp(r.band50_coverage)}</td><td>${fmt(r.pinball_pct, 3)}%</td>
+      <td class="${cls(r.ours_better_by)}">${r.ours_better_by == null ? "–" : pct(100 * r.ours_better_by, 0)}</td>
+      <td>${r.brier == null ? "–" : `${fmt(r.brier, 3)} / ${fmt(r.brier_ours, 3)}`}</td></tr>`).join("") + "</tbody>";
+  const eq = b?.equities;
+  if (eq) {
+    const rk = eq.ranking || {}, rg = eq.ranges || {};
+    const ic = (k, n) => rk[k] ? `${n} ${fmt(rk[k].mean_ic, 3)}${rk[k].t_stat != null ? ` (t ${fmt(rk[k].t_stat, 1)})` : ""}` : null;
+    const parts = [ic("ours", "our 10-day forecast"), ic("street", "Street consensus upside"), ic("fair_value", "our fair-value upside")].filter(Boolean);
+    const rng = ["ours", "options"].filter((k) => rg[k]).map((k) => `${k === "ours" ? "ours" : "options"} held ${pp(rg[k].coverage90)} at an average width of ${fmt(rg[k].avg_width_pct, 1)}%`);
+    $("cmp-eq").textContent = eq.snapshots_scored ? `Stocks, 10 sessions ahead (${eq.snapshots_scored} daily snapshots scored): rank correlation with the actual returns, ${parts.join("; ")}. 90% ranges: ${rng.join("; ")}.`
+      : `Stocks: ${eq.snapshots_logged || 0} daily snapshot${eq.snapshots_logged === 1 ? "" : "s"} of every source's view logged${eq.first_snapshot ? ` since ${eq.first_snapshot}` : ""}; each is scored 10 sessions later (ranking against the Street's targets, ranges against the options market).`;
+  }
+}
+
 /* ---------------- Screener ---------------- */
 let screen = null, sortKey = "score", sortDir = -1;
 const SIG = { "Strong buy candidate": "good", "Buy candidate": "good", "Hold / watch": "off", "Avoid": "crit" };
@@ -247,6 +292,9 @@ const COLS = [
   ["earnings_in_sessions", "Results", "l"], ["score_value", "Value"], ["score_quality", "Quality"], ["score_momentum", "Momentum"], ["score_ml", "ML"],
   ["fair_value", "Fair value"], ["upside_pct", "Upside"], ["pe", "P/E"], ["pred_ret_10d", "10d forecast"], ["p_up_10d", "P(up) 10d"],
   ["entry_low", "Buy zone"], ["target_10d", "Target 10d"], ["stop_loss", "Stop"], ["reward_risk", "Reward/risk"],
+  // other views of the same stock, to the right of ours
+  ["low_10d", "Our 10d range (90%)", "sep"], ["opt_move_10d_pct", "Options 10d range (90%)"],
+  ["street_upside_pct", "Street target"], ["street_rating", "Street rating", "l"],
 ];
 /* News check of the fair value: a recent shock and what the review found. */
 const VFLAG = { unexplained_shock: ["warn", "Shock: news not checked"], structural_hit: ["crit", "Structural hit"],
@@ -293,7 +341,7 @@ function renderScreener(data) {
     screen = data;
     const m = data.model?.["10"];
     $("scr-sub").innerHTML = `${data.rows.length} ${esc(data.universe_name || "stocks")}, prices in ${esc(MK.currency_symbol)}. Score = value 30% · quality 20% · momentum 20% · ML forecast 30%, with the ML weight scaled by its validated skill ` +
-      `(${m ? `cross-sectional IC ${fmt(m.val_ic, 3)}, edge used ${pp(m.shrink)}` : "not trained"}). A results date inside the holding window is flagged. Updated ${when(data.generated_at, false)} ${MK.tz_label}. Click a row for the full analysis.`;
+      `(${m ? `cross-sectional IC ${fmt(m.val_ic, 3)}, edge used ${pp(m.shrink)}` : "not trained"}). A results date inside the holding window is flagged. The columns on the right are other views of the same stock: the 10-session range its options price, and Wall Street's 12-month consensus target and rating (via Yahoo). Updated ${when(data.generated_at, false)} ${MK.tz_label}. Click a row for the full analysis.`;
     const fill = (sel, vals) => { const cur = sel.value; sel.innerHTML = sel.options[0].outerHTML + [...new Set(vals)].sort().map((v) => `<option>${esc(v)}</option>`).join(""); sel.value = cur; };
     fill($("scr-signal"), data.rows.map((r) => r.signal));
     fill($("scr-sector"), data.rows.map((r) => r.sector));
@@ -310,7 +358,11 @@ function renderScreener(data) {
       <td>${fmt(r.score_value, 0)}</td><td>${fmt(r.score_quality, 0)}</td><td>${fmt(r.score_momentum, 0)}</td><td>${fmt(r.score_ml, 0)}</td>
       <td>${fmt(r.fair_value)}</td><td class="${cls(r.upside_pct)}">${pct(r.upside_pct, 1)}</td><td>${fmt(r.pe, 1)}</td>
       <td class="${cls(r.pred_ret_10d)}">${pct(100 * (r.pred_ret_10d ?? 0), 2)}</td><td>${pp(r.p_up_10d)}</td>
-      <td>${fmt(r.entry_low)}–${fmt(r.entry_high)}</td><td>${fmt(r.target_10d)}</td><td>${fmt(r.stop_loss)}</td><td>${fmt(r.reward_risk, 2)}</td></tr>`).join("") + "</tbody>";
+      <td>${fmt(r.entry_low)}–${fmt(r.entry_high)}</td><td>${fmt(r.target_10d)}</td><td>${fmt(r.stop_loss)}</td><td>${fmt(r.reward_risk, 2)}</td>
+      <td class="sep cmp">${r.low_10d ? `${fmt(r.low_10d)}–${fmt(r.high_10d)}<br><span class="muted">±${fmt(100 * (r.high_10d / r.low_10d - 1) / 2, 1)}%</span>` : "–"}</td>
+      <td class="cmp" title="${r.opt_iv ? `At-the-money implied vol ${fmt(100 * r.opt_iv, 1)}% a year, ${esc(r.opt_iv_date || "")}` : "No option prices for this stock"}">${r.opt_low_10d ? `${fmt(r.opt_low_10d)}–${fmt(r.opt_high_10d)}<br><span class="muted">±${fmt(1.645 * r.opt_move_10d_pct, 1)}%</span>` : '<span class="muted">–</span>'}</td>
+      <td class="cmp" title="${r.street_low ? `Analysts' range ${fmt(r.street_low)}–${fmt(r.street_high)}; a 12-month view` : ""}">${r.street_target ? `${fmt(r.street_target)}<br><span class="${cls(r.street_upside_pct)}" style="font-size:11px">${pct(r.street_upside_pct, 1)}</span>` : '<span class="muted">–</span>'}</td>
+      <td class="l cmp">${r.street_label ? `${esc(r.street_label)}<br><span class="muted">${fmt(r.street_n, 0)} analysts</span>` : '<span class="muted">–</span>'}</td></tr>`).join("") + "</tbody>";
 }
 $("tbl-screener").addEventListener("click", (e) => {
   const th = e.target.closest("th[data-k]");
@@ -596,6 +648,7 @@ async function loadAll(force = false) {
       api(mq("/api/option-trades")).then((ot) => { renderOptionTrades(ot); renderOptionBacktest(ot.backtest); }).catch(() => {});
     }
     renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
+    api(mq("/api/benchmarks")).then((b) => { if (id === MK.id) renderCompare(b); }).catch(() => {});
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }
   } catch (e) {

@@ -33,8 +33,9 @@ INDEX_PARAMS = {
     # symbol: (beta to the country factor, idiosyncratic daily vol, price level)
     NIFTY_INDEX: (1.0, 0.0, 24000.0), BANKNIFTY_INDEX: (1.25, 0.004, 51000.0),
     SP500_INDEX: (1.0, 0.0, 6850.0), "^IXIC": (1.2, 0.003, 23500.0), "^DJI": (0.9, 0.0025, 48000.0),
-    "^RUT": (1.15, 0.005, 2450.0),
+    "^RUT": (1.15, 0.005, 2450.0), "^BSESN": (0.98, 0.0015, 80000.0), "^NDX": (1.25, 0.004, 25500.0),
 }
+VIX_LIKE = {"^VXN": 1.25, "^VIX1D": 0.9}  # other US volatility indices: scaled copies of the VIX
 FACTOR = {  # GARCH(1,1) country factor: drift, starting daily vol
     "IN": (0.00045, 0.011), "US": (0.00040, 0.010),
 }
@@ -105,6 +106,10 @@ def _daily_full(symbol: str, span_end: date) -> pd.DataFrame:
     """Daily OHLCV over the whole fixed span (including future dates, which
     callers never reveal beyond the current session)."""
     m = _market(symbol)
+    if symbol in VIX_LIKE:
+        v = _daily_full(US_VIX, span_end).copy()
+        v[["open", "high", "low", "close"]] *= VIX_LIKE[symbol]
+        return v
     mkt = _market_factor(m, span_end)
     if symbol == VIX[m]:
         v = mkt["vix"].to_numpy()
@@ -268,6 +273,17 @@ class SyntheticProvider:
             "earningsTimestamp": int(earn.timestamp()),
             "currentPrice": price, "longBusinessSummary": "Synthetic company used for offline demos.",
         }
+
+    def equity_atm_iv(self, symbol: str) -> dict | None:
+        """At-the-money implied vol of a US stock's options (synthetic: its
+        recent realised vol with a premium and noise)."""
+        h = self.history(symbol, "1d", "6mo")
+        if len(h) < 30:
+            return None
+        rv = float(np.log(h["close"]).diff().tail(20).std() * np.sqrt(252))
+        rng = np.random.default_rng(_seed("iv", symbol, self._clock().date().isoformat()))
+        return {"iv": rv * float(rng.uniform(1.0, 1.3)), "expiry": None, "date": self._clock().date().isoformat(),
+                "source": "synthetic"}
 
     def option_chain(self, symbol: str = "NIFTY") -> dict | None:
         """Nifty weekly chain (India only; the US side of the app is equity-only)."""

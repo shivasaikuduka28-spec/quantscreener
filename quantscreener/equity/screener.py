@@ -67,6 +67,7 @@ class Screener:
         self.backtest: dict | None = None
         self.shocks: dict = {}
         self.reviews_source = None  # callable(symbols, now) -> {symbol: review}, set by the engine
+        self.implied_source = None  # callable(symbols) -> {symbol: {"iv", "date", "source"}}, set by the engine
         self._reviews: dict = {}
         self._stage = None
 
@@ -202,6 +203,7 @@ class Screener:
         self._earnings(df, funds)
         self._score(df, models[10][1]["shrink"] if 10 in models else 0.0)
         self._plans(df, prices)
+        self._benchmarks(df, funds)
         rows = df.sort_values("score", ascending=False).reset_index(names="symbol")
         out = {
             "generated_at": self.m.cal.now().isoformat(),
@@ -267,6 +269,27 @@ class Screener:
         df["fair_value"] = df["fair_value"].astype(float)
         df["upside_pct"] = 100 * (df["fair_value"] / df["price"] - 1)
         df["analyst_upside_pct"] = 100 * (df["analyst_target"] / df["price"] - 1)
+
+    def _benchmarks(self, df: pd.DataFrame, funds: dict[str, dict]):
+        """Other views of each stock, shown to the right of ours: the Street's
+        consensus (target, range and rating, via Yahoo) and the 10-session
+        range the stock's options imply."""
+        from ..benchmarks import street_label
+        get = lambda k: pd.Series({s: (funds.get(s) or {}).get(k) for s in df.index}, dtype=float)
+        df["street_target"] = get("targetMeanPrice")
+        df["street_low"], df["street_high"] = get("targetLowPrice"), get("targetHighPrice")
+        df["street_n"] = get("numberOfAnalystOpinions")
+        df["street_upside_pct"] = 100 * (df["street_target"] / df["price"] - 1)
+        rec = get("recommendationMean")
+        df["street_rating"] = rec
+        df["street_label"] = [street_label(x) if pd.notna(x) else None for x in rec]
+        ivs = self.implied_source(list(df.index)) if self.implied_source else {}
+        df["opt_iv"] = [float((ivs.get(s) or {}).get("iv") or np.nan) for s in df.index]
+        df["opt_iv_date"] = [(ivs.get(s) or {}).get("date") for s in df.index]
+        sig = df["opt_iv"] * math.sqrt(10 / self.m.days_per_year)
+        df["opt_low_10d"] = df["price"] * np.exp(-1.645 * sig)
+        df["opt_high_10d"] = df["price"] * np.exp(1.645 * sig)
+        df["opt_move_10d_pct"] = 100 * sig  # one standard deviation
 
     def _earnings(self, df: pd.DataFrame, funds: dict[str, dict]):
         """Next results date and the trading sessions before it (0 = the report

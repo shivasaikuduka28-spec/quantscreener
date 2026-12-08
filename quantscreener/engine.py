@@ -26,6 +26,7 @@ from .config import get_settings
 from .data import get_provider
 from .data import events
 from .data.base import to_tz
+from .benchmarks import IndexBenchmarks
 from .equity.review import ValuationReviewer
 from .equity.screener import Screener
 from .features import daily_features
@@ -58,6 +59,8 @@ class MarketDesk:
         self.screener = Screener(provider, settings, m)
         self.reviewer = ValuationReviewer(llm, store, self.news, m, settings)
         self.screener.reviews_source = self.reviewer.cached
+        self.benchmarks = IndexBenchmarks(self)
+        self.screener.implied_source = self._stock_implied_vols
         self.state: dict = {"status": "starting", "market": m.id}
         self._stock_cache: dict[str, tuple[float, dict]] = {}
         self._last = {"screener": 0.0, "backtest": 0.0, "cycle": 0.0}
@@ -94,6 +97,10 @@ class MarketDesk:
             inputs = self.index.inputs()
             screen = time.time() - self._last["screener"] > self.s.screener_refresh_seconds or self.screener.last is None
             data = self.screener.load() if screen else None
+            # other forecasts' inputs, fetched before the screener builds its rows
+            eod_iv = (self._safe(self._eod_ivs) or {}) if self.m.id == "IN" else {}
+            if self.m.id == "US":
+                self._safe(self._refresh_stock_ivs)
             fc = COMPUTE.run(self._models, news["sentiment"]["score"], inputs, data, priority=self.priority)
             # scheduled events over the next sessions, each with the session whose close it moves first
             fc["events"] = events.upcoming(self.cal, self.m.id, now)
@@ -106,6 +113,9 @@ class MarketDesk:
                 if n:
                     COMPUTE.run(self.screener.reapply_reviews, priority=self.priority)
             opt = self._options(fc) if self.m.has_options else None
+            self.state["benchmarks"] = self._safe(self.benchmarks.build, fc, eod_iv)
+            if screen:
+                self._safe(self._log_equity_snapshot)
             cues = self._cues()
             flows = self._safe(self.p.institutional_flows) if self.m.id == "IN" else None
             self._log_predictions(fc)
@@ -192,6 +202,70 @@ class MarketDesk:
                 out.append({"name": name, "symbol": sym, "price": q.price, "change_pct": q.change_pct,
                             "ts": q.ts.isoformat()})
         return out
+
+    # ------------------------------------------------------------------ benchmarks
+    def _eod_ivs(self) -> dict:
+        """Implied vols of every NSE F&O stock and index at the last close
+        (one bhavcopy download a day; India only)."""
+        if self.p.name == "synthetic":
+            return {}
+        from .options.bhavcopy import latest_implied_vols
+        today = self.cal.now().date()
+        hit = getattr(self, "_eod_iv_cache", None)
+        if hit and hit[0] == today and time.time() - hit[1] < 1800:
+            return hit[2]
+        ivs = latest_implied_vols(self.s.cache_dir or "data/cache", today)
+        self._eod_iv_cache = (today, time.time(), ivs)
+        return ivs
+
+    def _stock_implied_vols(self, symbols: list[str]) -> dict:
+        if self.m.id == "IN":
+            ivs = (getattr(self, "_eod_iv_cache", None) or (None, None, {}))[2]
+            return {s: ivs[s] for s in symbols if s in ivs and ivs[s].get("kind") == "STO"}
+        out = {}
+        for s in symbols:
+            v = self.store.get(f"eqiv:{self.m.id}:{s}")
+            if v and v.get("iv"):
+                out[s] = v
+        return out
+
+    def _refresh_stock_ivs(self, per_cycle: int = 15):
+        """US stocks' option-implied vols from Yahoo: a few per refresh, each
+        refreshed once a day, so the whole universe fills in within the hour."""
+        fn = getattr(self.p, "equity_atm_iv", None)
+        syms = list(self.screener.universe)
+        if fn is None or not syms:
+            return
+        today = self.cal.now().date().isoformat()
+        stale = [s for s in syms if (self.store.get(f"eqiv:{self.m.id}:{s}") or {}).get("date") != today]
+        for sym in stale[:per_cycle]:
+            v = self._safe(fn, self.m.ysym(sym))
+            self.store.put(f"eqiv:{self.m.id}:{sym}", v or {"date": today, "iv": None})
+
+    def _log_equity_snapshot(self):
+        """Once a day, what every source said about every stock; scored after
+        10 sessions in equity_benchmarks()."""
+        from .benchmarks import equity_snapshot
+        rows = (self.screener.last or {}).get("rows", [])
+        today = self.cal.now().date()
+        if not rows or not self.cal.is_trading_day(today):
+            return
+        key = f"eqbench:{self.m.id}"
+        snaps = self.store.get(key) or {}
+        if today.isoformat() not in snaps:
+            snaps[today.isoformat()] = equity_snapshot(rows)
+            cutoff = (today - timedelta(days=200)).isoformat()
+            self.store.put(key, {d: v for d, v in snaps.items() if d >= cutoff})
+
+    def equity_benchmarks(self) -> dict:
+        from .benchmarks import equity_scorecard
+        snaps = self.store.get(f"eqbench:{self.m.id}") or {}
+        prices = getattr(self.screener, "_prices", None) or {}
+        return {"market": self.m.id, **equity_scorecard(snaps, prices),
+                "snapshots_logged": len(snaps), "first_snapshot": min(snaps) if snaps else None}
+
+    def benchmark_report(self) -> dict:
+        return {**self.benchmarks.report(), "equities": self.equity_benchmarks()}
 
     def _options(self, fc: dict) -> dict | None:
         """Nifty weekly options ranked under the forecast (India only)."""
@@ -383,23 +457,30 @@ class MarketDesk:
             self.store.close_option_trade(r["id"], exp.isoformat(), settle, pnl, "win" if pnl > 0 else "loss")
 
     def _score_predictions(self):
-        sym = self.m.index_symbol
-        pend = self.store.pending_predictions((self.cal.now() - timedelta(minutes=10)).isoformat(), sym)
-        if not pend:
-            return
-        bars = to_tz(self.p.history(sym, "5m", "60d"), self.cal.tz)
-        daily = to_tz(self.p.history(sym, "1d", "1y"), self.cal.tz)
+        """Score every logged forecast whose target has passed: ours for the
+        main index (daily and intraday) and, for the benchmarked indices, ours
+        and every other source's daily forecasts."""
+        before = (self.cal.now() - timedelta(minutes=10)).isoformat()
+        syms = [self.m.index_symbol] + [s for s in self.benchmarks.symbols() if s != self.m.index_symbol]
         today = self.cal.now().date()
-        for r in pend:
-            t = pd.Timestamp(r["target"]).tz_convert(self.cal.tz)
-            if r["horizon"] == "daily":
-                d = daily[daily.index.date == t.date()]
-                if len(d) and (t.date() < today or not self.cal.is_open()):
-                    self.store.score_prediction(r["id"], float(d["close"].iloc[-1]))
-            else:  # the forecast is for the close of the bar that starts at t
-                b = bars[bars.index == t]
-                if len(b):
-                    self.store.score_prediction(r["id"], float(b["close"].iloc[0]))
+        for sym in syms:
+            pend = self.store.pending_predictions(before, sym)
+            if not pend:
+                continue
+            daily = to_tz(self.p.history(sym, "1d", "1y"), self.cal.tz)
+            bars = None
+            for r in pend:
+                t = pd.Timestamp(r["target"]).tz_convert(self.cal.tz)
+                if r["horizon"] == "daily":
+                    d = daily[daily.index.date == t.date()]
+                    if len(d) and (t.date() < today or not self.cal.is_open()):
+                        self.store.score_prediction(r["id"], float(d["close"].iloc[-1]))
+                else:  # the forecast is for the close of the bar that starts at t
+                    if bars is None:
+                        bars = to_tz(self.p.history(sym, "5m", "60d"), self.cal.tz)
+                    b = bars[bars.index == t]
+                    if len(b):
+                        self.store.score_prediction(r["id"], float(b["close"].iloc[0]))
 
     # ------------------------------------------------------------------ alerts
     def _run_alerts(self, news: dict, fc: dict, opt: dict | None):

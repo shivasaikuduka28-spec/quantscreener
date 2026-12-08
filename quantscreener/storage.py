@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS option_trades (id INTEGER PRIMARY KEY AUTOINCREMENT, 
 CREATE INDEX IF NOT EXISTS option_trades_open ON option_trades(market, outcome);
 """
 # Columns added after the first release; created on old databases at startup.
-MIGRATIONS = {"news": {"market": "TEXT"}, "alerts": {"market": "TEXT"}}
+MIGRATIONS = {"news": {"market": "TEXT"}, "alerts": {"market": "TEXT"},
+              # NULL = our own forecast; otherwise the benchmark it came from (see benchmarks.py)
+              "predictions": {"source": "TEXT"}}
 
 
 class Store:
@@ -85,15 +87,25 @@ class Store:
         return rows
 
     # predictions
-    def log_prediction(self, made_at: str, target: str, symbol: str, horizon: str, spot: float, q: dict, p_up: float):
-        # one prediction per (symbol, horizon, target) per hour keeps the log tidy
+    def log_prediction(self, made_at: str, target: str, symbol: str, horizon: str, spot: float, q: dict,
+                       p_up: float | None, source: str | None = None):
+        # one prediction per (symbol, horizon, target, source) per hour keeps the log tidy
         hour = made_at[:13]
-        if self._query("SELECT 1 FROM predictions WHERE symbol=? AND horizon=? AND target=? AND substr(made_at,1,13)=?",
-                       (symbol, horizon, target, hour)):
+        if self._query("SELECT 1 FROM predictions WHERE symbol=? AND horizon=? AND target=? AND substr(made_at,1,13)=? "
+                       "AND source IS ?", (symbol, horizon, target, hour, source)):
             return
-        self._exec("INSERT INTO predictions (made_at,target,symbol,horizon,spot,q05,q25,q50,q75,q95,p_up) "
-                   "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                   (made_at, target, symbol, horizon, spot, q["q05"], q["q25"], q["q50"], q["q75"], q["q95"], p_up))
+        self._exec("INSERT INTO predictions (made_at,target,symbol,horizon,spot,q05,q25,q50,q75,q95,p_up,source) "
+                   "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (made_at, target, symbol, horizon, spot, q["q05"], q["q25"], q["q50"], q["q75"], q["q95"], p_up,
+                    source))
+
+    def scored_predictions(self, symbol: str) -> list[dict]:
+        """Every scored forecast of one symbol, ours and the benchmarks'."""
+        return self._query("SELECT * FROM predictions WHERE realised IS NOT NULL AND symbol=?", (symbol,))
+
+    def pending_symbols(self, before_iso: str) -> list[str]:
+        return [r["symbol"] for r in self._query(
+            "SELECT DISTINCT symbol FROM predictions WHERE realised IS NULL AND target<=?", (before_iso,))]
 
     def pending_predictions(self, before_iso: str, symbol: str | None = None) -> list[dict]:
         """Unscored predictions whose target time has passed. Targets are stored
@@ -108,9 +120,10 @@ class Store:
 
     def track_record(self, symbol: str | None = None) -> dict:
         if symbol:
-            rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL AND symbol=?", (symbol,))
+            rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL AND symbol=? AND source IS NULL",
+                               (symbol,))
         else:
-            rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL")
+            rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL AND source IS NULL")
         out: dict = {}
         for r in rows:
             g = out.setdefault(r["horizon"], {"n": 0, "dir_hits": 0, "in50": 0, "in90": 0, "abs_err_pct": 0.0})

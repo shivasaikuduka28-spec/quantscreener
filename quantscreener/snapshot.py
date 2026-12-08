@@ -68,7 +68,7 @@ def build(eng, out: str | Path, backtests: bool = False, stocks: int = 12, log_=
     paths = ["/api/markets", "/api/alerts"]
     for mid, d in eng.desks.items():
         q = f"?market={mid}"
-        paths += [f"/api/{p}{q}" for p in ("status", "forecast", "market", "news", "backtests", "track-record",
+        paths += [f"/api/{p}{q}" for p in ("status", "forecast", "market", "news", "backtests", "track-record", "benchmarks",
                                           "signals", "screener")]
         if d.m.has_options:
             paths += [f"/api/options{q}", f"/api/option-trades{q}"]

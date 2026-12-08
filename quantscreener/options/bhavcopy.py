@@ -139,3 +139,90 @@ def chain_for(df: pd.DataFrame, expiry: date, min_volume: float = 1.0, spot: flo
     lot = int(x["lot"].dropna().mode().iloc[0]) if x["lot"].notna().any() else None
     return {"spot": spot, "expiry": expiry.strftime("%d-%b-%Y"), "rows": rows, "source": "NSE bhavcopy",
             "lot_size": lot}
+
+
+# ---------------------------------------------------------------- implied volatility from closing prices
+def parse_all_options(raw: bytes) -> pd.DataFrame:
+    """Every option in one bhavcopy: index (IDO) and stock (STO) options."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        with z.open(z.namelist()[0]) as fh:
+            df = pd.read_csv(fh, low_memory=False)
+    df.columns = [c.strip() for c in df.columns]
+    df = df[df["FinInstrmTp"].astype(str).str.strip().isin(("IDO", "STO"))]
+    out = df[["TckrSymb", "FinInstrmTp"] + list(COLUMNS)].rename(columns={**COLUMNS, "TckrSymb": "symbol",
+                                                                          "FinInstrmTp": "kind"})
+    out["symbol"] = out["symbol"].astype(str).str.strip()
+    out["kind"] = out["kind"].astype(str).str.strip()
+    out["expiry"] = pd.to_datetime(out["expiry"]).dt.date
+    out["type"] = out["type"].astype(str).str.strip().str[0]
+    for c in ("strike", "close", "settle", "volume", "underlying"):
+        out[c] = pd.to_numeric(out[c], errors="coerce")
+    return out
+
+
+def atm_ivs(df: pd.DataFrame, day: date, r: float = 0.065, min_days: int = 3) -> dict[str, dict]:
+    """At-the-money implied volatility per underlying, from that day's closing
+    prices: the nearest expiry at least `min_days` away, the traded strike
+    nearest the underlying, the average of its call and put IVs."""
+    from .analytics import implied_vol
+    out = {}
+    for sym, g in df[(df["close"] > 0)].groupby("symbol"):
+        spot = g["underlying"].dropna()
+        if spot.empty:
+            continue
+        s = float(spot.median())
+        exps = sorted(e for e in g["expiry"].unique() if (e - day).days >= min_days)
+        for exp in exps[:2]:
+            x = g[g["expiry"] == exp]
+            ce, pe = x[x["type"] == "C"].set_index("strike"), x[x["type"] == "P"].set_index("strike")
+            both = sorted(set(ce.index) & set(pe.index), key=lambda k: abs(k - s))
+            ivs = []
+            t = ((exp - day).days + 0.3) / 365
+            for k in both[:2]:
+                for kind, tab in (("C", ce), ("P", pe)):
+                    row = tab.loc[k]
+                    row = row.iloc[0] if isinstance(row, pd.DataFrame) else row
+                    if (row.get("volume") or 0) <= 0:
+                        continue
+                    iv = implied_vol(float(row["close"]), s, float(k), t, r, kind)
+                    if iv and 0.03 < iv < 3:
+                        ivs.append(iv)
+            if ivs:
+                out[sym] = {"iv": float(sum(ivs) / len(ivs)), "date": day.isoformat(), "expiry": exp.isoformat(),
+                            "spot": s, "kind": str(g["kind"].iloc[0])}
+                break
+    return out
+
+
+def latest_implied_vols(cache_dir: str | Path, today: date, client: httpx.Client | None = None,
+                        lookback: int = 6) -> dict[str, dict]:
+    """Implied vols from the most recent bhavcopy NSE has published, cached
+    per day (one 1-2 MB download a day)."""
+    import json
+    root = Path(cache_dir) / "bhavcopy"
+    root.mkdir(parents=True, exist_ok=True)
+    c = client
+    for back in range(lookback):
+        d = today - timedelta(days=back)
+        if d.weekday() >= 5 or d < FIRST_DAY:
+            continue
+        p = root / f"ivs_{d:%Y%m%d}.json"
+        if p.exists():
+            return json.loads(p.read_text())
+        miss = root / f"ivs_{d:%Y%m%d}.none"
+        if miss.exists():
+            continue
+        try:
+            c = c or httpx.Client(headers=HEADERS, timeout=30, follow_redirects=True)
+            resp = c.get(url(d))
+        except httpx.HTTPError as e:
+            log.info("bhavcopy %s: %s", d, e)
+            return {}
+        if resp.status_code != 200 or not resp.content.startswith(b"PK"):
+            if d < today and resp.status_code == 404:
+                miss.touch()  # a holiday, or a weekday before today that will never have a file
+            continue
+        ivs = atm_ivs(parse_all_options(resp.content), d)
+        p.write_text(json.dumps(ivs))
+        return ivs
+    return {}

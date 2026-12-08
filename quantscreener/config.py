@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     # --- LLM / news -------------------------------------------------------
     xai_api_key: str = ""            # Grok (https://console.x.ai)
     xai_model: str = "grok-4.7"
+    xai_fast_model: str = "grok-4.20-0309-non-reasoning"  # headline scoring and the brief; "" = use xai_model
     xai_base_url: str = "https://api.x.ai/v1"
     anthropic_api_key: str = ""      # optional second LLM for analyst notes
     anthropic_model: str = "claude-opus-5-5"

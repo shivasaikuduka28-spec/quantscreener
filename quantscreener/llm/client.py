@@ -50,6 +50,9 @@ _PURPOSE = contextvars.ContextVar("llm_purpose", default=("other", None))
 TICKS_PER_USD = 1e10  # xAI reports cost_in_usd_ticks; checked against our own estimate before it is trusted
 
 
+_NO_MODEL = object()  # the requested model is not offered
+
+
 def _get(d, *path, default=0):
     for k in path:
         if not isinstance(d, dict):
@@ -162,42 +165,57 @@ class LLM:
 
     # ---------------- Grok ----------------
     def grok(self, system: str, user: str, want_json: bool = False, live_search: bool = False,
-             max_tokens: int = 4000) -> str | None:
+             max_tokens: int = 4000, fast: bool = False) -> str | None:
+        """fast=True uses the quicker, cheaper non-reasoning model (headline scoring, the brief);
+        if that model is not offered, the call falls back to the main one."""
+        model = self.s.xai_fast_model if fast and self.s.xai_fast_model else self.s.xai_model
         if not self.has_grok or not self._allow():
             return None
+        out = self._grok(model, system, user, want_json, live_search, max_tokens)
+        if out is _NO_MODEL and model != self.s.xai_model:
+            log.warning("Grok model %s is not offered; using %s", model, self.s.xai_model)
+            self.s.xai_fast_model = ""
+            out = self._grok(self.s.xai_model, system, user, want_json, live_search, max_tokens)
+        return None if out is _NO_MODEL else out
+
+    def _grok(self, model, system, user, want_json, live_search, max_tokens):
         headers = {"Authorization": f"Bearer {self.s.xai_api_key}", "Content-Type": "application/json"}
         base = self.s.xai_base_url.rstrip("/")
         try:
             if live_search:
                 # Agent Tools API: Grok searches the web and X itself.
-                body = {"model": self.s.xai_model, "max_output_tokens": max_tokens,
+                body = {"model": model, "max_output_tokens": max_tokens,
                         "input": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                         "tools": [{"type": "web_search"}, {"type": "x_search"}]}
-                r = httpx.post(f"{base}/responses", headers=headers, json=body, timeout=120)
+                r = httpx.post(f"{base}/responses", headers=headers, json=body, timeout=240)
+                if r.status_code in (400, 404) and "model" in r.text.lower():
+                    return _NO_MODEL
                 if r.status_code == 200:
                     data = r.json()
                     calls = sum(1 for item in data.get("output", []) if str(item.get("type", "")).endswith("_call"))
                     cost, basis, toks = xai_cost(data.get("usage") or {}, self.s, calls)
-                    self._record("xai", data.get("model") or self.s.xai_model, cost, basis, toks, raw=data.get("usage"))
+                    self._record("xai", data.get("model") or model, cost, basis, toks, raw=data.get("usage"))
                     texts = [c.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
                              for c in item.get("content", []) if c.get("type") in ("output_text", "text")]
                     if texts:
                         return "\n".join(texts)
                 log.info("Grok live search unavailable (%s), falling back to chat", r.status_code)
-            body = {"model": self.s.xai_model, "max_tokens": max_tokens, "temperature": 0.2,
+            body = {"model": model, "max_tokens": max_tokens, "temperature": 0.2,
                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
             if want_json:
                 body["response_format"] = {"type": "json_object"}
-            r = httpx.post(f"{base}/chat/completions", headers=headers, json=body, timeout=90)
+            r = httpx.post(f"{base}/chat/completions", headers=headers, json=body, timeout=150)
+            if r.status_code in (400, 404) and "model" in r.text.lower():
+                return _NO_MODEL
             r.raise_for_status()
             data = r.json()
             cost, basis, toks = xai_cost(data.get("usage") or {}, self.s)
-            self._record("xai", data.get("model") or self.s.xai_model, cost, basis, toks, raw=data.get("usage"))
+            self._record("xai", data.get("model") or model, cost, basis, toks, raw=data.get("usage"))
             return data["choices"][0]["message"]["content"]
         except Exception as e:
             self.last_error = f"grok: {e}"
             log.warning("Grok call failed: %s", e)
-            self._record("xai", self.s.xai_model, 0.0, "failed", {}, ok=False)
+            self._record("xai", model, 0.0, "failed", {}, ok=False)
             return None
 
     # ---------------- Claude ----------------
@@ -253,7 +271,7 @@ class LLM:
         return None, None
 
     def json_task(self, system: str, user: str):
-        txt = self.grok(system, user, want_json=True) if self.has_grok else None
+        txt = self.grok(system, user, want_json=True, fast=True) if self.has_grok else None
         if txt is None and self.has_claude:
             txt = self.claude(system + "\nRespond with JSON only.", user, max_tokens=8000)
         if txt is None:

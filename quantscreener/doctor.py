@@ -257,7 +257,10 @@ def _grok(s):
             return "fail", f"HTTP {r.status_code}: {r.text[:160]}"
         ids = [m.get("id") for m in r.json().get("data", []) if m.get("id")]
         if s.xai_model in ids:
-            return "ok", f"key works; {s.xai_model} available"
+            if s.xai_fast_model and s.xai_fast_model not in ids:
+                return "warn", f"key works; {s.xai_model} available, but fast model {s.xai_fast_model} is not (set XAI_FAST_MODEL)"
+            fast = f", fast model {s.xai_fast_model}" if s.xai_fast_model else ""
+            return "ok", f"key works; {s.xai_model} available{fast}"
         return "warn", f"key works, but {s.xai_model} is not listed (have: {', '.join(ids[:8])}); set XAI_MODEL"
     return fn
 

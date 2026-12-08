@@ -69,3 +69,33 @@ def test_cost_report_totals_and_projection(tmp_path):
     # last 7 days averaged 0.5 x 6 / 7 a day; 20.5 days left
     assert abs(r["totals"]["projected_month_usd"] - (5.0 + 3.0 / 7 * 20.5 + 7.5)) < 1e-6
     assert r["llm"]["by_purpose"][0]["calls"] == 10 and r["llm"]["by_purpose"][0]["searches"] == 10
+
+
+def test_fast_model_falls_back_when_not_offered(tmp_path, monkeypatch):
+    sent = []
+
+    class R:
+        def __init__(self, code, data=None, text=""):
+            self.status_code, self._d, self.text = code, data, text
+
+        def json(self):
+            return self._d
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+    def post(url, headers, json, timeout):
+        sent.append(json["model"])
+        if json["model"] == "gone-fast":
+            return R(404, text='{"error": "The model gone-fast does not exist"}')
+        return R(200, {"model": json["model"], "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                       "choices": [{"message": {"content": "{\"ok\": 1}"}}]})
+
+    monkeypatch.setattr(client.httpx, "post", post)
+    st = Store(str(tmp_path / "db.sqlite"))
+    a = LLM(_s(xai_model="main", xai_fast_model="gone-fast"), st)
+    assert a.grok("s", "u", want_json=True, fast=True) == "{\"ok\": 1}"
+    assert sent == ["gone-fast", "main"]
+    assert a.grok("s", "u", fast=True) and sent[-1] == "main"  # remembers the fast model is gone
+    assert [r["model"] for r in st.llm_usage("2000-01-01")] == ["main", "main"]

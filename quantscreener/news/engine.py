@@ -451,7 +451,7 @@ class NewsEngine:
                    "corporate news, and option-market positioning. End with a one-line bias for the next session "
                    "(bullish/bearish/neutral) and the key risk.")
         with self.llm.task("market brief", self.mid):
-            txt = self.llm.grok(sys_p, ask, live_search=True, max_tokens=1500)
+            txt = self.llm.grok(sys_p, ask, live_search=True, max_tokens=1500, fast=True)
         # stamp the attempt even when it failed, so a restart doesn't retry every run
         self.brief = {"at": self._now().isoformat(), "text": txt, "by": "grok"} if txt else \
             {**(self.brief or {}), "at": self._now().isoformat()}

@@ -40,6 +40,11 @@ jobs:
       - name: Check every data source
         continue-on-error: true
         timeout-minutes: 6
+        # LLM keys only here: the check makes one tiny test call per key, while
+        # the refresh steps below would spend real reviews on every push
+        env:
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python -m quantscreener check --stream-seconds 60 > out/check.txt 2> out/check.log
 
       - name: Validate the forecasts on live index history

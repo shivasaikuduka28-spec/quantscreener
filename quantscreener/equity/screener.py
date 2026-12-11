@@ -237,6 +237,7 @@ class Screener:
         df["margin"] = get("profitMargins")
         df["div_yield"] = get("dividendYield")
         df["analyst_target"] = get("targetMeanPrice")
+        df["fundamentals_as_of"] = pd.Series({s: (funds.get(s) or {}).get("_as_of") for s in df.index}, dtype=object)
         n_analysts = get("numberOfAnalystOpinions")
         df["name"] = [(funds.get(s) or {}).get("longName", s) for s in df.index]
         eps = get("trailingEps")

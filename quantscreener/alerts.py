@@ -90,6 +90,22 @@ def review_alerts(screen: dict, s, m=None, now=None) -> list[tuple]:
     return out
 
 
+def picks_alerts(rec: dict | None, m) -> list[tuple]:
+    """One push when the day's picks are written (before the open)."""
+    if not rec or m is None:
+        return []
+    cur, picks = m.currency_symbol, rec.get("picks") or []
+    if picks:
+        lines = [f"{i}. {p['symbol']}: buy {_money(p['entry_low'], cur)}-{_money(p['entry_high'], cur)}, "
+                 f"target {_money(p['target'], cur)}, stop {_money(p['stop'], cur)} (R/R {p['reward_risk']:.1f})"
+                 for i, p in enumerate(picks, 1)]
+        body = "\n".join(lines) + "\nHeld up to 10 sessions; exit at the target or the stop."
+    else:
+        body = "No stock passes today's bar (a buy signal, reward/risk of 1.2 or more, no results due). Sitting out is a pick too."
+    return [(f"{m.id}:picks:{rec['date']}", "picks", f"{SHORT.get(m.id, m.id)} daily picks for {rec['date']}", body,
+             "default", {"market": m.id, "view": "picks"})]
+
+
 def index_alerts(fc: dict, s, m=None) -> list[tuple]:
     mid, name = (m.id, m.index_name) if m is not None else ("IN", "Nifty")
     out = []

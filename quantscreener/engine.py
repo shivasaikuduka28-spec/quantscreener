@@ -37,6 +37,7 @@ from .models.index import IndexService
 from .news.engine import NewsEngine
 from .notify.channels import Notifier
 from .options.strategies import COST_PER_LEG, rank_strategies
+from .picks import DailyPicks
 from .storage import Store
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ class MarketDesk:
         self.reviewer = ValuationReviewer(llm, store, self.news, m, settings)
         self.screener.reviews_source = self.reviewer.cached
         self.benchmarks = IndexBenchmarks(self)
+        self.picks = DailyPicks(store, m)
         self.screener.implied_source = self._stock_implied_vols
         self.state: dict = {"status": "starting", "market": m.id}
         self._stock_cache: dict[str, tuple[float, dict]] = {}
@@ -112,6 +114,8 @@ class MarketDesk:
                                self.s.valuation_reviews_per_cycle)
                 if n:
                     COMPUTE.run(self.screener.reapply_reviews, priority=self.priority)
+            # today's picks, written once before the open (after the news check above)
+            new_picks = self._safe(self.picks.freeze, self.screener.last, fc, now, self._active())
             opt = self._options(fc) if self.m.has_options else None
             self.state["benchmarks"] = self._safe(self.benchmarks.build, fc, eod_iv)
             if screen:
@@ -134,7 +138,7 @@ class MarketDesk:
                 "next_refresh": (self.cal.now() + timedelta(seconds=self.interval())).isoformat(),
                 "last_error": None,
             })
-            self._run_alerts(news, fc, opt)
+            self._run_alerts(news, fc, opt, new_picks)
             self.notifier.broadcast("update", {"market": self.m.id, "updated_at": now.isoformat()})
             return self.state
 
@@ -263,6 +267,10 @@ class MarketDesk:
         prices = getattr(self.screener, "_prices", None) or {}
         return {"market": self.m.id, **equity_scorecard(snaps, prices),
                 "snapshots_logged": len(snaps), "first_snapshot": min(snaps) if snaps else None}
+
+    def daily_picks(self) -> dict:
+        hist = lambda s: to_tz(self.p.history(self.m.ysym(s), "1d", "1y"), self.cal.tz)
+        return self.picks.report(hist, self.cal.now())
 
     def benchmark_report(self) -> dict:
         return {**self.benchmarks.report(), "equities": self.equity_benchmarks()}
@@ -483,8 +491,8 @@ class MarketDesk:
                         self.store.score_prediction(r["id"], float(b["close"].iloc[0]))
 
     # ------------------------------------------------------------------ alerts
-    def _run_alerts(self, news: dict, fc: dict, opt: dict | None):
-        cands = []
+    def _run_alerts(self, news: dict, fc: dict, opt: dict | None, new_picks: dict | None = None):
+        cands = rules.picks_alerts(new_picks, self.m)
         active = self._active()
         if active:  # price-based alerts only around live trading, so prices are fresh
             cands += rules.index_alerts(fc, self.s, self.m)
@@ -530,7 +538,7 @@ class MarketDesk:
         out = {
             "symbol": sym, "market": self.m.id, "currency": self.m.currency,
             "fundamentals": {k: v for k, v in fund.items() if k != "longBusinessSummary"},
-            "summary": fund.get("longBusinessSummary"), "screen": row, "forecast": fc,
+            "summary": fund.get("longBusinessSummary"), "screen": row, "screen_generated_at": (self.screener.last or {}).get("generated_at"), "forecast": fc,
             # the exchange's own next sessions (holidays skipped), for the forecast's time axis
             "next_sessions": [x.isoformat() for x in self.cal.next_trading_days(hist.index[-1].date(), 15)],
             "history": [{"t": int(ts.timestamp()), "o": r.open, "h": r.high, "l": r.low, "c": r.close, "v": r.volume}

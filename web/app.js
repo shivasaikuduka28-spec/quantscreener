@@ -240,6 +240,46 @@ function renderOptions(o) {
 
 /* ---------------- Costs ---------------- */
 const usd = (x, d = 2) => (x == null ? "–" : `$${Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`);
+const OUTCOME = { target: ["good", "Target hit"], stop: ["crit", "Stopped out"], time: ["off", "Closed after 10 sessions"],
+  open: ["warn", "Open"], "not entered": ["off", "Not entered"], waiting: ["off", "Not started"], "no data": ["off", "No prices"], error: ["off", "Error"] };
+const outcomeTag = (s) => { const [k, label] = OUTCOME[s] || ["off", s]; return `<span class="tag"><span class="dot ${k === "crit" ? "" : k}" style="${k === "crit" ? "background:var(--critical)" : ""}"></span>${esc(label)}</span>`; };
+
+function renderPicks(p) {
+  if (!p) return;
+  const L = p.latest, S = p.stats, cur = MK.currency_symbol;
+  const t = (label, value, meta = "") => `<div class="card tile"><div class="label">${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
+  const iv = L?.index;
+  $("picks-tiles").innerHTML =
+    t("Picks today", L && p.is_today ? fmt(L.picks.length, 0) : "–", L && p.is_today ? `made ${when(L.made_at)} ${MK.tz_label}${L.before_open ? ", before the open" : ""}` : "today's list is written in the hour before the open") +
+    t(`${esc(MK.index_name)} next session`, iv ? pp(iv.p_up) + " up" : "–", iv ? `median ${fmt(iv.median, 0)}, 90% range ${fmt(iv.low90, 0)}–${fmt(iv.high90, 0)}` : "") +
+    t("Closed picks", S.closed ? `${fmt(S.hit_target, 0)} / ${fmt(S.closed, 0)} hit target` : "–",
+      (S.closed ? `win rate ${pp(S.win_rate)} · average ${pct(S.avg_return_pct, 1)} · ${fmt(S.hit_stop, 0)} stopped, ${fmt(S.timed_out, 0)} timed out` : "none closed yet") +
+      (S.not_entered ? ` · ${fmt(S.not_entered, 0)} not entered (opened past the stop or target)` : "")) +
+    t("Open picks", fmt(S.open, 0), S.open ? `average so far ${pct(S.open_avg_return_pct, 1)}` : "");
+  const R = p.rules;
+  $("picks-title").textContent = L ? `Picks for ${L.date}${p.is_today ? " (today)" : " (latest list)"}` : "Today's picks";
+  $("picks-sub").innerHTML = `Up to ${R.max_picks} of the screener's buy candidates with a reward/risk of at least ${R.min_reward_risk} and no results due within ${R.hold_sessions} sessions, best score first. ` +
+    `Buy inside the entry zone, then exit at the target or the stop, or after ${R.hold_sessions} sessions. ` +
+    (iv?.headline ? `<br>${esc(iv.headline)}` : "") + ` <span class="muted">Model output, not investment advice.</span>`;
+  const head = `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th>Score</th><th>Price at pick</th><th>Buy zone</th><th>Target</th><th>Stop</th><th>R/R</th><th>Fair value</th><th class="l">Why</th><th class="l">Now</th><th>Return</th></tr></thead>`;
+  const row = (x, date) => `<tr data-sym="${esc(x.symbol)}" tabindex="0" style="cursor:pointer">
+      <td class="l">${date ? `<span class="muted">${esc(date)}</span> ` : ""}<b>${esc(x.symbol)}</b><br><span class="muted" style="font-size:11px">${esc(x.name || "")}</span></td>
+      <td class="l">${sigTag(x.signal, true)}</td><td>${fmt(x.score, 1)}</td><td>${fmt(x.price)}</td>
+      <td>${fmt(x.entry_low)}–${fmt(x.entry_high)}</td><td>${fmt(x.target)}</td><td>${fmt(x.stop)}</td><td>${fmt(x.reward_risk, 2)}</td>
+      <td>${fmt(x.fair_value)} <span class="${cls(x.upside_pct)}" style="font-size:11px">${pct(x.upside_pct, 0)}</span></td>
+      <td class="l" style="max-width:280px;white-space:normal;font-size:12px">${esc(x.why)}</td>
+      <td class="l">${outcomeTag(x.status)}${x.exit_date && x.status !== "open" ? `<br><span class="muted" style="font-size:11px">${esc(x.exit_date)}${x.note ? ", " + esc(x.note) : ""}</span>` : ""}</td>
+      <td class="${cls(x.return_pct)}">${x.return_pct != null ? pct(x.return_pct, 1) : "–"}</td></tr>`;
+  $("tbl-picks").innerHTML = L && L.picks.length ? head + "<tbody>" + L.picks.map((x) => row(x)).join("") + "</tbody>"
+    : `<tbody><tr><td class="l muted">${L ? "No stock passed the bar on this day. Sitting out is a pick too." : `No list yet. The first one is written in the hour before the next ${esc(MK.name)} open.`}</td></tr></tbody>`;
+  const hist = (p.history || []).flatMap((d) => d.picks.map((x) => row(x, d.date)));
+  $("tbl-picks-hist").innerHTML = hist.length ? head + "<tbody>" + hist.join("") + "</tbody>" : `<tbody><tr><td class="l muted">No earlier lists yet.</td></tr></tbody>`;
+}
+for (const id of ["tbl-picks", "tbl-picks-hist"]) {
+  $(id).addEventListener("click", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr) openStock(tr.dataset.sym); });
+  $(id).addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr && e.key === "Enter") openStock(tr.dataset.sym); });
+}
+
 function renderCosts(c) {
   if (!c) return;
   const T = c.totals, B = c.budget, fx = c.usd_inr;
@@ -355,6 +395,8 @@ function valuationHtml(r) {
   let h = `<div class="kv">${legs.map(([n, v]) => `<div><span>${n}</span>${v == null ? "–" : fmt(v)}</div>`).join("")}
     <div><span>Base fair value (median, consensus counted twice)</span>${fmt(r.fair_value_base)}</div>
     <div><span>${r.valuation_status === "reviewed" ? "After the news check" : r.valuation_status === "review_needed" ? "Used until the news is checked" : "Fair value used (no shock to check)"}</span><b>${fmt(r.fair_value)}</b> ${r.valuation_adj_pct != null ? `(${pct(r.valuation_adj_pct, 1)})` : ""}</div></div>`;
+  h += `<p class="muted">Earnings, multiples and the consensus were last refreshed ${r.fundamentals_as_of ? `${when(r.fundamentals_as_of)} ${MK.tz_label}` : "at an unknown time"} (once a day). ` +
+    `The news check reruns whenever material company news, a price shock or a day has passed for the top-ranked stocks; the 10-session target and stop move with the price at every refresh.</p>`;
   const sh = r.shock;
   if (sh) h += `<p><b>Price shock:</b> ${sh.kind} of ${pct(sh.move_pct, 1)} since ${esc(sh.date)} while the market moved ${pct(sh.market_move_pct, 1)}; ` +
     `${pct(sh.excess_pct, 1)} beyond what its beta explains (${fmt(Math.abs(sh.z), 1)}× its usual daily surprise).</p>`;
@@ -473,7 +515,7 @@ async function openStock(sym) {
     t("Fair value", fmt(r.fair_value), `${pct(r.upside_pct, 1)} vs price ${fmt(r.price)}${r.valuation_status === "reviewed" ? " · news-checked" : r.valuation_status === "review_needed" ? " · shock not yet checked" : ""}`) +
     t("10-session forecast", fc10 ? fmt(fc10.q50) : "–", (fc10 ? `This stock's own model: 90% ${fmt(fc10.q05)}–${fmt(fc10.q95)} · P(up) ${pp(fc10.p_up)}${fc10.shrink === 0 ? " · no proven edge" : ""}` : "") +
       (r.pred_ret_10d !== undefined && r.pred_ret_10d !== null ? `<br>Screener model: ${pct(100 * r.pred_ret_10d, 2)} · P(up) ${pp(r.p_up_10d)}` : "")) +
-    t("Trade plan", r.entry_low ? `${fmt(r.entry_low)}–${fmt(r.entry_high)}` : "–", r.target_10d ? `If long: target ${fmt(r.target_10d)} · stop ${fmt(r.stop_loss)} · R/R ${fmt(r.reward_risk, 2)}` : "");
+    t("Trade plan", r.entry_low ? `${fmt(r.entry_low)}–${fmt(r.entry_high)}` : "–", r.target_10d ? `If long: target ${fmt(r.target_10d)} · stop ${fmt(r.stop_loss)} · R/R ${fmt(r.reward_risk, 2)}<br>Recomputed at every refresh, last ${when(d.screen_generated_at)} ${MK.tz_label}` : "");
   if (!stockChart) { stockChart = makeChart($("chart-stock"), { timeVisible: false }); bindReadout(stockChart, $("ro-stock")); }
   const cand = d.history.map((b) => ({ time: localDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
   const lastDate = cand[cand.length - 1]?.time;
@@ -694,6 +736,7 @@ async function loadAll(force = false) {
     renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
     api(mq("/api/benchmarks")).then((b) => { if (id === MK.id) renderCompare(b); }).catch(() => {});
     api("/api/costs").then(renderCosts).catch(() => {});
+    api(mq("/api/picks")).then((p) => { if (id === MK.id) renderPicks(p); }).catch(() => {});
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }
   } catch (e) {

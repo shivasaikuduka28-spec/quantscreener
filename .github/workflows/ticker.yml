@@ -1,0 +1,61 @@
+# Keeps the dashboard fresh. GitHub runs scheduled workflows on a best-effort
+# basis: the deploy workflow's "every 10 minutes" schedule fired only one to
+# three times a day. So this workflow stays awake for up to ~5h45m and starts
+# a deploy every 10 minutes itself while a market (or its pre-open hour) is
+# open. The hourly schedule below only has to fire now and then: a ticker that
+# is already running holds the "ticker" group and the next one waits behind it.
+# Standard runners are free for public repositories.
+name: Refresh ticker
+
+on:
+  schedule:
+    - cron: "50 1-20 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  actions: write   # to start the deploy workflow
+  contents: read
+
+concurrency:
+  group: ticker
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      EVERY: "600"      # seconds between refreshes
+      LIFETIME: "20400" # stop after 5h40m; the next scheduled ticker takes over
+    steps:
+      - name: Start a refresh every 10 minutes while a market is open
+        run: |
+          # Windows in UTC, Monday-Friday: NSE 07:30-16:30 IST (pre-open brief
+          # included) and NYSE 08:30-16:30 New York in winter or summer.
+          in_window() {
+            local dow hm; dow=$(date -u +%u); hm=$((10#$(date -u +%H%M)))
+            [ "$dow" -le 5 ] || return 1
+            { [ $hm -ge 200 ] && [ $hm -lt 1100 ]; } || { [ $hm -ge 1230 ] && [ $hm -lt 2130 ]; }
+          }
+          busy() {
+            gh api "repos/$REPO/actions/workflows/deploy.yml/runs?per_page=5" \
+              --jq '[.workflow_runs[] | select(.status != "completed")] | length' 2>/dev/null | grep -qv '^0$'
+          }
+          start=$(date +%s); idle=0
+          while [ $(( $(date +%s) - start )) -lt $LIFETIME ]; do
+            if in_window; then
+              idle=0
+              if busy; then echo "$(date -u +%H:%M) a refresh is still running; skipping this tick"
+              else
+                gh api -X POST "repos/$REPO/actions/workflows/deploy.yml/dispatches" -f ref="${{ github.ref_name }}" \
+                  && echo "$(date -u +%H:%M) refresh started" || echo "$(date -u +%H:%M) could not start a refresh"
+              fi
+            else
+              idle=$((idle + EVERY))
+              # outside the windows for over 1h40m (the gap between the two sessions is shorter): stop
+              if [ $idle -gt 6000 ]; then echo "markets closed; stopping"; break; fi
+            fi
+            sleep $EVERY
+          done

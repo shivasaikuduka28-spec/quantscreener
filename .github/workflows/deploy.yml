@@ -1,5 +1,5 @@
-# The hosted QuantScreener: GitHub runs a refresh every 10 minutes while the
-# NSE or NYSE is open (and in the hour before each opens), sends the alerts
+# The hosted QuantScreener: a refresh runs every 10 minutes (started by
+# ticker.yml) while the NSE or NYSE is open (and in the hour before each opens), sends the alerts
 # that are due (the morning brief included) to the channels set as repository
 # secrets, and publishes the dashboard on GitHub Pages. The backtests rerun
 # once a day after the NSE close. The database (track record, paper trades,
@@ -14,8 +14,10 @@ name: Deploy dashboard
 
 on:
   schedule:
-    - cron: "*/10 2-10 * * 1-5"   # NSE: 07:30-16:30 IST, pre-open brief included
-    - cron: "*/10 13-21 * * 1-5"  # NYSE: 08:00-17:00 New York (winter), 09:00-18:00 (summer)
+    # Every 10 minutes in market hours is driven by ticker.yml: GitHub's own
+    # schedule is best effort and fired only 1-3 times a day. This hourly
+    # entry is a fallback in case the ticker stops.
+    - cron: "23 2-10,13-21 * * 1-5"
     - cron: "45 11 * * 1-5"       # 17:15 IST, after NSE's files are out: daily backtests
     - cron: "17 6 * * 0,6"        # weekends: keep the site and the cache alive
   workflow_dispatch:

@@ -114,6 +114,18 @@ def test_reviewer_caches_and_redoes_on_a_new_shock(tmp_path):
     assert rv.cached(["NVDA"], now + timedelta(days=8)) == {}
 
 
+def test_material_news_jumps_the_queue_even_outside_the_top_picks(tmp_path):
+    now = datetime(2026, 12, 7, 15, tzinfo=timezone.utc)
+    news = SimpleNamespace(items={"b": {"id": "b", "title": "TCS wins large deal", "symbols": ["TCS"],
+                                        "impact": 0.8, "published": now - timedelta(hours=1), "source": "x"}})
+    rv = review.ValuationReviewer(FakeLLM(), Store(str(tmp_path / "t.db")), news,
+                                  SimpleNamespace(id="IN", name="India", currency="INR"), None)
+    rows = [{"symbol": f"S{i}"} for i in range(12)] + [{"symbol": "TCS"}]
+    assert rv.pick(rows, {}, now, budget=2) == ["TCS", "S0"]
+    rv.store.put(rv.key("TCS"), {"news_sig": rv._news_sig("TCS"), "shock_sig": "none", "generated_at": now.isoformat()})
+    assert not rv.has_new_news("TCS") and "TCS" not in rv.pick(rows, {}, now, budget=20)
+
+
 def test_review_alert_reports_the_cut_once():
     from quantscreener import alerts
     now = datetime(2026, 12, 7, 15, tzinfo=timezone.utc)

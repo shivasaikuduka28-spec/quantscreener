@@ -22,7 +22,7 @@ import logging
 import threading
 import time as _time
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -284,6 +284,7 @@ class LiveProvider:
             out["quarterly"] = rows
         elif stale.get("quarterly"):
             out["quarterly"] = stale["quarterly"]
+        out["_as_of"] = datetime.now(timezone.utc).isoformat(timespec="minutes")
         self._cache.put(key, out)
         if self._disk is not None:
             self._disk.put_json(("fund", symbol), {"_fetched": _time.time(), "data": out})

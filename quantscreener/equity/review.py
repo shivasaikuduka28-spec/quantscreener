@@ -193,11 +193,20 @@ class ValuationReviewer:
         except (KeyError, ValueError, TypeError):
             return True
 
-    def pick(self, rows: list[dict], shocks: dict, now: datetime, top: int = 5, budget: int = 4) -> list[str]:
-        """Shocked stocks first (largest |z|), then the screener's top picks,
+    def has_new_news(self, sym: str) -> bool:
+        """Material company headlines (impact >= 0.5) that the stored review hasn't seen."""
+        if not any(it.get("impact", 0) >= 0.5 for it in self._headlines(sym, 5)):
+            return False
+        r = self.store.get(self.key(sym))
+        return not r or r.get("news_sig") != self._news_sig(sym)
+
+    def pick(self, rows: list[dict], shocks: dict, now: datetime, top: int = 10, budget: int = 4) -> list[str]:
+        """Shocked stocks first (largest |z|), then any stock with material new
+        headlines, then the screener's top picks (rechecked at least daily),
         skipping those with a current review; at most ``budget`` per refresh."""
         order = sorted(shocks, key=lambda s: -abs(shocks[s]["z"]))
-        order += [r["symbol"] for r in rows[:top] if r["symbol"] not in shocks]
+        order += [r["symbol"] for r in rows if r["symbol"] not in order and self.has_new_news(r["symbol"])]
+        order += [r["symbol"] for r in rows[:top] if r["symbol"] not in order]
         return [s for s in order if self.needs_review(s, shocks.get(s), now)][:budget]
 
     def review(self, row: dict, shock: dict | None, now: datetime) -> dict | None:

@@ -108,6 +108,13 @@ def _command(args):
                 print(f"  {r['name']:<20} {r['date']}  median {r['median']:>10,.1f} ({r['median_change_pct']:+.2f}%)  "
                       f"50%: {r['low50']:,.0f}-{r['high50']:,.0f}  90%: {r['low90']:,.0f}-{r['high90']:,.0f}  "
                       f"P(up) {100 * r['p_up']:.0f}%")
+            path = (fc.get("daily") or {}).get("path") or []
+            if path:
+                base = fc.get("spot") or fc["daily"]["base_close"]
+                print("  Next sessions (closing level):")
+                for p in path[:5]:
+                    print(f"    {p['date']}  median {p['q50']:>10,.1f} ({100 * (p['q50'] / base - 1):+.2f}%)  "
+                          f"50%: {p['q25']:,.0f}-{p['q75']:,.0f}  90%: {p['q05']:,.0f}-{p['q95']:,.0f}  P(up) {100 * p['p_up']:.0f}%")
             if st.get("options"):
                 o = st["options"]
                 sm = o["summary"]

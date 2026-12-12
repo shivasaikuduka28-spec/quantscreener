@@ -162,6 +162,8 @@ class Screener:
         latest = panel.groupby("sym").tail(1).set_index("sym")
         df = pd.DataFrame(index=list(prices))
         df["sector"] = [self.universe.get(s, "Other") for s in df.index]
+        # India: large / mid / small cap, each ranked against itself (None elsewhere)
+        df["segment"] = [self.m.segments.get(s) for s in df.index] if self.m.segments else None
         df["price"] = [float(prices[s]["close"].iloc[-1]) for s in df.index]
         df["atr"] = [float(atr(prices[s]).iloc[-1]) for s in df.index]
         df["vol20"] = latest["vol20"].reindex(df.index)
@@ -239,7 +241,7 @@ class Screener:
         df["analyst_target"] = get("targetMeanPrice")
         df["fundamentals_as_of"] = pd.Series({s: (funds.get(s) or {}).get("_as_of") for s in df.index}, dtype=object)
         n_analysts = get("numberOfAnalystOpinions")
-        df["name"] = [(funds.get(s) or {}).get("longName", s) for s in df.index]
+        df["name"] = [(funds.get(s) or {}).get("longName") or self.m.names.get(s, s) for s in df.index]
         eps = get("trailingEps")
         feps = get("forwardEps")
         sector_pe = df.groupby("sector")["pe"].transform(lambda x: x[(x > 0) & (x < 150)].median())
@@ -319,12 +321,20 @@ class Screener:
         df["earnings_in_sessions"] = sessions
 
     def _score(self, df: pd.DataFrame, ml_skill: float = 1.0):
-        value = (0.5 * _pct_rank(df["upside_pct"]) + 0.25 * _pct_rank(df["pe"] / df["sector_pe"], False)
-                 + 0.25 * _pct_rank(df["pb"], False))
-        quality = (0.35 * _pct_rank(df["roe"]) + 0.25 * _pct_rank(df["margin"]) + 0.2 * _pct_rank(df["de"], False)
-                   + 0.2 * _pct_rank(df["eps_growth"]))
-        momentum = 0.4 * _pct_rank(df["mom_12_1"]) + 0.3 * _pct_rank(df["rel_60"]) + 0.3 * _pct_rank(df["sma200_dist"])
-        ml = _pct_rank(df.get("pred_ret_10d", pd.Series(0, index=df.index)))
+        seg = df["segment"] if "segment" in df and df["segment"].notna().any() else None
+
+        def _pr(x, higher_better: bool = True):
+            """Percentile rank, within the stock's segment where there are segments
+            (a small cap is compared with small caps, not with Reliance)."""
+            if seg is None:
+                return _pct_rank(x, higher_better)
+            return x.groupby(seg).rank(pct=True, ascending=higher_better).fillna(0.5)
+        value = (0.5 * _pr(df["upside_pct"]) + 0.25 * _pr(df["pe"] / df["sector_pe"], False)
+                 + 0.25 * _pr(df["pb"], False))
+        quality = (0.35 * _pr(df["roe"]) + 0.25 * _pr(df["margin"]) + 0.2 * _pr(df["de"], False)
+                   + 0.2 * _pr(df["eps_growth"]))
+        momentum = 0.4 * _pr(df["mom_12_1"]) + 0.3 * _pr(df["rel_60"]) + 0.3 * _pr(df["sma200_dist"])
+        ml = _pr(df.get("pred_ret_10d", pd.Series(0, index=df.index)))
         df["score_value"] = (100 * value).round(1)
         df["score_quality"] = (100 * quality).round(1)
         df["score_momentum"] = (100 * momentum).round(1)

@@ -37,6 +37,9 @@ class Market:
     days_per_year: int
     universe: dict[str, str]
     universe_name: str
+    segments: dict[str, str] = field(default_factory=dict)     # symbol -> "large" / "mid" / "small" (India)
+    segment_info: tuple = ()                                    # per segment: label, index, count, source
+    names: dict[str, str] = field(default_factory=dict)        # symbol -> company name, where known
     context: dict[str, str] = field(default_factory=dict)      # indices shown next to the main index
     global_cues: dict[str, str] = field(default_factory=dict)  # live-only cues (rates, FX, overseas)
     feature_cues: tuple[str, ...] = ()                         # global cues used as model features
@@ -67,6 +70,7 @@ class Market:
             "universe_size": len(self.universe), "bars_per_session": self.cal.bars_per_session(5),
             "cost_round_trip": self.cost_round_trip, "cues_blurb": self.cues_blurb,
             "open_time": self.cal.open.strftime("%H:%M"), "close_time": self.cal.close.strftime("%H:%M"),
+            "segments": list(self.segment_info),
         }
 
 
@@ -75,15 +79,27 @@ def market_of_yahoo(sym: str) -> str:
     return "IN" if sym.endswith((".NS", ".BO")) or sym in INDIA_YAHOO else "US"
 
 
+def _india_universe(settings) -> dict:
+    from .data import nse_indices
+    spec = getattr(settings, "universe", "segments")
+    if nse_indices.is_segment_spec(spec):
+        r = nse_indices.resolve(spec, getattr(settings, "cache_dir", None), live=not getattr(settings, "synthetic", False))
+        name = ", ".join(i["index"] for i in r["info"])
+        return {"universe": r["universe"], "segments": r["segments"], "names": r["names"],
+                "segment_info": tuple(r["info"]), "universe_name": name or "NSE stocks"}
+    u = get_universe(spec, NIFTY50, ("nifty50",))
+    return {"universe": u, "universe_name": "Nifty 50 stocks" if spec.strip().lower() == "nifty50" else "NSE stocks"}
+
+
 def _india(settings) -> Market:
+    uni = _india_universe(settings)
     return Market(
         id="IN", name="India", exchange="NSE", cal=NSE, index_symbol=NIFTY_INDEX, index_name="Nifty 50",
         vix_symbol=INDIA_VIX, vix_name="India VIX", currency="INR", currency_symbol="₹", locale="en-IN",
         tz_label="IST", has_options=True, yahoo_suffix=".NS",
         cost_round_trip=0.0025,  # brokerage + STT + stamp duty + slippage on delivery trades
         days_per_year=250,
-        universe=get_universe(getattr(settings, "universe", "nifty50"), NIFTY50, ("nifty50",)),
-        universe_name="Nifty 50 stocks",
+        **uni,
         context={"Bank Nifty": BANKNIFTY_INDEX},
         global_cues=dict(GLOBAL_CUES),
         feature_cues=("S&P 500", "Nasdaq", "Nikkei", "USD/INR", "Brent", "US 10Y"),

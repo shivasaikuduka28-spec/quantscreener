@@ -77,7 +77,13 @@ def build(eng, out: str | Path, backtests: bool = False, stocks: int = 12, log_=
         if d.m.has_options:
             paths += [f"/api/options{q}", f"/api/option-trades{q}"]
         rows = (d.screener.last or {}).get("rows", [])
-        paths += [f"/api/stock/{r['symbol']}{q}" for r in rows[:stocks] if SAFE.match(r["symbol"])]
+        # stock pages: the overall top, each segment's top half-dozen and today's picks
+        syms = [r["symbol"] for r in rows[:stocks]]
+        for seg in ("large", "mid", "small"):
+            syms += [r["symbol"] for r in rows if r.get("segment") == seg][:6]
+        latest = (d.picks.get(d.picks.days()[0]) or {}) if d.picks.days() else {}
+        syms += [p["symbol"] for p in latest.get("picks", [])]
+        paths += [f"/api/stock/{s}{q}" for s in dict.fromkeys(syms) if SAFE.match(s)]
     with TestClient(create_app(eng, start_loop=False)) as c:
         for p in paths:
             r = c.get(p, headers=headers)

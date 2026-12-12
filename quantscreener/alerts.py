@@ -96,7 +96,8 @@ def picks_alerts(rec: dict | None, m) -> list[tuple]:
         return []
     cur, picks = m.currency_symbol, rec.get("picks") or []
     if picks:
-        lines = [f"{i}. {p['symbol']}: buy {_money(p['entry_low'], cur)}-{_money(p['entry_high'], cur)}, "
+        seg = {"large": "Large", "mid": "Mid", "small": "Small"}
+        lines = [f"{i}. {(seg.get(p.get('segment')) + ' · ') if p.get('segment') else ''}{p['symbol']}: buy {_money(p['entry_low'], cur)}-{_money(p['entry_high'], cur)}, "
                  f"target {_money(p['target'], cur)}, stop {_money(p['stop'], cur)} (R/R {p['reward_risk']:.1f})"
                  for i, p in enumerate(picks, 1)]
         body = "\n".join(lines) + "\nHeld up to 10 sessions; exit at the target or the stop."

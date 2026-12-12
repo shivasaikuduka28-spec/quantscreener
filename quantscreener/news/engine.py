@@ -248,9 +248,29 @@ def impact_weight(text: str, market: str = "IN") -> float:
     return float(min(1.0, 0.3 + max([w for k, w in table.items() if re.search(rf"\b{re.escape(k)}\b", t)], default=0.0)))
 
 
-def match_symbols(text: str, market: str = "IN") -> list[str]:
+_SUFFIXES = re.compile(r"(?:\b(?:limited|ltd\.?|co\.?|company|corporation|corp\.?|inc\.?)|\(india\))\s*$")
+
+
+def name_aliases(names: dict[str, str], known: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Headline aliases from company names for symbols without hand-written
+    ones: "Federal Bank Ltd." -> "federal bank". Short single words are skipped
+    (too many false matches)."""
+    out = {}
+    for sym, name in (names or {}).items():
+        if sym in known or not name or name == sym:
+            continue
+        n = name.lower().strip()
+        for _ in range(4):
+            n = _SUFFIXES.sub("", n).strip(" .,&")
+        n = re.sub(r"^the\s+", "", n)
+        if len(n.split()) >= 2 or len(n) >= 7:
+            out[sym] = [n]
+    return out
+
+
+def match_symbols(text: str, market: str = "IN", aliases: dict | None = None) -> list[str]:
     t = " " + text.lower() + " "
-    aliases = MARKET_ALIASES.get(market, ALIASES)
+    aliases = aliases or MARKET_ALIASES.get(market, ALIASES)
     out = []
     for sym, names in aliases.items():
         # whole words only, and not inside hyphenated words ("meta-analysis", "start-ups")
@@ -278,6 +298,8 @@ class NewsEngine:
         self.mid = market.id if market is not None else "IN"
         self.feeds = FEEDS_US if self.mid == "US" else FEEDS_IN
         self.universe = set(market.universe) if market is not None else set(NIFTY50)
+        base = MARKET_ALIASES.get(self.mid, ALIASES)
+        self.aliases = {**base, **name_aliases(getattr(market, "names", None) or {}, base)}
         self.tz = market.cal.tz if market is not None else IST
         self.synthetic = synthetic
         self.items: dict[str, dict] = {}
@@ -384,7 +406,7 @@ class NewsEngine:
                 if key in self.items:
                     continue
                 text = f"{it['title']}. {it['summary']}"
-                syms = match_symbols(text, self.mid)
+                syms = match_symbols(text, self.mid, self.aliases)
                 if not is_relevant(text, syms, self.mid):
                     continue
                 it.update({"id": key, "market": self.mid, "sentiment": lexicon_sentiment(text, self.mid),

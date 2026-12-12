@@ -13,7 +13,9 @@ import pandas as pd
 
 BUY = ("Strong buy candidate", "Buy candidate")
 HOLD_SESSIONS = 10
-MAX_PICKS = 5
+MAX_PICKS = 5        # markets without segments (US)
+PER_SEGMENT = 3      # India: up to 3 large, 3 mid and 3 small caps
+SEGMENT_ORDER = ("large", "mid", "small")
 MIN_REWARD_RISK = 1.2
 KEEP_DAYS = 60
 
@@ -64,15 +66,20 @@ def select(rows: list[dict], n: int = MAX_PICKS, min_rr: float = MIN_REWARD_RISK
             continue
         out.append(r)
     out.sort(key=lambda r: -(_num(r.get("score")) or 0))
+    if any(r.get("segment") for r in rows):
+        out = [r for seg in SEGMENT_ORDER for r in [x for x in out if x.get("segment") == seg][:PER_SEGMENT]]
+    else:
+        out = out[:n]
     return [{
-        "symbol": r["symbol"], "name": r.get("name"), "sector": r.get("sector"), "signal": r.get("signal"),
+        "symbol": r["symbol"], "name": r.get("name"), "sector": r.get("sector"), "segment": r.get("segment"),
+        "signal": r.get("signal"),
         "score": _num(r.get("score")), "price": _num(r.get("price")),
         "entry_low": _num(r.get("entry_low")), "entry_high": _num(r.get("entry_high")),
         "target": _num(r.get("target_10d")), "stop": _num(r.get("stop_loss")),
         "reward_risk": _num(r.get("reward_risk")), "fair_value": _num(r.get("fair_value")),
         "upside_pct": _num(r.get("upside_pct")), "p_up_10d": _num(r.get("p_up_10d")),
         "street_rating": r.get("street_rating"), "why": why(r),
-    } for r in out[:n]]
+    } for r in out]
 
 
 def index_view(fc: dict | None) -> dict | None:
@@ -188,8 +195,21 @@ class DailyPicks:
             "avg_return_pct": round(sum(rets) / len(rets), 2) if rets else None,
             "open_avg_return_pct": round(sum(r["return_pct"] for r in live) / len(live), 2) if live else None,
         }
+        by_seg = {}
+        for seg in SEGMENT_ORDER:
+            rs = [r["return_pct"] for r in closed if r.get("segment") == seg and r.get("return_pct") is not None]
+            n_all = sum(r.get("segment") == seg for r in rows)
+            if n_all:
+                by_seg[seg] = {"picks": n_all, "closed": len(rs),
+                               "win_rate": round(sum(x > 0 for x in rs) / len(rs), 3) if rs else None,
+                               "avg_return_pct": round(sum(rs) / len(rs), 2) if rs else None}
+        stats["by_segment"] = by_seg
         today = now.date().isoformat()
         return {"market": self.m.id, "generated_at": now.isoformat(), "today": today,
                 "latest": lists[0] if lists else None, "is_today": bool(lists and lists[0]["date"] == today),
                 "history": lists[1:], "stats": stats,
-                "rules": {"max_picks": MAX_PICKS, "min_reward_risk": MIN_REWARD_RISK, "hold_sessions": HOLD_SESSIONS}}
+                "rules": {"max_picks": MAX_PICKS, "per_segment": PER_SEGMENT if self.m_has_segments() else None,
+                          "min_reward_risk": MIN_REWARD_RISK, "hold_sessions": HOLD_SESSIONS}}
+
+    def m_has_segments(self) -> bool:
+        return bool(getattr(self.m, "segments", None))

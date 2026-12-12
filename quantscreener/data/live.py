@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import threading
 import time as _time
+import zlib
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -108,6 +109,9 @@ class LiveProvider:
         self._key_locks: dict[tuple, threading.Lock] = defaultdict(threading.Lock)
         self._lock = threading.Lock()
         self._cache = _TTLCache()
+        self._fund_lock = threading.Lock()
+        self._fund_window = (0.0, 0)  # (window start, refetches of stale fundamentals in it)
+        self._fund_per_hour = int(getattr(settings, "fundamentals_refetch_per_hour", 60))
         if stream is None and getattr(settings, "yahoo_stream", False):
             from .stream import YahooStream
             stream = YahooStream()
@@ -251,19 +255,38 @@ class LiveProvider:
                      100 * (price / prev_close - 1))
 
     # ---- fundamentals ---------------------------------------------------
+    def _fund_budget(self) -> bool:
+        """At most N refetches of stale fundamentals an hour (missing ones are
+        always fetched)."""
+        with self._fund_lock:
+            start, n = self._fund_window
+            now = _time.time()
+            if now - start > 3600:
+                start, n = now, 0
+            if n >= self._fund_per_hour:
+                self._fund_window = (start, n)
+                return False
+            self._fund_window = (start, n + 1)
+            return True
+
     def fundamentals(self, symbol: str) -> dict:
         key = ("f", symbol)
         hit = self._cache.get(key, self.FUND_TTL)
         if hit is not None:
             return hit
         doc = self._disk.get_json(("fund", symbol)) if self._disk is not None else None
-        if doc and _time.time() - doc.get("_fetched", 0) < self.FUND_TTL:
+        # each symbol's copy lasts 24-30 h (spread by symbol), so ~250 stocks
+        # don't all fall due in the same refresh
+        ttl = self.FUND_TTL + (zlib.crc32(symbol.encode()) % 6) * 3600
+        if doc and _time.time() - doc.get("_fetched", 0) < ttl:
             out = doc.get("data") or {}
             self._cache.put(key, out)
             return out
         stale = (doc or {}).get("data") or {}
         if self._gate.cooling():
             return stale
+        if stale and not self._fund_budget():
+            return stale  # due, but this refresh has fetched enough; the next one picks it up
         t = self._yf.Ticker(symbol)
         info = self._call(f"fundamentals({symbol})", lambda: t.info)
         if not info:

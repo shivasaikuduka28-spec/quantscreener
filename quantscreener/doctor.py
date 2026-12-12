@@ -130,6 +130,18 @@ def _bhav_ivs(cal):
     return fn
 
 
+def _nse_lists(spec):
+    def fn():
+        import tempfile
+        from .data import nse_indices
+        with tempfile.TemporaryDirectory() as tmp:
+            r = nse_indices.resolve(spec, tmp, live=True)
+        parts = [f"{i['label']} {i['count']} ({i['index']}{'' if i['source'] == 'nse' else ', ' + i['source']})" for i in r["info"]]
+        bad = [i for i in r["info"] if i["source"] != "nse"]
+        return ("warn" if bad else "ok"), "; ".join(parts) + f"; Bank Nifty members {len(r['banknifty'])}"
+    return fn
+
+
 def _fundamentals(p, sym: str):
     def fn():
         f = p.fundamentals(sym)
@@ -353,6 +365,9 @@ def run(settings=None, markets=None, stream_seconds: float = 30.0, test_alert: b
             c.probe("benchmarks", f"{_stock(m)} option implied vol (Yahoo)", _equity_iv(p, _stock(m)))
     if "IN" in ms:
         c.probe("benchmarks", "Stock and index implied vols (NSE bhavcopy)", _bhav_ivs(ms["IN"].cal))
+        from .data import nse_indices
+        if nse_indices.is_segment_spec(getattr(s, "universe", "segments")):
+            c.probe("benchmarks", "NSE index lists (large, mid, small caps)", _nse_lists(getattr(s, "universe", "segments")))
     for m in ms.values():
         c.probe("news", f"News feeds ({m.id})", _news(FEEDS_US if m.id == "US" else FEEDS_IN))
     c.probe("llm", "Grok (xAI)", _grok(s) if s.xai_api_key else lambda: ("off", "XAI_API_KEY not set"))

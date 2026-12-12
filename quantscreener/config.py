@@ -34,12 +34,18 @@ class Settings(BaseSettings):
     # stock screener); US = NYSE/Nasdaq (S&P 500 outlook, stock screener; no options).
     markets: str = "IN,US"
 
-    # India screener universe: "nifty50" (built-in list) or a comma separated
-    # list of NSE symbols, e.g. "RELIANCE,TCS,INFY".
-    universe: str = "nifty50"
+    # India screener universe. "segments" (default) = large, mid and small caps,
+    # each ranked on its own: Nifty 100, Nifty Midcap 100 and Nifty Smallcap 100,
+    # downloaded from NSE and cached for a week. Choose the lists with e.g.
+    # "large:nifty100,mid:midcap150,small:smallcap250" (= the Nifty 500), or use
+    # "nifty50" (built-in list) or a comma separated list of NSE symbols.
+    universe: str = "segments"
     # US screener universe: "us_large_cap" (86 built-in large caps) or a comma
     # separated list of tickers, e.g. "AAPL,MSFT,NVDA".
     us_universe: str = "us_large_cap"
+    # stale fundamentals refetched per hour (each refresh on GitHub Actions is a
+    # new process, so per refresh there); missing ones are always fetched
+    fundamentals_refetch_per_hour: int = 60
 
     # --- LLM / news -------------------------------------------------------
     xai_api_key: str = ""            # Grok (https://console.x.ai)

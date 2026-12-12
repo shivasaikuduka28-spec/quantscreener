@@ -129,6 +129,8 @@ input, select { font: inherit; color: var(--text-primary); background: var(--sur
 .empty { color: var(--text-secondary); padding: 20px 0; }
 
 /* market switch (India / US) */
+.mb { margin-bottom: 10px; }
+tr.group td { background: var(--surface-2); font-weight: 600; text-align: left; }
 .mkt-switch { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; }
 .seg { display: inline-flex; align-items: center; gap: 7px; background: none; border: none; border-radius: 7px; padding: 5px 12px; color: var(--text-secondary); font-size: 13px; }
 .seg:hover { background: #2a2a2a; color: var(--text-primary); }

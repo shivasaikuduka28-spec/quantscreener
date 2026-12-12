@@ -254,11 +254,12 @@ function renderPicks(p) {
     t(`${esc(MK.index_name)} next session`, iv ? pp(iv.p_up) + " up" : "–", iv ? `median ${fmt(iv.median, 0)}, 90% range ${fmt(iv.low90, 0)}–${fmt(iv.high90, 0)}` : "") +
     t("Closed picks", S.closed ? `${fmt(S.hit_target, 0)} / ${fmt(S.closed, 0)} hit target` : "–",
       (S.closed ? `win rate ${pp(S.win_rate)} · average ${pct(S.avg_return_pct, 1)} · ${fmt(S.hit_stop, 0)} stopped, ${fmt(S.timed_out, 0)} timed out` : "none closed yet") +
-      (S.not_entered ? ` · ${fmt(S.not_entered, 0)} not entered (opened past the stop or target)` : "")) +
+      (S.not_entered ? ` · ${fmt(S.not_entered, 0)} not entered (opened past the stop or target)` : "") +
+      Object.entries(S.by_segment || {}).filter(([, v]) => v.closed).map(([k, v]) => `<br>${SEG_LABEL[k]}: ${pp(v.win_rate)} won, average ${pct(v.avg_return_pct, 1)} (${v.closed})`).join("")) +
     t("Open picks", fmt(S.open, 0), S.open ? `average so far ${pct(S.open_avg_return_pct, 1)}` : "");
   const R = p.rules;
   $("picks-title").textContent = L ? `Picks for ${L.date}${p.is_today ? " (today)" : " (latest list)"}` : "Today's picks";
-  $("picks-sub").innerHTML = `Up to ${R.max_picks} of the screener's buy candidates with a reward/risk of at least ${R.min_reward_risk} and no results due within ${R.hold_sessions} sessions, best score first. ` +
+  $("picks-sub").innerHTML = `${R.per_segment ? `Up to ${R.per_segment} each of the large-, mid- and small-cap` : `Up to ${R.max_picks} of the screener's`} buy candidates with a reward/risk of at least ${R.min_reward_risk} and no results due within ${R.hold_sessions} sessions, best score first. ` +
     `Buy inside the entry zone, then exit at the target or the stop, or after ${R.hold_sessions} sessions. ` +
     (iv?.headline ? `<br>${esc(iv.headline)}` : "") + ` <span class="muted">Model output, not investment advice.</span>`;
   const head = `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th>Score</th><th>Price at pick</th><th>Buy zone</th><th>Target</th><th>Stop</th><th>R/R</th><th>Fair value</th><th class="l">Why</th><th class="l">Now</th><th>Return</th></tr></thead>`;
@@ -270,7 +271,10 @@ function renderPicks(p) {
       <td class="l" style="max-width:280px;white-space:normal;font-size:12px">${esc(x.why)}</td>
       <td class="l">${outcomeTag(x.status)}${x.exit_date && x.status !== "open" ? `<br><span class="muted" style="font-size:11px">${esc(x.exit_date)}${x.note ? ", " + esc(x.note) : ""}</span>` : ""}</td>
       <td class="${cls(x.return_pct)}">${x.return_pct != null ? pct(x.return_pct, 1) : "–"}</td></tr>`;
-  $("tbl-picks").innerHTML = L && L.picks.length ? head + "<tbody>" + L.picks.map((x) => row(x)).join("") + "</tbody>"
+  const grouped = (picks, date) => { let last = null; return picks.map((x) => {
+    const g = x.segment && x.segment !== last ? `<tr class="group"><td colspan="12">${SEG_LABEL[x.segment] || esc(x.segment)}</td></tr>` : "";
+    last = x.segment; return g + row(x, date); }).join(""); };
+  $("tbl-picks").innerHTML = L && L.picks.length ? head + "<tbody>" + grouped(L.picks) + "</tbody>"
     : `<tbody><tr><td class="l muted">${L ? "No stock passed the bar on this day. Sitting out is a pick too." : `No list yet. The first one is written in the hour before the next ${esc(MK.name)} open.`}</td></tr></tbody>`;
   const hist = (p.history || []).flatMap((d) => d.picks.map((x) => row(x, d.date)));
   $("tbl-picks-hist").innerHTML = hist.length ? head + "<tbody>" + hist.join("") + "</tbody>" : `<tbody><tr><td class="l muted">No earlier lists yet.</td></tr></tbody>`;
@@ -422,24 +426,36 @@ const results = (r) => {
   return n <= 15 ? `<span title="Results inside the 10–15 session holding window: expect a gap"><span class="dot warn" style="margin-right:6px"></span>${esc(d)}${sub}</span>`
     : `<span class="muted">${esc(d)}</span>${sub}`;
 };
+let segSel = "";
+const SEG_LABEL = { large: "Large cap", mid: "Mid cap", small: "Small cap" };
+function renderSegs() {
+  const el = $("scr-seg"), segs = MK.segments || [];
+  el.hidden = !segs.length || !screen;
+  if (el.hidden) return;
+  const n = (s) => screen.rows.filter((r) => !s || r.segment === s).length;
+  el.innerHTML = [["", "All"], ...segs.map((s) => [s.segment, s.label])].map(([k, label]) =>
+    `<button class="seg" data-seg="${k}" aria-pressed="${k === segSel}" title="${k ? esc(segs.find((s) => s.segment === k).index) + (segs.find((s) => s.segment === k).source === "nse" ? "" : " (" + esc(segs.find((s) => s.segment === k).source) + ")") : "Every segment"}">${esc(label)} <span class="muted">${n(k)}</span></button>`).join("");
+}
+$("scr-seg").addEventListener("click", (e) => { const b = e.target.closest("button[data-seg]"); if (b) { segSel = b.dataset.seg; renderScreener(); } });
 function renderScreener(data) {
   if (data) {
     screen = data;
     const m = data.model?.["10"];
-    $("scr-sub").innerHTML = `${data.rows.length} ${esc(data.universe_name || "stocks")}, prices in ${esc(MK.currency_symbol)}. Score = value 30% · quality 20% · momentum 20% · ML forecast 30%, with the ML weight scaled by its validated skill ` +
+    $("scr-sub").innerHTML = `${data.rows.length} ${esc(data.universe_name || "stocks")}, prices in ${esc(MK.currency_symbol)}. Score = value 30% · quality 20% · momentum 20% · ML forecast 30%, with the ML weight scaled by its validated skill${(MK.segments || []).length ? "; each segment is ranked against itself, so a score of 80 means top-fifth among large caps, mid caps or small caps" : ""} ` +
       `(${m ? `cross-sectional IC ${fmt(m.val_ic, 3)}, edge used ${pp(m.shrink)}` : "not trained"}). A results date inside the holding window is flagged. The columns on the right are other views of the same stock: the 10-session range its options price, and Wall Street's 12-month consensus target and rating (via Yahoo). Updated ${when(data.generated_at, false)} ${MK.tz_label}. Click a row for the full analysis.`;
     const fill = (sel, vals) => { const cur = sel.value; sel.innerHTML = sel.options[0].outerHTML + [...new Set(vals)].sort().map((v) => `<option>${esc(v)}</option>`).join(""); sel.value = cur; };
     fill($("scr-signal"), data.rows.map((r) => r.signal));
     fill($("scr-sector"), data.rows.map((r) => r.sector));
   }
   if (!screen) return;
+  renderSegs();
   const q = $("scr-q").value.toLowerCase(), sig = $("scr-signal").value, sec = $("scr-sector").value;
   let rows = screen.rows.filter((r) => (!q || r.symbol.toLowerCase().includes(q) || String(r.name).toLowerCase().includes(q)) &&
-    (!sig || r.signal === sig) && (!sec || r.sector === sec));
+    (!sig || r.signal === sig) && (!sec || r.sector === sec) && (!segSel || r.segment === segSel));
   rows = rows.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; if (x === y) return 0; if (x === null || x === undefined) return 1; if (y === null || y === undefined) return -1; return (x > y ? 1 : -1) * sortDir; });
   $("tbl-screener").innerHTML = `<thead><tr>${COLS.map(([k, n, a]) => `<th class="sortable ${a || ""}" data-k="${k}">${n}${k === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr></thead><tbody>` +
     rows.map((r) => `<tr tabindex="0" data-sym="${esc(r.symbol)}">
-      <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td class="l wrap">${esc(r.sector)}</td>
+      <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td class="l wrap">${r.segment ? `<span class="muted" style="font-size:11px">${SEG_LABEL[r.segment] || ""}</span><br>` : ""}${esc(r.sector)}</td>
       <td>${fmt(r.price)}</td><td><b>${fmt(r.score, 1)}</b></td><td class="l">${sigTag(r.signal, true)}${valTag(r)}</td><td class="l">${results(r)}</td>
       <td>${fmt(r.score_value, 0)}</td><td>${fmt(r.score_quality, 0)}</td><td>${fmt(r.score_momentum, 0)}</td><td>${fmt(r.score_ml, 0)}</td>
       <td>${fmt(r.fair_value)}</td><td class="${cls(r.upside_pct)}">${pct(r.upside_pct, 1)}</td><td>${fmt(r.pe, 1)}</td>
@@ -705,7 +721,7 @@ function applyMarket(m) {
   $("bt-title").textContent = `${m.index_name} walk-forward backtests`;
   $("flows").hidden = m.id !== "IN";
   if (!m.has_options && document.querySelector('.tab.active')?.dataset.view === "options") $("tab-index").click();
-  screen = null; ["scr-q", "scr-signal", "scr-sector"].forEach((id) => { $(id).value = ""; });
+  screen = null; segSel = ""; ["scr-q", "scr-signal", "scr-sector"].forEach((id) => { $(id).value = ""; });
   for (const ch of [charts.intraday, charts.daily, sbtChart, stockChart]) if (ch) ch.fitted = false;
   renderSwitch();
 }

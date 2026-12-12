@@ -196,6 +196,11 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
         """What the product is spending: LLM calls, hosting and fixed costs."""
         return J(eng.costs())
 
+    @app.get("/api/swing")
+    def swing_setups(market: str | None = None):
+        """Strong-signal stocks with a dip to buy and a rebound to sell, and how that rule did on each."""
+        return J(D(market).swing_setups())
+
     @app.get("/api/picks")
     def picks(market: str | None = None):
         """Today's picks (made before the open, never edited) and how earlier picks did."""

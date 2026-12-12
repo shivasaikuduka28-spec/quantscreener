@@ -126,6 +126,13 @@ def _command(args):
             top = (d.screener.last or {}).get("rows", [])[:5]
             if top:
                 print(f"Top {d.m.universe_name}: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in top))
+            sw = st.get("swing") or {}
+            print(f"Swing setups: {len(sw.get('setups', []))} of {sw.get('considered', 0)} strong-signal stocks")
+            for x in sw.get("setups", [])[:8]:
+                h = x["history"]
+                print(f"  {x['symbol']:<12} {x.get('segment') or '':<6} buy {x['buy_at']:>10,.2f} ({x['to_buy_pct']:+.1f}%, "
+                      f"{100 * x['p_touch_5d']:.0f}% in 5)  sell {x['sell_at']:>10,.2f} (+{x['swing_pct']:.1f}%)  stop {x['stop']:,.2f}  "
+                      f"past year {h['trades']} trades, {100 * h['win_rate']:.0f}% won, avg {h['avg_return_pct']:+.1f}%")
             evs = fc.get("events") or []
             print("Events ahead: " + ("; ".join(f"{e['name']} {e['when']} (moves the {e['session']} close)" for e in evs)
                                       if evs else "none on file in the next 10 sessions"))

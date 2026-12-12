@@ -90,6 +90,25 @@ def review_alerts(screen: dict, s, m=None, now=None) -> list[tuple]:
     return out
 
 
+def swing_alerts(sw: dict | None, m, now) -> list[tuple]:
+    """A swing setup whose price has come down to its buy level (once a day per stock)."""
+    out = []
+    if not sw or m is None:
+        return out
+    cur = m.currency_symbol
+    for x in sw.get("setups", []):
+        if not x.get("in_zone"):
+            continue
+        h = x["history"]
+        body = (f"Buy near {_money(x['buy_at'], cur)} (now {_money(x['price'], cur)}), sell at {_money(x['sell_at'], cur)} "
+                f"(+{x['swing_pct']:.1f}%), stop {_money(x['stop'], cur)}. Over the past year this swing worked "
+                f"{100 * h['win_rate']:.0f}% of {h['trades']} times, {h['avg_return_pct']:+.1f}% a trade, ~{h['avg_days']:.0f} sessions.")
+        out.append((f"{m.id}:swing:{x['symbol']}:{now.date().isoformat()}", "stock",
+                    f"{SHORT.get(m.id, m.id)} {x['symbol']}: at its swing buy level", body, "default",
+                    {"symbol": x["symbol"], "market": m.id, "view": "swing"}))
+    return out
+
+
 def picks_alerts(rec: dict | None, m) -> list[tuple]:
     """One push when the day's picks are written (before the open)."""
     if not rec or m is None:

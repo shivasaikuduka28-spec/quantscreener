@@ -28,6 +28,7 @@ from .data import events
 from .data.base import to_tz
 from .benchmarks import IndexBenchmarks
 from .equity.review import ValuationReviewer
+from .equity import swing
 from .equity.screener import Screener
 from .features import daily_features
 from .llm.client import LLM
@@ -114,6 +115,10 @@ class MarketDesk:
                                self.s.valuation_reviews_per_cycle)
                 if n:
                     COMPUTE.run(self.screener.reapply_reviews, priority=self.priority)
+            # swing setups: strong-signal stocks with a dip to buy and a rebound to sell
+            if self.screener.last and getattr(self.screener, "_prices", None):
+                self.state["swing"] = self._safe(lambda: COMPUTE.run(swing.build, self.screener.last, self.screener._prices,
+                                                                     self.screener.cost, priority=self.priority))
             # today's picks, written once before the open (after the news check above)
             new_picks = self._safe(self.picks.freeze, self.screener.last, fc, now, self._active())
             opt = self._options(fc) if self.m.has_options else None
@@ -267,6 +272,9 @@ class MarketDesk:
         prices = getattr(self.screener, "_prices", None) or {}
         return {"market": self.m.id, **equity_scorecard(snaps, prices),
                 "snapshots_logged": len(snaps), "first_snapshot": min(snaps) if snaps else None}
+
+    def swing_setups(self) -> dict:
+        return {"market": self.m.id, "currency": self.m.currency, **(self.state.get("swing") or {"setups": [], "considered": 0, "rules": {}})}
 
     def daily_picks(self) -> dict:
         hist = lambda s: to_tz(self.p.history(self.m.ysym(s), "1d", "1y"), self.cal.tz)
@@ -501,6 +509,8 @@ class MarketDesk:
         if self.m.has_options and self.cal.is_open():
             cands += rules.options_alerts(opt, self.s, self.m)
         cands += rules.news_alerts(news, self.s, self.m)
+        if self.cal.is_open():
+            cands += rules.swing_alerts(self.state.get("swing"), self.m, self.cal.now())
         if self.screener.last:
             cands += rules.review_alerts(self.screener.last, self.s, self.m, self.cal.now())
         now = self.cal.now()
@@ -508,7 +518,8 @@ class MarketDesk:
         since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
         day_start = datetime.combine(now.date(), dtime(0, 0), self.cal.tz).isoformat()
         for key, kind, title, body, prio, payload in cands:
-            if self.store.recent_alert(key, day_start if kind == "brief" else since):  # one brief a day
+            once_a_day = kind == "brief" or key.split(":")[1:2] in (["picks"], ["swing"])
+            if self.store.recent_alert(key, day_start if once_a_day else since):  # one brief, list or swing push a day
                 continue
             body = body + "\n— model output, not investment advice."
             delivered = self.notifier.send(title, body, prio, tags=[kind, self.m.id.lower()], payload=payload)

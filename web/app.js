@@ -284,6 +284,33 @@ for (const id of ["tbl-picks", "tbl-picks-hist"]) {
   $(id).addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr && e.key === "Enter") openStock(tr.dataset.sym); });
 }
 
+function renderSwing(s) {
+  if (!s) return;
+  const R = s.rules || {}, rows = s.setups || [];
+  $("swing-sub").innerHTML = rows.length
+    ? `${rows.length} of the ${fmt(s.considered, 0)} stocks with every strong signal also swing enough to trade. Put a buy order at the dip level, sell at the rebound level, and keep the stop. ` +
+      `<b>In buy zone</b> means the price is at the dip level now. Updated ${when(s.generated_at)} ${MK.tz_label}. <span class="muted">Model output, not investment advice.</span>`
+    : `No stock has every strong signal and a reliable swing right now${s.considered ? ` (${fmt(s.considered, 0)} had the signals; none swung reliably enough)` : ""}. This list fills when both line up.`;
+  const head = `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th>Price</th><th>Buy at (dip)</th><th>Sell at</th><th>Stop</th><th>Swing</th><th>R/R</th><th>Daily range</th><th class="l">Past year, same rule</th><th class="l">Now</th></tr></thead>`;
+  $("tbl-swing").innerHTML = rows.length ? head + "<tbody>" + rows.map((x) => { const h = x.history; return `<tr data-sym="${esc(x.symbol)}" tabindex="0" style="cursor:pointer">
+      <td class="l"><b>${esc(x.symbol)}</b>${x.segment ? ` <span class="muted" style="font-size:11px">${SEG_LABEL[x.segment] || ""}</span>` : ""}<br><span class="muted" style="font-size:11px">${esc(x.name || "")}</span></td>
+      <td class="l">${sigTag(x.signal, true)}<br><span class="muted" style="font-size:11px">score ${fmt(x.score, 0)} · P(up) ${pp(x.p_up_10d)} · fair value ${pct(x.upside_pct, 0)}</span></td>
+      <td>${fmt(x.price)}</td>
+      <td><b>${fmt(x.buy_at)}</b><br><span class="muted" style="font-size:11px">${pct(x.to_buy_pct, 1)} · ${pp(x.p_touch_5d)} chance in ${R.touch_sessions || 5} sessions</span></td>
+      <td><b>${fmt(x.sell_at)}</b></td><td>${fmt(x.stop)}<br><span class="muted" style="font-size:11px">−${fmt(x.risk_pct, 1)}%</span></td>
+      <td class="up">+${fmt(x.swing_pct, 1)}%</td><td>${fmt(x.reward_risk, 2)}</td><td>${fmt(x.atr_pct, 1)}%</td>
+      <td class="l">${fmt(h.trades, 0)} trades · ${pp(h.win_rate)} won<br><span class="muted" style="font-size:11px">avg ${pct(h.avg_return_pct, 1)} in ~${fmt(h.avg_days, 0)} sessions · worst ${pct(h.worst_pct, 1)}</span></td>
+      <td class="l">${x.in_zone ? '<span class="tag"><span class="dot good"></span>In buy zone</span>' : '<span class="tag"><span class="dot off"></span>Wait for the dip</span>'}</td></tr>`; }).join("") + "</tbody>"
+    : `<tbody><tr><td class="l muted">Nothing qualifies right now.</td></tr></tbody>`;
+  $("swing-method").innerHTML = `<p><b>Strong signals, all of them:</b> a buy or strong-buy rating from the screener, a fair value above the price, the model's 10-session odds of a rise at 50% or better, the price above its 200-day average, no results due within ${R.hold || 10} sessions, and no unexplained or structural price shock.</p>` +
+    `<p><b>Levels from the stock's own swings:</b> how far below and above its 20-day average it has travelled over the last ${R.window || 120} sessions. Buy where it dipped ${pp(R.q_buy)} of the time or less, sell where it rose ${pp(1 - (R.q_sell ?? 0.85))} of the time or more (or at the 10-session target if nearer), stop below its deepest dips (${pp(R.q_stop)}) and half a daily range under the buy. The levels move with the price at every refresh.</p>` +
+    `<p><b>Past year, same rule:</b> each stock's last ${R.lookback || 250} sessions replayed with exactly these levels: buy when the day's low reached the buy level set the evening before, then sell at the sell level or the stop, or after ${R.hold || 10} sessions, net of ${fmt(100 * (R.cost_round_trip || 0), 2)}% costs. A day that touched both counts as a loss. Only stocks with at least ${R.min_trades || 4} past trades, ${pp(R.min_win)} or more won, a positive average and a swing of ${R.min_swing_pct || 3}% or more are listed, best average first.</p>` +
+    `<p class="muted">The record is each stock's own history, picked because it looks good, so expect live results to be weaker. The chance of the dip arriving assumes no drift. A phone alert goes out when a listed stock reaches its buy level.</p>`;
+}
+for (const id of ["tbl-swing"]) {
+  $(id).addEventListener("click", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr) openStock(tr.dataset.sym); });
+}
+
 function renderCosts(c) {
   if (!c) return;
   const T = c.totals, B = c.budget, fx = c.usd_inr;
@@ -752,6 +779,7 @@ async function loadAll(force = false) {
     renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
     api(mq("/api/benchmarks")).then((b) => { if (id === MK.id) renderCompare(b); }).catch(() => {});
     api("/api/costs").then(renderCosts).catch(() => {});
+    api(mq("/api/swing")).then((s) => { if (id === MK.id) renderSwing(s); }).catch(() => {});
     api(mq("/api/picks")).then((p) => { if (id === MK.id) renderPicks(p); }).catch(() => {});
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }

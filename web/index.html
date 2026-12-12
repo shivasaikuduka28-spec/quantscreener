@@ -28,6 +28,7 @@
   <button class="tab active" data-view="nifty" role="tab" id="tab-index">Nifty 50 forecast</button>
   <button class="tab" data-view="options" role="tab" id="tab-options">Nifty options</button>
   <button class="tab" data-view="picks" role="tab">Daily picks</button>
+  <button class="tab" data-view="swing" role="tab">Swing trades</button>
   <button class="tab" data-view="screener" role="tab">Stock screener</button>
   <button class="tab" data-view="news" role="tab">News</button>
   <button class="tab" data-view="alerts" role="tab">Alerts</button>
@@ -155,6 +156,18 @@
       <h2>How earlier picks did</h2>
       <p class="sub" id="picks-hist-sub">Every pick from the last 30 trading days, marked to the latest price. Picks are never edited after they are made.</p>
       <div class="table-wrap"><table id="tbl-picks-hist"></table></div>
+    </div>
+  </section>
+
+  <section class="view" id="view-swing">
+    <div class="card">
+      <h2>Swing trades: buy the dip, sell the rebound</h2>
+      <p class="sub" id="swing-sub"></p>
+      <div class="table-wrap"><table id="tbl-swing"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>How the levels and the record are worked out</h2>
+      <div class="report" id="swing-method"></div>
     </div>
   </section>
 

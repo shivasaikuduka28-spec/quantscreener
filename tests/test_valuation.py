@@ -76,6 +76,19 @@ def test_implausible_values_are_marked_not_believed():
     assert np.isnan(d.at["LIFE", "fair_value"]) and pd.isna(d.at["LIFE", "confidence"])  # nothing sound to value it on
 
 
+def test_one_corrected_eps_among_many_untouched_ones():
+    """One stock carries a note, the rest none: the missing notes must stay
+    missing instead of turning into text (this broke the US list once)."""
+    funds, price, sector = market()
+    q = {f"2026-0{i}-30": 300e7 / 4 for i in (1, 3, 6, 9)}
+    funds["IT0"] |= {"trailingEps": 100.0, "marketCap": price["IT0"] * 6e7, "quarterly": {"Net Income": q}}  # 50 a share since a 1:1 bonus
+    funds["IT1"] |= {"trailingEps": 400.0, "forwardEps": 420.0}  # unreliable, but nothing was corrected
+    d = v.fair_values(funds, price, sector, 0.09)
+    assert "split or bonus" in d.at["IT0", "note"]
+    assert "input is wrong" in d.at["IT1", "note"] or "far apart" in d.at["IT1", "note"]
+    assert all(n is None or isinstance(n, str) for n in d["note"])
+
+
 def test_missing_data_is_survivable():
     price = pd.Series({"A": 10.0, "B": 20.0})
     d = v.fair_values({"A": {}, "B": None}, price, pd.Series({"A": "IT", "B": None}), 0.12)

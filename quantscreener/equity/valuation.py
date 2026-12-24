@@ -121,7 +121,7 @@ def fair_values(funds: dict[str, dict], price: pd.Series, sector: pd.Series, cos
     eps = pd.Series({s: v[0] for s, v in fixed.items()}, dtype=float)
     d["eps"], d["pe"] = eps, (price / eps).where(eps > 0)
     d["fwd_pe"] = (price / feps).where(feps > 0)
-    d["eps_note"] = [fixed[s][1] for s in idx]
+    d["eps_note"] = pd.Series({s: fixed[s][1] for s in idx}, index=idx, dtype=object)  # keeps None as None
 
     # peers: P/E on next year's earnings, else on last year's
     book = d["kind"].isin(["bank", "lender"])
@@ -163,11 +163,12 @@ def fair_values(funds: dict[str, dict], price: pd.Series, sector: pd.Series, cos
     d["confidence"] = pd.Series(conf, index=idx).where(fv.notna(), None)
     wild = (up.abs() > MAX_UPSIDE) | (gap > 1.5)
     d.loc[wild & fv.notna(), "confidence"] = "unreliable"
-    d["note"] = [
+    d["note"] = pd.Series([
         "; ".join(x for x in (
             d.at[s, "eps_note"],
             (f"the two views are far apart ({d.at[s, 'fair_low']:,.0f} to {d.at[s, 'fair_high']:,.0f})"
              if d.at[s, "confidence"] == "unreliable" and gap[s] > 0.6 else
-             "an upside this large usually means an input is wrong" if d.at[s, "confidence"] == "unreliable" else None)) if x) or None
-        for s in idx]
+             "an upside this large usually means an input is wrong" if d.at[s, "confidence"] == "unreliable" else None))
+            if isinstance(x, str) and x) or None
+        for s in idx], index=idx, dtype=object)
     return d

@@ -90,6 +90,20 @@ def review_alerts(screen: dict, s, m=None, now=None) -> list[tuple]:
     return out
 
 
+def outage_alerts(outages: list[dict], m, now) -> list[tuple]:
+    """An AI provider that refuses our calls (out of credit, a dead key): once a day until it is fixed."""
+    where = {"xai": "console.x.ai", "anthropic": "console.anthropic.com"}
+    fix = {401: "Create a new key at {w} and update the app's secret.", 402: "Add credit at {w}."}
+    out = []
+    for o in outages or []:
+        w = where.get(o["provider"], "the provider's console")
+        body = (f"Since {o['since'][:10]} {o['reason']}. News is scored by simple word rules and fair values are not checked "
+                f"against the news until it is back. {fix.get(o.get('status'), 'Check the account at {w}.').format(w=w)}")
+        out.append((f"system:llm:{o['provider']}:{now.date().isoformat()}", "system", f"{o['name']} is off: {o['reason']}", body,
+                    "default", {"market": m.id if m is not None else None, "view": "costs"}))
+    return out
+
+
 def swing_alerts(sw: dict | None, m, now) -> list[tuple]:
     """A swing setup whose price has come down to its buy level (once a day per stock)."""
     out = []

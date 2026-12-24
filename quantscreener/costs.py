@@ -92,7 +92,7 @@ def github_usage(token: str | None = None, repo: str | None = None, now: datetim
                      "Public repository: standard GitHub-hosted runners are free")}
 
 
-def report(store, settings, usd_inr: float | None = None, now: datetime | None = None) -> dict:
+def report(store, settings, usd_inr: float | None = None, now: datetime | None = None, outages: list | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     day0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
     month0 = day0.replace(day=1)
@@ -144,7 +144,7 @@ def report(store, settings, usd_inr: float | None = None, now: datetime | None =
         "llm": {"by_provider": agg(mtd, lambda r: r["provider"]), "by_purpose": agg(mtd, lambda r: r["purpose"] or "other"),
                 "by_model": agg(mtd, lambda r: f"{r['provider']}: {r['model']}"),
                 "per_day": [{"date": d, "cost_usd": round(per_day[d], 4)} for d in days],
-                "cost_basis": dict(bases),
+                "cost_basis": dict(bases), "outages": outages or [],
                 "keys": {"xai": bool(settings.xai_api_key), "anthropic": bool(settings.anthropic_api_key)},
                 "prices": {"xai": {"input_per_m": settings.xai_price_input_per_m,
                                    "cached_input_per_m": settings.xai_price_cached_input_per_m,

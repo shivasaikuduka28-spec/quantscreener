@@ -106,7 +106,8 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
                                      "last_error")}
         data = eng.p.status() if hasattr(eng.p, "status") else None
         out.update({"market": d.m.id, "data_mode": eng.p.name, "data": data, "disclaimer": DISCLAIMER,
-                    "llm": {"grok": eng.llm.has_grok, "claude": eng.llm.has_claude, "last_error": eng.llm.last_error},
+                    "llm": {"grok": eng.llm.has_grok, "claude": eng.llm.has_claude, "last_error": eng.llm.last_error,
+                            "outages": eng.llm.outages()},
                     "channels": eng.notifier.channels, "markets": [x.summary() for x in eng.desks.values()]})
         return J(out)
 
@@ -195,6 +196,16 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
     def costs():
         """What the product is spending: LLM calls, hosting and fixed costs."""
         return J(eng.costs())
+
+    @app.get("/api/followup")
+    def follow_up(market: str | None = None):
+        """Every published signal still open or closed lately: why it moved and what to do now."""
+        return J(D(market).follow_up())
+
+    @app.get("/api/closes")
+    def closes(market: str | None = None):
+        """Recent daily closes of the universe, for the page's "stock you own" check."""
+        return J(D(market).closes())
 
     @app.get("/api/swing")
     def swing_setups(market: str | None = None):

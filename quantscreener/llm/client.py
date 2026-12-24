@@ -46,6 +46,12 @@ def _extract_json(text: str):
     return json.loads(text[start:])
 
 
+# Answers that mean the account, not the request, is the problem: retrying the next call can't help.
+ACCOUNT_ERRORS = {401: "the API key was rejected", 402: "the account is out of credit",
+                  403: "the account or key isn't allowed to make this call"}
+PROBE_EVERY = timedelta(hours=1)  # one test call an hour while a provider is off
+PROVIDERS = {"xai": "Grok (xAI)", "anthropic": "Claude (Anthropic)"}
+
 _PURPOSE = contextvars.ContextVar("llm_purpose", default=("other", None))
 TICKS_PER_USD = 1e10  # xAI reports cost_in_usd_ticks; checked against our own estimate before it is trusted
 
@@ -104,8 +110,10 @@ class LLM:
         self.rl = _RateLimiter(settings.llm_max_calls_per_hour)
         self._anthropic = None
         self.last_error: str | None = None
-        self.store = store  # set by the engine: makes limits and spend survive restarts
+        self.store = store  # set by the engine: makes limits, spend and outages survive restarts
         self.blocked: str | None = None
+        self._down: dict[str, dict] = {}
+        self._down_lock = threading.Lock()
 
     @contextmanager
     def task(self, purpose: str, market: str | None = None):
@@ -115,6 +123,54 @@ class LLM:
             yield
         finally:
             _PURPOSE.reset(tok)
+
+    # ---------------- provider outages ----------------
+    def outage(self, provider: str) -> dict | None:
+        """The provider's current account problem ({status, reason, since, last_try}), or None."""
+        if provider not in self._down and self.store is not None:
+            try:
+                self._down[provider] = self.store.get(f"llm:outage:{provider}") or {}
+            except Exception as e:
+                log.warning("LLM outage lookup failed: %s", e)
+        return self._down.get(provider) or None
+
+    def outages(self) -> list[dict]:
+        """Configured providers that are off, for the dashboard and the daily warning."""
+        have = [p for p, on in (("xai", self.has_grok), ("anthropic", self.has_claude)) if on]
+        return [{"provider": p, "name": PROVIDERS[p], **o} for p in have if (o := self.outage(p))]
+
+    def _set_outage(self, provider: str, o: dict | None):
+        self._down[provider] = o or {}
+        if self.store is not None:
+            try:
+                self.store.put(f"llm:outage:{provider}", o or {})
+            except Exception as e:
+                log.warning("LLM outage log failed: %s", e)
+
+    def _usable(self, provider: str) -> bool:
+        """False while the provider's account is known to refuse calls, except for one probe an hour."""
+        with self._down_lock:
+            o = self.outage(provider)
+            if not o:
+                return True
+            now = datetime.now(timezone.utc)
+            if now - datetime.fromisoformat(o["last_try"]) < PROBE_EVERY:
+                self.blocked = f"{PROVIDERS[provider]} is off: {o['reason']}"
+                return False
+            self._set_outage(provider, {**o, "last_try": now.isoformat()})
+            return True
+
+    def _refused(self, provider: str, status: int):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._down_lock:
+            o = self.outage(provider) or {"since": now}
+            self._set_outage(provider, {**o, "status": status, "reason": ACCOUNT_ERRORS[status], "last_try": now})
+        log.warning("%s is off: %s (HTTP %s). Trying again in an hour.", PROVIDERS[provider], ACCOUNT_ERRORS[status], status)
+
+    def _answered(self, provider: str):
+        if self.outage(provider):
+            with self._down_lock:
+                self._set_outage(provider, None)
 
     def _allow(self) -> bool:
         """The hourly call limit and the daily and monthly budgets. With a
@@ -169,7 +225,7 @@ class LLM:
         """fast=True uses the quicker, cheaper non-reasoning model (headline scoring, the brief);
         if that model is not offered, the call falls back to the main one."""
         model = self.s.xai_fast_model if fast and self.s.xai_fast_model else self.s.xai_model
-        if not self.has_grok or not self._allow():
+        if not self.has_grok or not self._usable("xai") or not self._allow():
             return None
         out = self._grok(model, system, user, want_json, live_search, max_tokens)
         if out is _NO_MODEL and model != self.s.xai_model:
@@ -190,7 +246,10 @@ class LLM:
                 r = httpx.post(f"{base}/responses", headers=headers, json=body, timeout=240)
                 if r.status_code in (400, 404) and "model" in r.text.lower():
                     return _NO_MODEL
+                if r.status_code in ACCOUNT_ERRORS:
+                    return self._grok_refused(model, r.status_code)
                 if r.status_code == 200:
+                    self._answered("xai")
                     data = r.json()
                     calls = sum(1 for item in data.get("output", []) if str(item.get("type", "")).endswith("_call"))
                     cost, basis, toks = xai_cost(data.get("usage") or {}, self.s, calls)
@@ -207,7 +266,10 @@ class LLM:
             r = httpx.post(f"{base}/chat/completions", headers=headers, json=body, timeout=150)
             if r.status_code in (400, 404) and "model" in r.text.lower():
                 return _NO_MODEL
+            if r.status_code in ACCOUNT_ERRORS:
+                return self._grok_refused(model, r.status_code)
             r.raise_for_status()
+            self._answered("xai")
             data = r.json()
             cost, basis, toks = xai_cost(data.get("usage") or {}, self.s)
             self._record("xai", data.get("model") or model, cost, basis, toks, raw=data.get("usage"))
@@ -218,9 +280,15 @@ class LLM:
             self._record("xai", model, 0.0, "failed", {}, ok=False)
             return None
 
+    def _grok_refused(self, model: str, status: int):
+        self._refused("xai", status)
+        self.last_error = f"grok: {ACCOUNT_ERRORS[status]} (HTTP {status})"
+        self._record("xai", model, 0.0, "refused", {}, ok=False)
+        return None
+
     # ---------------- Claude ----------------
     def claude(self, system: str, user: str, max_tokens: int = 16000, web_search: bool = False) -> str | None:
-        if not self.has_claude or not self._allow():
+        if not self.has_claude or not self._usable("anthropic") or not self._allow():
             return None
         try:
             import anthropic
@@ -240,6 +308,7 @@ class LLM:
                     messages=messages,
                     **extra,
                 )
+                self._answered("anthropic")
                 cost, basis, toks = claude_cost(resp.usage, self.s)
                 self._record("anthropic", getattr(resp, "model", None) or self.s.anthropic_model, cost, basis, toks)
                 if resp.stop_reason != "pause_turn":
@@ -254,6 +323,8 @@ class LLM:
         except Exception as e:
             self.last_error = f"claude: {e}"
             log.warning("Claude call failed: %s", e)
+            if getattr(e, "status_code", None) in ACCOUNT_ERRORS:
+                self._refused("anthropic", e.status_code)
             self._record("anthropic", self.s.anthropic_model, 0.0, "failed", {}, ok=False)
             return None
 

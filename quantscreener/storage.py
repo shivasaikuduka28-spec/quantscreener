@@ -189,6 +189,11 @@ class Store:
     def open_signals(self, market: str) -> list[dict]:
         return self._query("SELECT * FROM signals WHERE market=? AND outcome IS NULL ORDER BY opened_at", (market,))
 
+    def signals_since(self, market: str, since: str) -> list[dict]:
+        """Open signals, and those closed on or after a date."""
+        return self._query("SELECT * FROM signals WHERE market=? AND (outcome IS NULL OR exit_date>=?) ORDER BY opened_at",
+                           (market, since))
+
     def close_signal(self, sid: int, exit_date: str, exit_: float, index_exit: float | None, outcome: str):
         self._exec("UPDATE signals SET exit_date=?, exit=?, index_exit=?, outcome=? WHERE id=?",
                    (exit_date, exit_, index_exit, outcome, sid))

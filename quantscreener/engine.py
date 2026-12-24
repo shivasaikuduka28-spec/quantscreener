@@ -21,6 +21,7 @@ from datetime import time as dtime
 import pandas as pd
 
 from . import alerts as rules
+from . import followup
 from .compute import BACKGROUND, COMPUTE, INTERACTIVE, REFRESH
 from .config import get_settings
 from .data import get_provider
@@ -132,6 +133,7 @@ class MarketDesk:
             if screen:
                 self._safe(self._log_signals, fc)
             self._safe(self._score_signals)
+            self.state["followup"] = self._safe(self._follow_up)
             if self.m.has_options:
                 if opt:
                     self._safe(self._log_option_trade, opt, fc.get("spot"))
@@ -408,6 +410,23 @@ class MarketDesk:
                 d, px, outcome = exit_
                 self.store.close_signal(r["id"], d.isoformat(), float(px), idx_close.get(d), outcome)
 
+    def _follow_up(self) -> dict:
+        """Where every open and recently closed signal stands (see followup.py)."""
+        now = self.cal.now()
+        since = (now.date() - timedelta(days=followup.KEEP_DAYS)).isoformat()
+        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
+        return followup.build(self.store.signals_since(self.m.id, since), self.screener.last, getattr(self.screener, "_prices", None) or {},
+                              idx, self.cal, now, self.m.currency_symbol)
+
+    def follow_up(self) -> dict:
+        return {"market": self.m.id, **(self.state.get("followup") or {"signals": []}),
+                "record": self.store.signal_record(self.m.id)["summary"]}
+
+    def closes(self) -> dict:
+        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
+        return {"market": self.m.id, "index_name": self.m.index_name,
+                **followup.closes_payload(getattr(self.screener, "_prices", None) or {}, idx, (self.screener.last or {}).get("rows", []))}
+
     # options desk: paper-trade the top pick, settle at expiry
     OPTION_ENTRY_AFTER = dtime(10, 0)  # skip the noisy first 45 minutes of the session
     OPTION_SETTLE_DELAY = timedelta(minutes=45)  # give the data source time to post the official close
@@ -514,12 +533,16 @@ class MarketDesk:
         if self.screener.last:
             cands += rules.review_alerts(self.screener.last, self.s, self.m, self.cal.now())
         now = self.cal.now()
+        cands += rules.outage_alerts(self.llm.outages(), self.m, now)
+        if self.cal.is_trading_day(now.date()) and now.time() >= self.cal.open:
+            cands += followup.alerts(self.state.get("followup"), self.m, now)
         cands += rules.brief_alerts(self.state, self.screener.last, news, self.s, self.m, now)
         since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
         day_start = datetime.combine(now.date(), dtime(0, 0), self.cal.tz).isoformat()
         for key, kind, title, body, prio, payload in cands:
-            once_a_day = kind == "brief" or key.split(":")[1:2] in (["picks"], ["swing"])
-            if self.store.recent_alert(key, day_start if once_a_day else since):  # one brief, list or swing push a day
+            once_a_day = kind in ("brief", "system") or key.split(":")[1:2] in (["picks"], ["swing"])
+            # one brief, list or swing push a day; an exit is said once
+            if self.store.recent_alert(key, "" if kind == "exit" else day_start if once_a_day else since):
                 continue
             body = body + "\n— model output, not investment advice."
             delivered = self.notifier.send(title, body, prio, tags=[kind, self.m.id.lower()], payload=payload)
@@ -704,7 +727,7 @@ class Engine:
         for c in (d.state.get("cues") or []) if d else []:
             if c.get("name") == "USD/INR" and c.get("price"):
                 fx = float(c["price"])
-        rep = costs.report(self.store, self.s, fx)
+        rep = costs.report(self.store, self.s, fx, outages=self.llm.outages())
         rep["blocked"] = self.llm.blocked
         return rep
 

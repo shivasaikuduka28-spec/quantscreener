@@ -109,3 +109,15 @@ def test_news_alerts_status(client):
     assert isinstance(client.get("/api/alerts").json(), list)
     assert client.post("/api/alerts/test").json()["delivered"] == ["browser"]
     assert client.get("/").status_code == 200
+
+
+@pytest.mark.parametrize("mid", ["IN", "US"])
+def test_follow_up_and_closes(client, mid):
+    f = client.get(f"/api/followup?market={mid}").json()
+    assert f["market"] == mid and isinstance(f["signals"], list) and "open" in f["record"]
+    for x in f["signals"]:
+        assert x["action"] in ("exit", "watch", "hold", "closed") and x["text"]
+    c = client.get(f"/api/closes?market={mid}").json()
+    n = len(c["dates"])
+    assert n > 60 and len(c["index"]) == n and all(len(v) == n for v in c["closes"].values())
+    assert set(c["groups"]) <= set(c["closes"]) and len(c["closes"]) >= 40

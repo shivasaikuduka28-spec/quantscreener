@@ -99,3 +99,67 @@ def test_fast_model_falls_back_when_not_offered(tmp_path, monkeypatch):
     assert sent == ["gone-fast", "main"]
     assert a.grok("s", "u", fast=True) and sent[-1] == "main"  # remembers the fast model is gone
     assert [r["model"] for r in st.llm_usage("2000-01-01")] == ["main", "main"]
+
+
+def _answers(monkeypatch, codes):
+    """xAI answers with these status codes, in order (the last one repeats)."""
+    sent = []
+
+    class R:
+        text = "account problem"
+
+        def __init__(self, code):
+            self.status_code = code
+
+        def json(self):
+            return {"model": "m", "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "{\"ok\": 1}"}]}],
+                    "choices": [{"message": {"content": "{\"ok\": 1}"}}]}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+    def post(url, **kw):
+        sent.append(url)
+        return R(codes[min(len(sent), len(codes)) - 1])
+    monkeypatch.setattr(client.httpx, "post", post)
+    return sent
+
+
+def test_out_of_credit_stops_the_calls_until_an_hourly_probe(tmp_path, monkeypatch):
+    from quantscreener import costs
+    from quantscreener.alerts import outage_alerts
+    sent = _answers(monkeypatch, [402, 402, 200])
+    st = Store(str(tmp_path / "t.db"))
+    s = _s(llm_max_calls_per_hour=100)
+    a = LLM(s, st)
+    assert a.grok("s", "u", live_search=True) is None and len(sent) == 1  # no second try through the other endpoint
+    assert a.grok("s", "u") is None and len(sent) == 1
+    b = LLM(s, st)  # the next scheduled run is a new process
+    assert b.grok("s", "u") is None and len(sent) == 1 and "out of credit" in b.blocked
+    o = b.outages()
+    assert o[0]["provider"] == "xai" and o[0]["status"] == 402
+    key, kind, title, body, _, _ = outage_alerts(o, None, datetime.now(timezone.utc))[0]
+    assert kind == "system" and "out of credit" in title and "console.x.ai" in body
+    assert costs.report(st, s, outages=o)["llm"]["outages"] == o
+
+    def an_hour_passes():
+        x = st.get("llm:outage:xai")
+        st.put("llm:outage:xai", {**x, "last_try": (datetime.now(timezone.utc) - timedelta(minutes=61)).isoformat()})
+    since = o[0]["since"]
+    an_hour_passes()
+    c = LLM(s, st)
+    assert c.grok("s", "u") is None and len(sent) == 2 and c.outages()[0]["since"] == since  # one probe, still off
+    assert c.grok("s", "u") is None and len(sent) == 2
+    an_hour_passes()
+    d = LLM(s, st)
+    assert d.grok("s", "u") == '{"ok": 1}' and not d.outages() and not LLM(s, st).outages()  # credit is back
+    assert d.grok("s", "u") and len(sent) == 4
+
+
+def test_a_server_error_is_not_an_outage(tmp_path, monkeypatch):
+    sent = _answers(monkeypatch, [500, 200])
+    a = LLM(_s(), Store(str(tmp_path / "t.db")))
+    assert a.grok("s", "u") is None and not a.outages()
+    assert a.grok("s", "u") and len(sent) == 2

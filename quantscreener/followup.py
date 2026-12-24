@@ -1,0 +1,172 @@
+"""What became of each published signal, why, and what the plan says to do now.
+
+A buy signal with no follow-up leaves its reader holding a stock after the
+reason has gone. So every signal stays in view until it is closed and for a
+month and a half afterwards, with:
+
+* the move since the signal split into three parts that add up: the market, the
+  stock's industry beyond the market, and the stock itself;
+* one line on what to do, from the plan that was published with the signal
+  (stop, target, time limit) and from what the screener says today;
+* a phone alert, once, when the plan says exit.
+"""
+from __future__ import annotations
+
+import math
+from datetime import date, datetime, timedelta
+
+import numpy as np
+import pandas as pd
+
+KEEP_DAYS = 45      # closed signals stay on the page this long
+MIN_PEERS = 4       # an industry average needs this many other stocks
+CLOSES = 130        # sessions of closes published for the "stock you own" check
+BAD_FLAGS = ("structural_hit", "bad_news")
+
+
+def closes_frame(prices: dict[str, pd.DataFrame], n: int | None = None) -> pd.DataFrame:
+    """Daily closes, one column a stock, indexed by plain dates."""
+    cols = {}
+    for s, df in (prices or {}).items():
+        c = df["close"].astype(float)
+        c.index = [ts.date() for ts in c.index]
+        cols[s] = c[~c.index.duplicated(keep="last")]
+    f = pd.DataFrame(cols).sort_index()
+    return f if n is None else f.tail(n)
+
+
+def groups_of(rows: list[dict]) -> dict[str, str]:
+    """Each stock's comparison group: its industry where we follow enough of
+    them, else its sector."""
+    ind = pd.Series({r["symbol"]: r.get("industry") for r in rows}, dtype=object)
+    sec = pd.Series({r["symbol"]: r.get("sector") for r in rows}, dtype=object)
+    n = ind.value_counts()
+    return {s: (ind[s] if isinstance(ind[s], str) and n.get(ind[s], 0) > MIN_PEERS else sec[s]) for s in ind.index
+            if isinstance(ind[s], str) or isinstance(sec[s], str)}
+
+
+def group_move(closes: pd.DataFrame, groups: dict[str, str], sym: str, start: date, end: date) -> float | None:
+    """Average return of the other stocks in the group between two closes."""
+    g = groups.get(sym)
+    peers = [s for s, x in groups.items() if x == g and s != sym and s in closes] if g else []
+    w = closes.loc[(closes.index >= start) & (closes.index <= end), peers].ffill()
+    if len(peers) < MIN_PEERS or len(w) < 2:
+        return None
+    r = (w.iloc[-1] / w.iloc[0] - 1).dropna()
+    return float(r.mean()) if len(r) >= MIN_PEERS else None
+
+
+def index_move(index: pd.Series, start: date, end: date) -> float | None:
+    w = index[(index.index >= start) & (index.index <= end)].dropna()
+    return float(w.iloc[-1] / w.iloc[0] - 1) if len(w) >= 2 else None
+
+
+def _n(x) -> float | None:
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _money(x, cur):
+    return f"{cur}{x:,.2f}"
+
+
+def action(sig: dict, row: dict | None, price: float | None, sessions_left: int, cur: str) -> tuple[str, str]:
+    """(exit | watch | hold | closed, one plain sentence)."""
+    now = (row or {}).get("signal")
+    view = f" The screener now says {now}." if now else ""
+    how = {"stop": "its stop was hit", "target": "its target was reached", "time": "its time limit ran out",
+           "withdrawn": "the screener dropped it"}
+    if sig.get("outcome"):
+        still = " If you still hold it, the reason for the trade has ended" if sig["outcome"] != "target" else " If you still hold it, the planned gain has been made"
+        return "closed", f"Closed on {sig['exit_date']}: {how.get(sig['outcome'], sig['outcome'])}.{still}.{view}"
+    stop = _n(sig.get("stop"))
+    if price is not None and stop is not None and price <= stop:
+        return "exit", f"At or below its stop of {_money(stop, cur)}. The plan says sell."
+    if (row or {}).get("valuation_flag") in BAD_FLAGS or now == "Avoid":
+        why = (row or {}).get("gate_note") or (row or {}).get("valuation_note") or "it now ranks near the bottom of its group"
+        return "exit", f"The reason to own it has gone: {why}. Don't wait for the stop."
+    left = f"{sessions_left} session{'' if sessions_left == 1 else 's'} left"
+    keep = f"Keep the stop at {_money(stop, cur)}" if stop is not None else "Follow the plan"
+    if now and "uy" not in now:
+        return "watch", f"No longer a buy, so don't add to it. {keep}; {left}."
+    return "hold", f"Plan still on. {keep}; {left}."
+
+
+def build(signals: list[dict], screen: dict | None, prices: dict[str, pd.DataFrame], index: pd.Series, cal, now: datetime,
+          currency: str = "₹") -> dict:
+    """Every open signal, and those closed in the last KEEP_DAYS days."""
+    rows = {r["symbol"]: r for r in (screen or {}).get("rows") or []}
+    closes, groups = closes_frame(prices), groups_of(list(rows.values()))
+    idx = index.copy()
+    idx.index = [ts.date() if hasattr(ts, "date") else ts for ts in idx.index]
+    today = now.date()
+    out = []
+    for s in signals:
+        if s.get("exit_date") and date.fromisoformat(s["exit_date"]) < today - timedelta(days=KEEP_DAYS):
+            continue
+        sym, row = s["symbol"], rows.get(s["symbol"])
+        last = _n((row or {}).get("price"))
+        if last is None and sym in closes and closes[sym].notna().any():
+            last = float(closes[sym].dropna().iloc[-1])
+        entry_d, end_d = date.fromisoformat(s["entry_date"]), date.fromisoformat(s["exit_date"]) if s.get("exit_date") else today
+        px = _n(s.get("exit")) if s.get("outcome") else last
+        total = None if px is None or not s.get("entry") else px / s["entry"] - 1
+        idx_now = _n(s.get("index_exit")) if s.get("outcome") else (float(idx.dropna().iloc[-1]) if idx.notna().any() else None)
+        market = None if idx_now is None or not s.get("index_entry") else idx_now / s["index_entry"] - 1
+        gm, im = group_move(closes, groups, sym, entry_d, end_d), index_move(idx, entry_d, end_d)
+        group = None if gm is None or im is None else gm - im
+        due = date.fromisoformat(s["due_date"]) if s.get("due_date") else today
+        left = 0 if due < today else sum(1 for d in cal.next_trading_days(today, 90, include_start=True) if d <= due)
+        act, text = action(s, row, last, left, currency)
+        pc = lambda x: None if x is None else round(100 * x, 2)
+        out.append({
+            "id": s.get("id"), "symbol": sym, "name": (row or {}).get("name"), "segment": (row or {}).get("segment"), "group": groups.get(sym),
+            "signal": s.get("signal"), "entry_date": s["entry_date"], "entry": s.get("entry"), "stop": s.get("stop"), "target": s.get("target"),
+            "due_date": s.get("due_date"), "sessions_left": left, "status": s.get("outcome") or "open", "exit_date": s.get("exit_date"),
+            "exit": s.get("exit"), "price": last, "return_pct": pc(total), "market_pct": pc(market), "group_pct": pc(group),
+            "own_pct": pc(None if total is None or market is None else total - market - (group or 0.0)),
+            "since_exit_pct": pc(None if not s.get("exit") or last is None else last / s["exit"] - 1) if s.get("outcome") else None,
+            "now_signal": (row or {}).get("signal"), "action": act, "text": text,
+        })
+    order = {"exit": 0, "watch": 1, "hold": 2, "closed": 3}
+    out.sort(key=lambda x: (order[x["action"]], -(date.fromisoformat(x["exit_date"] or x["entry_date"]).toordinal())))
+    return {"generated_at": now.isoformat(), "signals": out}
+
+
+def alerts(report: dict | None, m, now: datetime) -> list[tuple]:
+    """One push per signal when its plan says exit or has just ended (today's events only)."""
+    out = []
+    cur = m.currency_symbol
+    name = {"IN": "India", "US": "US"}.get(m.id, m.id)
+    today = now.date().isoformat()
+    for x in (report or {}).get("signals", []):
+        ret = "" if x["return_pct"] is None else f" ({x['return_pct']:+.1f}% since the {x['entry_date']} signal)"
+        split = ""
+        if x["market_pct"] is not None and x["own_pct"] is not None:
+            split = f" Of that, the market was {x['market_pct']:+.1f}%"
+            split += f", its industry {x['group_pct']:+.1f}% more" if x["group_pct"] is not None else ""
+            split += f", the stock itself {x['own_pct']:+.1f}%."
+        if x["action"] == "exit":
+            at_stop = x["stop"] is not None and x["price"] is not None and x["price"] <= x["stop"]
+            title = f"{name} {x['symbol']}: {'stop hit, sell' if at_stop else 'reason gone, sell'}"
+            out.append((f"{m.id}:exit:{x['id']}:{'stop' if at_stop else 'gone'}", "exit", title, f"Now {_money(x['price'], cur)}{ret}. {x['text']}{split}",
+                        "high", {"symbol": x["symbol"], "market": m.id, "view": "followup"}))
+        elif x["action"] == "closed" and x["exit_date"] == today and x["status"] in ("target", "time", "withdrawn"):
+            what = {"target": "target reached", "time": "time limit reached, close it", "withdrawn": "no longer a buy, close it"}[x["status"]]
+            out.append((f"{m.id}:exit:{x['id']}:{x['status']}", "exit", f"{name} {x['symbol']}: {what}",
+                        f"Out at {_money(x['exit'], cur)}{ret}.{split}", "default", {"symbol": x["symbol"], "market": m.id, "view": "followup"}))
+    return out
+
+
+def closes_payload(prices: dict[str, pd.DataFrame], index: pd.Series, rows: list[dict], n: int = CLOSES) -> dict:
+    """Compact closes for the browser's "stock you own" check (nothing typed there leaves the page)."""
+    f = closes_frame(prices, n)
+    idx = index.copy()
+    idx.index = [ts.date() if hasattr(ts, "date") else ts for ts in idx.index]
+    idx = idx[~idx.index.duplicated(keep="last")].reindex(f.index).ffill()
+    r = lambda v: None if not np.isfinite(v) else round(float(v), 2 if v < 1000 else 1)
+    return {"dates": [d.isoformat() for d in f.index], "index": [r(v) for v in idx.to_numpy(float)],
+            "groups": groups_of(rows), "closes": {s: [r(v) for v in f[s].to_numpy(float)] for s in f}}

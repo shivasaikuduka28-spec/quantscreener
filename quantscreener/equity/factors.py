@@ -133,3 +133,38 @@ def forward_returns(p: dict[str, pd.DataFrame], h: int) -> pd.DataFrame:
     if h > 0:
         out.iloc[-h:] = np.nan
     return out
+
+
+def surprises(p: dict[str, pd.DataFrame], beta: pd.DataFrame, universe: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+    """The part of each day's move the market doesn't explain (`resid`), its
+    usual size (`rvol`, 60 days), the day's traded value against its usual one
+    (`heavy`) and falls beyond 3 usual sizes on at least twice the value (`fell`)."""
+    lr = np.log(p["close"].ffill()).diff()
+    inside = lr if universe is None else lr.where(universe.shift().notna())
+    resid = lr - beta.shift().mul(inside.clip(-0.2, 0.2).mean(axis=1), axis=0)
+    rvol = _roll(resid, 60).std()
+    val = p["value"] if "value" in p else p["close"] * p["volume"]
+    heavy = val / _roll(val, 60, 0.6).median().shift()
+    return {"resid": resid, "rvol": rvol, "heavy": heavy, "fell": (resid / rvol.shift() <= -3) & (heavy >= 2)}
+
+
+def results_moves(x: dict[str, pd.DataFrame], days: pd.DataFrame) -> pd.DataFrame:
+    """How the market took each company's results: the move beyond the market's
+    on the results day and the day after it (results come out during or after
+    trading), in usual sizes. Known at the close of that second day, where it
+    is written; `days` has a date and a symbol for each results meeting."""
+    r, sd = x["resid"].to_numpy(), x["rvol"].to_numpy()
+    out = np.full(r.shape, np.nan)
+    at = {s: j for j, s in enumerate(x["resid"].columns)}
+    idx = x["resid"].index
+    for d, s in days[["date", "symbol"]].itertuples(index=False):
+        j, t = at.get(s), int(idx.searchsorted(d))
+        if j is not None and 1 <= t < len(idx) - 1 and np.isfinite(sd[t - 1, j]) and sd[t - 1, j] > 0:
+            out[t + 1, j] = (r[t, j] + r[t + 1, j]) / (sd[t - 1, j] * 2 ** 0.5)
+    return pd.DataFrame(out, index=idx, columns=x["resid"].columns)
+
+
+def rsi(close: pd.DataFrame, n: int = 2) -> pd.DataFrame:
+    d = close.diff()
+    up, down = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean(), (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    return 100 * up / (up + down).replace(0, np.nan)

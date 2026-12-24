@@ -1,0 +1,192 @@
+"""The ranking of Indian stocks, run live the way it was tested.
+
+Two published ideas, averaged, with nothing fitted to the data:
+* momentum: stocks that have risen for 6 to 12 months and trade above their
+  200-day average;
+* steady strength: high return for the risk taken, close to the 52-week high,
+  low volatility, no lottery-like jumps.
+
+research/strategy.py tests it on NSE's own files since 2012, companies that later
+collapsed or were delisted included, and evidence.json holds what each part of
+the list went on to do. Models fitted to the same signals did worse there, so
+none is used.
+
+Prices come from NSE's daily files when they can be had, so splits, demergers
+and renamed companies are treated as in the test. Otherwise the app's own prices
+are used and the source is named.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from . import factors as fx
+
+log = logging.getLogger(__name__)
+
+VERSION = "momentum + steady strength, December 2026"
+STEADY = ("mom_risk", "mom_resid", "high_52w", "low_vol", "no_lottery")
+MOMENTUM = ("mom_12_1", "mom_6_1", "trend_200")
+SESSIONS = 760  # what the slowest signal looks back on: a year of averages, a year of betas, a year of residuals.
+                # With 750 or more the ranking equals the tested one exactly; with 540 stocks move up to 13 places.
+EVIDENCE_FILE = Path(__file__).with_name("evidence.json")
+
+
+@lru_cache(maxsize=2)
+def evidence(path: Path = EVIDENCE_FILE) -> dict:
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+# ---------------------------------------------------------------- the score
+def pct_rank(a: np.ndarray) -> np.ndarray:
+    """Share of the list at or under each value, along the last axis (NaN = not ranked)."""
+    return pd.DataFrame(np.atleast_2d(a)).rank(axis=1, pct=True).to_numpy().reshape(np.shape(a))
+
+
+def _mean(parts: list[np.ndarray], need: int) -> np.ndarray:
+    x = np.stack(parts)
+    n = np.isfinite(x).sum(axis=0)
+    return np.where(n >= need, np.nansum(x, axis=0) / np.maximum(n, 1), np.nan)
+
+
+def composite(F: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Ranks from 0 (worst) to 1 of the two halves and of their average. `F`
+    holds each signal's ranks (factors.ranks) as date x stock arrays."""
+    steady = pct_rank(_mean([np.asarray(F[k], float) for k in STEADY], 3))
+    momentum = pct_rank(_mean([np.asarray(F[k], float) for k in MOMENTUM], 2))
+    return {"steady": steady, "momentum": momentum, "rank": pct_rank((steady + momentum) / 2)}
+
+
+# ---------------------------------------------------------------- live
+def panels_of(prices: dict[str, pd.DataFrame], until: date) -> dict[str, pd.DataFrame]:
+    """The app's own daily bars as date x stock frames, finished sessions only."""
+    cols: dict[str, dict] = {c: {} for c in ("open", "high", "low", "close", "volume")}
+    for s, df in prices.items():
+        x = df[[ts.date() <= until for ts in df.index]].tail(SESSIONS)
+        x = x.set_axis(pd.DatetimeIndex([ts.date() for ts in x.index]))
+        x = x[~x.index.duplicated(keep="last")]
+        for c in cols:
+            cols[c][s] = x[c].astype(float)
+    p = {c: pd.DataFrame(v).sort_index() for c, v in cols.items()}
+    # a day only a few stocks have is a stray bar, not a session
+    real = p["close"].notna().sum(axis=1) >= 0.3 * max(p["close"].shape[1], 1)
+    p = {c: v[real] for c, v in p.items()}
+    return {**p, "value": p["close"] * p["volume"], "raw_close": p["close"]}
+
+
+def describe(p: dict[str, pd.DataFrame], u: pd.DataFrame | None, follow: list[str], days: pd.DataFrame | None = None) -> dict[str, dict]:
+    """The ranking on the panels' last session, with what else the plans need to
+    know about each stock in `follow`. Ranks are among `follow` and the tested
+    universe `u` together."""
+    f = fx.features(p, None, u)
+    day = p["close"].index[-1]
+    known = p["close"].notna().loc[day]
+    inside = known & known.index.isin(follow)
+    if u is not None:
+        inside |= known & u.loc[day].notna()
+    one = pd.DataFrame([inside.where(inside)], index=[day])
+    S = pd.DataFrame({k: v[0] for k, v in composite({k: fx.ranks(f[k].loc[[day]], one) for k in STEADY + MOMENTUM}).items()}, index=known.index)
+    S = S.dropna()
+    x = fx.surprises(p, -f["low_beta"], u)
+    fell = x["fell"].tail(10)
+    vol, m12, high, trend = -f["low_vol"].loc[day], f["mom_12_1"].loc[day] + f["mom_1"].loc[day], f["high_52w"].loc[day], f["trend_200"].loc[day]
+    r2 = fx.rsi(p["close"].ffill().tail(250)).iloc[-1]
+    moves = fx.results_moves(x, days).tail(63) if days is not None and len(days) else None
+    dates = p["close"].index
+    num = lambda v, d: round(float(v), d) if np.isfinite(v) else None
+    pct = lambda v: num(100 * np.expm1(v), 1)
+    out = {}
+    for s in S.index.intersection(follow):
+        row = {**{k: round(100 * float(S.at[s, k]), 1) for k in ("rank", "momentum", "steady")}, "vol": num(vol[s], 5), "rsi2": num(r2[s], 1),
+               "year_pct": pct(m12[s]), "from_high_pct": pct(high[s]), "above_200d_pct": pct(trend[s])}
+        if fell[s].any():
+            d = fell.index[fell[s].to_numpy(bool)][-1]
+            row["fell"] = {"date": d.date().isoformat(), "pct": round(100 * float(np.expm1(np.log(p["close"][s].ffill()).diff()[d])), 1)}
+        if moves is not None and moves[s].notna().any():
+            d = moves[s].last_valid_index()
+            row["results"] = {"known": d.date().isoformat(), "move": round(float(moves.at[d, s]), 2), "sessions_ago": int(len(dates) - 1 - dates.get_loc(d))}
+        out[s] = row
+    return out
+
+
+class Ranker:
+    """The ranking after the latest finished session: worked out once a session,
+    kept in the store, and served from there until the next one."""
+
+    RETRY = 1200  # seconds between looks for a file NSE hasn't published yet
+    NSE_BY = 5.5  # hours after the close by which NSE's file is out; later the app's own prices will do
+
+    def __init__(self, store, m, cache_dir: str | Path | None = None, live: bool = True):
+        self.store, self.m = store, m
+        self.dir = Path(cache_dir) / "nse_history" if cache_dir and live else None
+        self._tried = 0.0
+
+    def last(self) -> dict | None:
+        return self.store.get(f"ranking:{self.m.id}")
+
+    def session(self, now: datetime) -> date:
+        """The latest session that has closed."""
+        cal, d = self.m.cal, now.date()
+        if cal.is_trading_day(d) and now >= cal.session_close(d) + timedelta(minutes=20):
+            return d
+        return cal.previous_trading_day(d)
+
+    def refresh(self, prices: dict[str, pd.DataFrame], now: datetime) -> dict | None:
+        want, have = self.session(now), self.last()
+        if have and have.get("version") != VERSION:
+            have = None  # made by an earlier rule
+        if not prices or (have and have["as_of"] >= want.isoformat()):
+            return have
+        if time.time() - self._tried < self.RETRY and have:
+            return have
+        self._tried = time.time()
+        rec = self._nse(list(prices), want)
+        late = now >= self.m.cal.session_close(want) + timedelta(hours=self.NSE_BY)
+        behind = rec is None or rec["as_of"] < want.isoformat()
+        if (behind and late) or (rec is None and have is None):
+            own = self._own(prices, want)
+            rec = own if own and (rec is None or own["as_of"] > rec["as_of"]) else rec
+        if rec is None or (have and rec["as_of"] < have["as_of"]):
+            return have
+        self.store.put(f"ranking:{self.m.id}", rec)
+        return rec
+
+    def _record(self, p, u, follow, days, source) -> dict:
+        rows = describe(p, u, follow, days)
+        return {"as_of": p["close"].index[-1].date().isoformat(), "source": source, "version": VERSION, "n": len(rows), "rows": rows}
+
+    def _nse(self, follow: list[str], want: date) -> dict | None:
+        """From NSE's own files, exactly as in the test; None when they can't be had."""
+        if self.dir is None:
+            return None
+        from ..data import nse_equity as ne
+        try:
+            start = want - timedelta(days=int(SESSIONS * 1.5))
+            arc = ne.EquityArchive(self.dir)
+            arc.update(start, want)
+            p, u = ne.history(arc, start, 300, keep=follow)
+            if len(p["close"]) < 700:
+                log.warning("NSE archive: only %d sessions, so the app's own prices are used", len(p["close"]))
+                return None
+            return self._record(p, u, follow, arc.results_days(want - timedelta(days=100)), "NSE's daily files")
+        except Exception as e:
+            log.warning("ranking from NSE's files failed: %s", e)
+            return None
+
+    def _own(self, prices: dict[str, pd.DataFrame], want: date) -> dict | None:
+        try:
+            p = panels_of(prices, want)
+            return self._record(p, None, list(prices), None, "the app's own prices") if len(p["close"]) >= 300 else None
+        except Exception as e:
+            log.warning("ranking from own prices failed: %s", e)
+            return None

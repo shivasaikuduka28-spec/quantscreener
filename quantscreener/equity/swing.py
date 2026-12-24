@@ -52,15 +52,12 @@ def channel(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"ema": ema, "atr": a, "buy": buy, "sell": sell, "stop": stop}, index=df.index)
 
 
-def replay(df: pd.DataFrame, cost: float = 0.0, lookback: int = LOOKBACK, hold: int = HOLD) -> dict:
-    """Trade the channel over the last `lookback` sessions; one position at a time."""
-    ch = channel(df)
-    o, h, lo, c = (df[k].to_numpy(float) for k in ("open", "high", "low", "close"))
-    b, s, st = ch["buy"].to_numpy(), ch["sell"].to_numpy(), ch["stop"].to_numpy()
-    n = len(df)
-    start = max(21, n - lookback)
+def walk(o, h, lo, c, b, s, st, start: int, end: int, cost: float = 0.0, hold: int = HOLD) -> list[dict]:
+    """Trades of the rule entered in bars start..end-1, one position at a time;
+    b, s and st are the buy, sell and stop levels set at each close."""
+    n = len(c)
     trades, i = [], start
-    while i < n:
+    while i < end:
         lv_b, lv_s, lv_st = b[i - 1], s[i - 1], st[i - 1]  # set at the previous close
         if not (np.isfinite(lv_b) and lo[i] <= lv_b):
             i += 1
@@ -83,8 +80,21 @@ def replay(df: pd.DataFrame, cost: float = 0.0, lookback: int = LOOKBACK, hold: 
             j = i + hold - 1
             out = (j, c[j], "time")
         j, px, how = out
-        trades.append({"ret": px / entry - 1 - cost, "days": j - i + 1, "how": how})
+        trades.append({"at": i, "ret": px / entry - 1 - cost, "days": j - i + 1, "how": how})
         i = j + 1
+    return trades
+
+
+def replay(df: pd.DataFrame, cost: float = 0.0, lookback: int = LOOKBACK, hold: int = HOLD) -> dict:
+    """Trade the channel over the last `lookback` sessions."""
+    ch = channel(df)
+    n = len(df)
+    trades = walk(*(df[k].to_numpy(float) for k in ("open", "high", "low", "close")), *(ch[k].to_numpy() for k in ("buy", "sell", "stop")),
+                  max(21, n - lookback), n, cost, hold)
+    return summary(trades)
+
+
+def summary(trades: list[dict]) -> dict:
     rets = [t["ret"] for t in trades]
     return {
         "trades": len(trades),

@@ -2,7 +2,8 @@
 # reachable there) and publishes its output as a check run named "Research
 # report" on the commit. The hosted app's saved state is restored read-only, so
 # studies can use the live track record; nothing is written back to it.
-# RUN.txt names the studies to run, one a line with optional arguments.
+# RUN.txt names the studies to run, one a line with optional arguments; lines
+# with no empty line between them run at the same time.
 name: Research
 
 on:
@@ -66,13 +67,21 @@ jobs:
           STUDY: ${{ inputs.study }}
         run: |
           { if [ -n "$STUDY" ]; then echo "$STUDY"; else cat research/RUN.txt; fi; } > out/studies.txt
+          n=0; block=()
+          finish() {  # wait for this block's studies, then file their reports in order
+            wait
+            for f in "${block[@]}"; do cat "$f.md" >> out/report.md; echo >> out/report.md; cat "$f.log" >> out/study.log; done
+            block=()
+          }
           : > out/report.md; : > out/study.log
           while IFS= read -r S || [ -n "$S" ]; do
-            case "$S" in ""|"#"*) continue;; *[!a-zA-Z0-9_.,\ =-]*) echo "bad study name: $S"; exit 1;; esac
-            echo "=== $S ($(date -u +%H:%M:%S))" | tee -a out/study.log
-            timeout 160m python research/$S >> out/report.md 2>> out/study.log < /dev/null; echo "exit $?" | tee -a out/study.log
+            case "$S" in "") finish; continue;; "#"*) continue;; *[!a-zA-Z0-9_.,\ =-]*) echo "bad study name: $S"; exit 1;; esac
+            n=$((n + 1)); f="out/part-$n"; block+=("$f")
+            ( set +e; echo "=== $S ($(date -u +%H:%M:%S))" > "$f.log"
+              timeout 160m python research/$S > "$f.md" 2>> "$f.log" < /dev/null; echo "=== $S: exit $? ($(date -u +%H:%M:%S))" >> "$f.log" ) &
           done < out/studies.txt
-          tail -40 out/study.log
+          finish
+          tail -60 out/study.log
 
       - name: Save NSE price history
         if: always()

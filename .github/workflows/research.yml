@@ -2,7 +2,7 @@
 # reachable there) and publishes its output as a check run named "Research
 # report" on the commit. The hosted app's saved state is restored read-only, so
 # studies can use the live track record; nothing is written back to it.
-# RUN.txt names the study to run, e.g. "diagnose.py".
+# RUN.txt names the studies to run, one a line with optional arguments.
 name: Research
 
 on:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       study:
-        description: "Script in research/ to run (default: the one named in research/RUN.txt)"
+        description: "Script in research/ to run, with arguments (default: every line of research/RUN.txt)"
         default: ""
 
 permissions:
@@ -65,10 +65,13 @@ jobs:
         env:
           STUDY: ${{ inputs.study }}
         run: |
-          S="${STUDY:-$(head -1 research/RUN.txt)}"
-          case "$S" in *[!a-zA-Z0-9_.\ =-]*|"") echo "bad study name"; exit 1;; esac
-          echo "running $S"
-          timeout 160m python research/$S > out/report.md 2> out/study.log; echo "exit $?" | tee -a out/study.log
+          { if [ -n "$STUDY" ]; then echo "$STUDY"; else cat research/RUN.txt; fi; } > out/studies.txt
+          : > out/report.md; : > out/study.log
+          while IFS= read -r S || [ -n "$S" ]; do
+            case "$S" in ""|"#"*) continue;; *[!a-zA-Z0-9_.,\ =-]*) echo "bad study name: $S"; exit 1;; esac
+            echo "=== $S ($(date -u +%H:%M:%S))" | tee -a out/study.log
+            timeout 160m python research/$S >> out/report.md 2>> out/study.log < /dev/null; echo "exit $?" | tee -a out/study.log
+          done < out/studies.txt
           tail -40 out/study.log
 
       - name: Save NSE price history

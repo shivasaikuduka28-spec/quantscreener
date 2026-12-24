@@ -83,9 +83,9 @@ def signals():
         for _, r in sig[sig["market"] == mid].iterrows():
             h = hist(mid, r["symbol"])
             e = date.fromisoformat(r["entry_date"])
-            end = date.fromisoformat(r["exit_date"]) if r["exit_date"] else h.index[-1]
+            end = date.fromisoformat(r["exit_date"]) if isinstance(r["exit_date"], str) else h.index[-1]
             w = h[(h.index > e) & (h.index <= end)]
-            px_end = r["exit"] if r["exit"] is not None and not pd.isna(r["exit"]) else float(h["close"].iloc[-1])
+            px_end = r["exit"] if pd.notna(r["exit"]) else float(h["close"].iloc[-1])
             base = px[px.index <= e].iloc[-1]
             last = px[px.index <= end].iloc[-1]
             peers = last / base - 1
@@ -95,14 +95,14 @@ def signals():
             out.append({
                 "mkt": mid, "symbol": r["symbol"], "label": r["signal"].replace(" candidate", ""), "score": r["score"],
                 "seg": seg.get(r["symbol"]), "industry": str(ind.get(r["symbol"]))[:18], "opened": r["entry_date"][5:],
-                "entry": r["entry"], "now/exit": px_end, "outcome": r["outcome"] or "open", "sessions": len(w),
+                "entry": r["entry"], "now/exit": px_end, "outcome": r["outcome"] if isinstance(r["outcome"], str) else "open", "sessions": len(w),
                 "ret%": 100 * (px_end / r["entry"] - 1),
                 "best%": 100 * (w["high"].max() / r["entry"] - 1) if len(w) else np.nan,
                 "worst%": 100 * (w["low"].min() / r["entry"] - 1) if len(w) else np.nan,
-                "index%": 100 * (i1 / (r["index_entry"] or i0) - 1), "segment%": 100 * float(peers[same_seg].mean()),
+                "index%": 100 * (i1 / (r["index_entry"] if pd.notna(r["index_entry"]) else i0) - 1), "segment%": 100 * float(peers[same_seg].mean()),
                 "industry%": 100 * float(peers[same_ind].mean()), "n_ind": len(same_ind),
-                "target%": 100 * (r["target"] / r["entry"] - 1) if r["target"] else np.nan,
-                "stop%": 100 * (r["stop"] / r["entry"] - 1) if r["stop"] else np.nan})
+                "target%": 100 * (r["target"] / r["entry"] - 1) if pd.notna(r["target"]) else np.nan,
+                "stop%": 100 * (r["stop"] / r["entry"] - 1) if pd.notna(r["stop"]) else np.nan})
     t = pd.DataFrame(out)
     t["vs index"] = t["ret%"] - t["index%"]
     t["vs industry"] = t["ret%"] - t["industry%"]
@@ -294,9 +294,12 @@ def archives():
 
 print("# Signal post-mortem\n")
 print(f"Database {s.db_path}: {os.path.getsize(s.db_path) / 1e6:.1f} MB; universe " + ", ".join(f"{m} {len(d.screener.universe)}" for m, d in eng.desks.items()))
+only = set(sys.argv[1:])
 for title, fn in (("Every buy signal so far", signals), ("Bank and sector moves", bank_paths), ("Daily picks", picks),
                   ("Live ranking skill", live_ic), ("The stock model now", model_state), ("Index forecasts and options desk", index_forecasts),
                   ("News", news), ("Stored reviews", reviews), ("LLM usage and alerts", usage), ("NSE archive files reachable", archives)):
+    if only and fn.__name__ not in only:
+        continue
     section(title)
     guard(fn)
     sys.stdout.flush()

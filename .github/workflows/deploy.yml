@@ -1,5 +1,5 @@
 # The hosted QuantScreener: a refresh runs every 10 minutes (started by
-# ticker.yml) while the NSE or NYSE is open (and in the hour before each opens), sends the alerts
+# ticker.yml, which every refresh restarts if it has stopped) while the NSE or NYSE is open (and in the hour before each opens), sends the alerts
 # that are due (the morning brief included) to the channels set as repository
 # secrets, and publishes the dashboard on GitHub Pages. The backtests rerun
 # once a day after the NSE close. The database (track record, paper trades,
@@ -29,7 +29,7 @@ on:
 
 permissions:
   contents: read
-  actions: read   # this month's run minutes, for the Costs tab
+  actions: write  # this month's run minutes for the Costs tab; restarting the ticker if it stopped
   pages: write
   id-token: write
 
@@ -54,6 +54,13 @@ jobs:
       UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+      - name: Make sure a ticker is running
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+        run: python3 .github/scripts/ticker.py ensure
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"

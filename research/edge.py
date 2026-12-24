@@ -193,7 +193,7 @@ def main():
     for h in H:
         y = fwd[h].loc[dates]
         for name in PERIODS:
-            z = y[per == name].stack()
+            z = y[per == name].stack().dropna()
             if len(z):
                 rows.append({"hold": h, "period": name, "trades": len(z), "avg net %": 100 * (z.mean() - COST), "median net %": 100 * (z.median() - COST),
                              "profitable %": 100 * (z > COST).mean(), "weeks the average stock rose %": 100 * (mret[h][per == name] > 0).mean()})

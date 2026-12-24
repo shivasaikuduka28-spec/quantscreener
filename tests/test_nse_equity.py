@@ -199,3 +199,27 @@ def test_repeats_saved_by_an_earlier_version_are_dropped(tmp_path):
     arc.update(date(2026, 12, 22))
     rec = arc._load(2026)
     assert sorted(rec["days"]) == [date(2026, 12, 22), date(2026, 12, 23)] and date(2026, 12, 24) in rec["closed"]
+
+
+def test_results_days_are_kept_by_month(tmp_path, monkeypatch):
+    """Only meetings about results count; a past month is asked for once."""
+    calls = []
+    rows = {"10-2026": [{"bm_date": "17-Oct-2026", "bm_symbol": "HDFCBANK", "bm_purpose": "Financial Results", "bm_desc": "to approve results"},
+                        {"bm_date": "20-Oct-2026", "bm_symbol": "ACME", "bm_purpose": "Buyback", "bm_desc": "to consider a buyback"},
+                        {"bm_date": "21-Oct-2026", "bm_symbol": "SBIN", "bm_purpose": "Board Meeting Intimation",
+                         "bm_desc": "approve the Unaudited Financial results for the quarter"}]}
+
+    class Client:
+        def get(self, url):
+            calls.append(url)
+            m = url.split("from_date=01-")[1][:7] if "from_date" in url else ""
+            return type("R", (), {"status_code": 200, "json": lambda self: rows.get(m, [])})()
+
+    arc = ne.EquityArchive(tmp_path, pause=0)
+    monkeypatch.setattr(arc, "_client", Client())
+    monkeypatch.setattr(arc, "_today", lambda: date(2026, 11, 10))
+    got = arc.results_days(date(2026, 10, 1), date(2026, 11, 30))
+    assert list(got["symbol"]) == ["HDFCBANK", "SBIN"] and got["date"].iloc[0] == pd.Timestamp("2026-10-17")
+    n = sum("from_date" in c for c in calls)
+    arc.results_days(date(2026, 10, 1), date(2026, 11, 30))
+    assert n == 2 and sum("from_date" in c for c in calls) == 3  # October is kept, November asked for again

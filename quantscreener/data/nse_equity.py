@@ -24,6 +24,7 @@ from __future__ import annotations
 import io
 import logging
 import math
+import os
 import re
 import time
 import zipfile
@@ -39,6 +40,7 @@ log = logging.getLogger(__name__)
 
 HOST = "https://nsearchives.nseindia.com/"
 ACTIONS_URL = "https://www.nseindia.com/api/corporates-corporateActions"
+MEETINGS_URL = "https://www.nseindia.com/api/corporate-board-meetings"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
     "Accept": "*/*", "Referer": "https://www.nseindia.com/all-reports",
@@ -177,7 +179,7 @@ class EquityArchive:
 
     def _save(self, year: int, rec: dict):
         p = self._path(year)
-        tmp = p.with_suffix(".tmp.gz")
+        tmp = p.with_suffix(f".{os.getpid()}.tmp.gz")  # several studies may read the archive at the same time
         pd.to_pickle(rec, tmp, compression={"method": "gzip", "compresslevel": 4})
         tmp.replace(p)
 
@@ -262,39 +264,57 @@ class EquityArchive:
         pd.to_pickle(have, p, compression="gzip")
         return pd.concat(have.values(), ignore_index=True) if have else pd.DataFrame(columns=["symbol", "isin", "date"])
 
-    def actions(self, start: date, end: date | None = None) -> pd.DataFrame:
-        """NSE's corporate actions with an ex-date in the range: date, symbol,
-        face, text. Past quarters are kept; the current one is asked for again."""
-        p = self.root / "actions.pkl.gz"
+    def _by_period(self, file: str, url: str, fields: list[str], start: date, end: date, freq: str) -> pd.DataFrame:
+        """Rows of one of NSE's dated lists, asked for a period at a time. Past
+        periods are kept on disk; the current and later ones are asked for again."""
+        p = self.root / file
         have = pd.read_pickle(p) if p.exists() else {}
-        end = end or self._today() + timedelta(days=20)
-        now = pd.Period(self._today(), freq="Q")
-        for q in pd.period_range(start, end, freq="Q"):
-            if str(q) in have and q < now:
-                continue
-            url = f"{ACTIONS_URL}?index=equities&from_date={q.start_time:%d-%m-%Y}&to_date={q.end_time:%d-%m-%Y}"
+        now = pd.Period(self._today(), freq=freq)
+        todo = [q for q in pd.period_range(start, end, freq=freq) if str(q) not in have or q >= now]
+
+        def get(q):
+            why = ""
             for attempt in range(4):
                 try:
-                    r = self._http().get(url)
+                    r = self._http().get(f"{url}?index=equities&from_date={q.start_time:%d-%m-%Y}&to_date={q.end_time:%d-%m-%Y}")
                     rows = r.json() if r.status_code == 200 else None
                     if isinstance(rows, list):
-                        have[str(q)] = pd.DataFrame([(x.get("exDate"), x.get("symbol"), x.get("series"), x.get("faceVal"), x.get("subject")) for x in rows],
-                                                    columns=["date", "symbol", "series", "face", "text"])
-                        break
+                        return pd.DataFrame([[x.get(c) for c in fields] for x in rows], columns=fields)
                     why = f"HTTP {r.status_code}"
                 except (httpx.HTTPError, ValueError) as e:
                     why = type(e).__name__
                 time.sleep(self._pause * 2 ** attempt)
-            else:
-                self.failures.append(f"corporate actions {q}: {why}")
-        pd.to_pickle(have, p, compression="gzip")
-        if not have:
-            return pd.DataFrame(columns=["date", "symbol", "face", "text"])
-        df = pd.concat(have.values(), ignore_index=True)
+            self.failures.append(f"{file} {q}: {why}")
+        if todo:
+            try:  # one session for all threads, with the cookies the site hands out
+                self._http().get(HEADERS["Referer"])
+            except httpx.HTTPError as e:
+                log.info("NSE session: %s", e)
+            with ThreadPoolExecutor(4) as ex:
+                have.update({str(q): df for q, df in zip(todo, ex.map(get, todo)) if df is not None})
+            pd.to_pickle(have, p, compression="gzip")
+        parts = [df for df in have.values() if len(df)]
+        return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=fields)
+
+    def actions(self, start: date, end: date | None = None) -> pd.DataFrame:
+        """NSE's corporate actions with an ex-date in the range: date, symbol,
+        face, text."""
+        df = self._by_period("actions_q.pkl.gz", ACTIONS_URL, ["exDate", "symbol", "series", "faceVal", "subject"], start,
+                             end or self._today() + timedelta(days=20), "Q").set_axis(["date", "symbol", "series", "face", "text"], axis=1)
         df = df[df["series"].isin(SERIES)]
         df["date"] = pd.to_datetime(df["date"], format="%d-%b-%Y", errors="coerce")
         df["face"] = pd.to_numeric(df["face"], errors="coerce")
         return df.dropna(subset=["date", "symbol", "text"])[["date", "symbol", "face", "text"]].drop_duplicates(["date", "symbol", "text"]).reset_index(drop=True)
+
+    def results_days(self, start: date, end: date | None = None) -> pd.DataFrame:
+        """Board meetings called to approve financial results: date, symbol.
+        Companies publish the results on that day, during or after trading."""
+        df = self._by_period("meetings_m.pkl.gz", MEETINGS_URL, ["bm_date", "bm_symbol", "bm_purpose", "bm_desc"], start,
+                             end or self._today() + timedelta(days=45), "M")
+        text = (df["bm_purpose"].fillna("") + " " + df["bm_desc"].fillna("")).str.lower()
+        df = df[text.str.contains(r"financial result|quarterly result|audited result|\bresults\b", regex=True)]
+        out = pd.DataFrame({"date": pd.to_datetime(df["bm_date"], format="%d-%b-%Y", errors="coerce"), "symbol": df["bm_symbol"]})
+        return out.dropna().drop_duplicates().sort_values(["date", "symbol"]).reset_index(drop=True)
 
     def long(self, start: date, end: date | None = None) -> pd.DataFrame:
         """Every cached row between two dates: one line per stock and day."""
@@ -338,6 +358,8 @@ _PREMIUM = re.compile(r"prem\w*\D*?(\d+(?:\.\d+)?)")
 _DIV_RS = re.compile(r"div(?!ision)\w*[^/\d%]*?r[se]\.?\s*(\d+(?:\.\d+)?)")
 _DIV_PCT = re.compile(r"div(?!ision)\w*[^/\d]*?(\d+(?:\.\d+)?)\s*%")
 _DEMERGE = re.compile(r"demerg|de-merg|spin|scheme|arrangement|hive|carve|reduction")
+# demergers missing from NSE's list: the opening gap is the business that left, not a loss
+UNLISTED_SCHEMES = {("ADANIENT", "2015-06-03")}  # ports, power and transmission went to shareholders
 _NOT_SHARES = re.compile(r"debenture|\bncd|\bfcd|\bccd|preference|\bpref|ncrps")
 # splits and bonuses worth recognising from the price alone
 USUAL = np.log([1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 10, 1 / 20, 1 / 50, 1 / 100, 2 / 3, 2 / 5, 3 / 5, 2, 5, 10, 100])
@@ -421,7 +443,10 @@ def adjustment_factors(raw: dict[str, pd.DataFrame], actions: pd.DataFrame | Non
     before = pd.DataFrame(np.where(have, n, np.nan)).ffill().shift().to_numpy()
     for t, j in np.argwhere(have & (np.abs(left) > 0.35) & (n - before <= 10)):  # not a stock back from a long halt
         x = USUAL[np.argmin(np.abs(USUAL - left[t, j]))]
-        if abs(x - left[t, j]) < 0.08:
+        if (symbols[j], str(dates[t].date())) in UNLISTED_SCHEMES:
+            f[t, j] *= math.exp(left[t, j])
+            notes.append((dates[t].date(), symbols[j], f"known demerger: x{math.exp(left[t, j]):.3f} from the opening gap; not in NSE's list"))
+        elif abs(x - left[t, j]) < 0.08:
             f[t, j] *= math.exp(x)
             notes.append((dates[t].date(), symbols[j], f"inferred x{math.exp(x):.3f} from a gap of {left[t, j]:+.2f}; not in NSE's list"))
         else:

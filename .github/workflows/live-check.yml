@@ -9,7 +9,7 @@ name: Live data check
 on:
   push:
     branches: [claude/nifty-realtime-predictions-vjelz2]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "research/**", ".github/workflows/research.yml"]
   workflow_dispatch:
 
 permissions:

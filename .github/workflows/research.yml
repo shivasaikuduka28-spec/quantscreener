@@ -1,0 +1,90 @@
+# Runs a study from research/ on a GitHub-hosted runner (market data is
+# reachable there) and publishes its output as a check run named "Research
+# report" on the commit. The hosted app's saved state is restored read-only, so
+# studies can use the live track record; nothing is written back to it.
+# RUN.txt names the study to run, e.g. "diagnose.py".
+name: Research
+
+on:
+  push:
+    branches: [claude/nifty-realtime-predictions-vjelz2]
+    paths: ["research/RUN.txt", ".github/workflows/research.yml"]
+  workflow_dispatch:
+    inputs:
+      study:
+        description: "Script in research/ to run (default: the one named in research/RUN.txt)"
+        default: ""
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      DATA_MODE: live
+      DB_PATH: ${{ github.workspace }}/run/quantscreener.db
+      CACHE_DIR: ${{ github.workspace }}/run/cache
+      HISTORY_DIR: ${{ github.workspace }}/run/nse_history
+      PYTHONUNBUFFERED: "1"
+      VALUATION_REVIEWS_PER_CYCLE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt && mkdir -p run/cache run/nse_history out
+
+      - name: Restore the app's saved state (read only)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            run/quantscreener.db
+            run/cache
+            !run/cache/bhavcopy
+          key: qs-state-research-none
+          restore-keys: qs-state-
+
+      - name: Restore NSE price history
+        uses: actions/cache/restore@v4
+        with:
+          path: run/nse_history
+          key: nse-history-${{ github.run_id }}
+          restore-keys: nse-history-
+
+      - name: Run the study
+        id: study
+        continue-on-error: true
+        env:
+          STUDY: ${{ inputs.study }}
+        run: |
+          S="${STUDY:-$(head -1 research/RUN.txt)}"
+          case "$S" in *[!a-zA-Z0-9_.\ =-]*|"") echo "bad study name"; exit 1;; esac
+          echo "running $S"
+          timeout 160m python research/$S > out/report.md 2> out/study.log; echo "exit $?" | tee -a out/study.log
+          tail -40 out/study.log
+
+      - name: Save NSE price history
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: run/nse_history
+          key: nse-history-${{ github.run_id }}
+
+      - name: Publish the report
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_NAME: Research report
+        run: |
+          { cat out/report.md; echo; echo '## Log tail'; echo '```'; tail -c 3000 out/study.log; echo '```'; } > out/full.md
+          cat out/full.md | head -c 900000 >> "$GITHUB_STEP_SUMMARY"
+          python .github/scripts/publish_check.py out/full.md

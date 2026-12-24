@@ -3,15 +3,18 @@
 Yahoo only has today's survivors, and an index list only today's members, so a
 backtest on them quietly skips the companies that collapsed, merged or were
 dropped. NSE's daily files don't: each one holds whatever traded that day. From
-them this module builds a price history (adjusted for splits, bonuses, rights
-and demergers through NSE's own adjusted previous close, not for dividends) with
-renamed companies joined up, plus the delivery percentage (the share of volume
-that changed hands for good, not intraday).
+them this module builds a price history (adjusted for splits, bonuses, rights,
+demergers and dividends from NSE's list of corporate actions, each one checked
+against the price gap it should have left) with renamed companies joined up, plus
+the delivery percentage (the share of volume that changed hands for good, not
+intraday).
 
-Files, all on NSE's archives host (which also answers cloud servers):
-* sec_bhavdata_full: prices, traded value and delivery (recent years)
+Files, on NSE's archives host (which also answers cloud servers) unless noted:
+* sec_bhavdata_full: prices, traded value and delivery (recent years). Asked for
+  a holiday, NSE sends the session before it again: such copies are dropped.
 * cm...bhav / BhavCopy_NSE_CM: prices and ISINs (older years, and the ISINs that
   tell companies from exchange-traded funds and link renamed symbols)
+* corporates-corporateActions on www.nseindia.com: ex-dates and terms
 
 A year of history is one compressed file in the cache folder, so each day is
 downloaded once.
@@ -20,6 +23,8 @@ from __future__ import annotations
 
 import io
 import logging
+import math
+import re
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -33,6 +38,7 @@ import pandas as pd
 log = logging.getLogger(__name__)
 
 HOST = "https://nsearchives.nseindia.com/"
+ACTIONS_URL = "https://www.nseindia.com/api/corporates-corporateActions"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
     "Accept": "*/*", "Referer": "https://www.nseindia.com/all-reports",
@@ -75,6 +81,17 @@ def parse_full(text: str) -> pd.DataFrame:
         "NO_OF_TRADES": "trades", "DELIV_PER": "delivery"})
     df["value"] *= 1e5
     return df
+
+
+def file_day(text: str) -> date | None:
+    """The session a full file is really for (its DATE1 column)."""
+    head, _, rest = text.partition("\n")
+    cols = [c.strip().upper() for c in head.split(",")]
+    row = rest.partition("\n")[0].split(",")
+    try:
+        return pd.to_datetime(row[cols.index("DATE1")].strip(), format="%d-%b-%Y").date()
+    except (ValueError, IndexError):
+        return None
 
 
 def parse_cm(raw: bytes) -> pd.DataFrame:
@@ -127,8 +144,11 @@ class EquityArchive:
         """That day's equities (None: no session, False: failed)."""
         raw = self._get(full_url(d)) if d >= FULL_FROM else None
         if raw:
+            text = raw.decode("utf-8", errors="replace")
+            if (file_day(text) or d) != d:
+                return None  # a holiday: NSE repeats the last session's file
             try:
-                return parse_full(raw.decode("utf-8", errors="replace"))
+                return parse_full(text)
             except Exception as e:
                 self.failures.append(f"{d} full file unreadable: {e}")
         if raw is None and d >= FULL_FROM and d.weekday() >= 5:
@@ -161,6 +181,25 @@ class EquityArchive:
         pd.to_pickle(rec, tmp, compression={"method": "gzip", "compresslevel": 4})
         tmp.replace(p)
 
+    @staticmethod
+    def _drop_repeats(rec: dict) -> int:
+        """Remove days that are a copy of the session before (saved by an
+        earlier version from what NSE sends for holidays)."""
+        last, gone = None, []
+        for d in sorted(rec["days"]):
+            df = rec["days"][d].drop_duplicates(["symbol", "series"]).set_index(["symbol", "series"])[["close", "volume"]]
+            if last is not None:
+                j = df.join(last, how="inner", rsuffix="_1")
+                same = (j["close"] == j["close_1"]) & (j["volume"] == j["volume_1"])
+                if len(j) > 50 and same.mean() > 0.9:
+                    gone.append(d)
+                    continue
+            last = df
+        for d in gone:
+            del rec["days"][d]
+            rec["closed"].add(d)
+        return len(gone)
+
     def update(self, start: date, end: date | None = None, workers: int = 6, log_fn=None) -> int:
         """Download every session between start and end that isn't cached yet
         (weekends included: budget days and Diwali sessions fall on them)."""
@@ -168,6 +207,13 @@ class EquityArchive:
         n = 0
         for year in range(start.year, end.year + 1):
             rec = self._load(year)
+            if year >= FULL_FROM.year and rec["days"] and not rec.get("clean"):
+                k = self._drop_repeats(rec)
+                rec["clean"] = True
+                self._save(year, rec)
+                if log_fn:
+                    log_fn(f"{year}: {k} repeated files dropped")
+            rec["clean"] = True
             a, b = max(start, date(year, 1, 1)), min(end, date(year, 12, 31))
             todo = [a + timedelta(days=i) for i in range((b - a).days + 1)]
             todo = [d for d in todo if d not in rec["days"] and d not in rec["closed"]]
@@ -216,6 +262,40 @@ class EquityArchive:
         pd.to_pickle(have, p, compression="gzip")
         return pd.concat(have.values(), ignore_index=True) if have else pd.DataFrame(columns=["symbol", "isin", "date"])
 
+    def actions(self, start: date, end: date | None = None) -> pd.DataFrame:
+        """NSE's corporate actions with an ex-date in the range: date, symbol,
+        face, text. Past quarters are kept; the current one is asked for again."""
+        p = self.root / "actions.pkl.gz"
+        have = pd.read_pickle(p) if p.exists() else {}
+        end = end or self._today() + timedelta(days=20)
+        now = pd.Period(self._today(), freq="Q")
+        for q in pd.period_range(start, end, freq="Q"):
+            if str(q) in have and q < now:
+                continue
+            url = f"{ACTIONS_URL}?index=equities&from_date={q.start_time:%d-%m-%Y}&to_date={q.end_time:%d-%m-%Y}"
+            for attempt in range(4):
+                try:
+                    r = self._http().get(url)
+                    rows = r.json() if r.status_code == 200 else None
+                    if isinstance(rows, list):
+                        have[str(q)] = pd.DataFrame([(x.get("exDate"), x.get("symbol"), x.get("series"), x.get("faceVal"), x.get("subject")) for x in rows],
+                                                    columns=["date", "symbol", "series", "face", "text"])
+                        break
+                    why = f"HTTP {r.status_code}"
+                except (httpx.HTTPError, ValueError) as e:
+                    why = type(e).__name__
+                time.sleep(self._pause * 2 ** attempt)
+            else:
+                self.failures.append(f"corporate actions {q}: {why}")
+        pd.to_pickle(have, p, compression="gzip")
+        if not have:
+            return pd.DataFrame(columns=["date", "symbol", "face", "text"])
+        df = pd.concat(have.values(), ignore_index=True)
+        df = df[df["series"].isin(SERIES)]
+        df["date"] = pd.to_datetime(df["date"], format="%d-%b-%Y", errors="coerce")
+        df["face"] = pd.to_numeric(df["face"], errors="coerce")
+        return df.dropna(subset=["date", "symbol", "text"])[["date", "symbol", "face", "text"]].drop_duplicates(["date", "symbol", "text"]).reset_index(drop=True)
+
     def long(self, start: date, end: date | None = None) -> pd.DataFrame:
         """Every cached row between two dates: one line per stock and day."""
         end = end or self._today()
@@ -251,34 +331,155 @@ def companies(isins: pd.DataFrame) -> tuple[dict[str, str], set[str]]:
     return rename, funds
 
 
-def panels(long: pd.DataFrame, rename: dict[str, str] | None = None, exclude: set[str] | None = None,
-           min_factor: float = 0.005) -> dict[str, pd.DataFrame]:
-    """Wide, adjusted (date x symbol) frames: open, high, low, close, volume,
-    value (rupees traded), delivery (percent), plus `raw_close` as quoted.
+_SPLIT = re.compile(r"(?:face\s*value|\bf\.?\s*v\b|sub.?\s*div|split|splt|consolidat)\D*(\d+(?:\.\d+)?)\D*?\bto\b\D*?(\d+(?:\.\d+)?)")
+_BONUS = re.compile(r"bonus[^:\d]*(\d+)\s*:\s*(\d+)")
+_RIGHTS = re.compile(r"\bri?gh?ts?\b[^:\d]*(\d+)\s*:\s*(\d+)")
+_PREMIUM = re.compile(r"prem\w*\D*?(\d+(?:\.\d+)?)")
+_DIV_RS = re.compile(r"div(?!ision)\w*[^/\d%]*?r[se]\.?\s*(\d+(?:\.\d+)?)")
+_DIV_PCT = re.compile(r"div(?!ision)\w*[^/\d]*?(\d+(?:\.\d+)?)\s*%")
+_DEMERGE = re.compile(r"demerg|de-merg|spin|scheme|arrangement|hive|carve|reduction")
+_NOT_SHARES = re.compile(r"debenture|\bncd|\bfcd|\bccd|preference|\bpref|ncrps")
+# splits and bonuses worth recognising from the price alone
+USUAL = np.log([1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 10, 1 / 20, 1 / 50, 1 / 100, 2 / 3, 2 / 5, 3 / 5, 2, 5, 10, 100])
 
-    NSE's file gives each day's previous close already adjusted on the day a
-    split, bonus, rights issue or demerger takes effect. The ratio between it
-    and the close actually recorded the day before is the adjustment factor."""
-    df = long
-    if exclude:
-        df = df[~df["symbol"].isin(exclude)]
-    if rename:
-        df = df.assign(symbol=df["symbol"].replace(rename))
-        df = df.sort_values("value").drop_duplicates(["date", "symbol"], keep="last")
-    w = {c: df.pivot(index="date", columns="symbol", values=c).sort_index()
-         for c in ("open", "high", "low", "close", "prev", "volume", "value", "delivery")}
-    close = w["close"]
-    last = close.ffill().shift()  # the last close on file before this session
-    f = (w["prev"] / last).where(close.notna() & last.notna())
-    f = f.where((f - 1).abs() > min_factor, 1.0).fillna(1.0)
-    f = f.clip(0.005, 200)
-    # everything before an event is multiplied by its factor: cumulative product from the right
-    after = f.iloc[::-1].cumprod().iloc[::-1]
-    adj = after.shift(-1).fillna(1.0)
-    out = {c: w[c] * adj for c in ("open", "high", "low", "close")}
-    out["volume"] = w["volume"] / adj
-    out["value"], out["delivery"], out["raw_close"], out["factor"] = w["value"], w["delivery"], close, f
+
+def parse_action(text: str, face: float | None = None) -> list[tuple[str, float, float]]:
+    """What one line of NSE's list does to the price: (kind, a, b) with
+    split = the factor; rights = (new shares per share held, issue price);
+    dividend = rupees a share; demerger = size not stated."""
+    t = " ".join(str(text).lower().replace(",", "").split())
+    face = face if face is not None and face == face and face > 0 else None
+    out = []
+    m = _SPLIT.search(t)
+    if m and float(m[1]) > 0 and float(m[2]) > 0 and m[1] != m[2]:
+        out.append(("split", float(m[2]) / float(m[1]), 0.0))
+    m = _BONUS.search(t)
+    if m and int(m[1]) and int(m[2]) and not _NOT_SHARES.search(t):
+        out.append(("split", int(m[2]) / (int(m[1]) + int(m[2])), 0.0))
+    m = _RIGHTS.search(t)
+    if m and int(m[1]) and int(m[2]) and not _NOT_SHARES.search(t):
+        prem = _PREMIUM.search(t)
+        if prem or " par" in t:
+            out.append(("rights", int(m[1]) / int(m[2]), (float(prem[1]) if prem else 0.0) + (face or 0.0)))
+    div = sum(float(x) for x in _DIV_RS.findall(t))
+    if not div and face:
+        div = sum(float(x) for x in _DIV_PCT.findall(t)) / 100 * face
+    if div > 0:
+        out.append(("dividend", div, 0.0))
+    if _DEMERGE.search(t) and not any(k == "split" for k, *_ in out):
+        out.append(("demerger", 0.0, 0.0))
     return out
+
+
+def adjustment_factors(raw: dict[str, pd.DataFrame], actions: pd.DataFrame | None, notes: list | None = None) -> pd.DataFrame:
+    """date x stock factors: what prices before that session are multiplied by.
+
+    A stated split or bonus must fit the gap at the open (it may have taken
+    effect a few sessions either side of the stated day). A gap that no line
+    explains but is the size of a usual split counts as one. Every other gap
+    is a real move and stays."""
+    notes = [] if notes is None else notes
+    dates, symbols = raw["close"].index, list(raw["close"].columns)
+    close, op = raw["close"].to_numpy(float), raw["open"].to_numpy(float)
+    T, N = close.shape
+    f, have = np.ones((T, N)), np.isfinite(close)
+    prev = raw["close"].ffill().shift().to_numpy(float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        gap = np.log(np.where(op > 0, op, close) / prev)
+    col, day, done = {s: j for j, s in enumerate(symbols)}, dates.to_numpy(), set()
+    lines = [] if actions is None else actions[["date", "symbol", "face", "text"]].itertuples(index=False)
+    for d, sym, face, text in lines:
+        j = col.get(sym)
+        t = int(np.searchsorted(day, np.datetime64(d)))
+        while j is not None and t < T and not have[t, j]:
+            t += 1
+        if j is None or t >= T or not np.isfinite(gap[t, j]) or (dates[t] - pd.Timestamp(d)).days > 20:
+            continue
+        for kind, a, b in parse_action(text, face):
+            pv, k = prev[t, j], t
+            if kind == "split":
+                fits = [i for i in range(max(t - 5, 1), min(t + 6, T)) if abs(gap[i, j] - math.log(a)) < 0.15]
+                k = min(fits, key=lambda i: abs(i - t)) if fits else t
+                off = abs(gap[k, j] - math.log(a))
+                if off > 0.25 and off > abs(gap[k, j]):
+                    notes.append((dates[t].date(), sym, f"ignored: a gap of {gap[t, j]:+.2f} does not fit x{a:.3f} ({text[:70]})"))
+                    continue
+                if (k, j, round(a, 3)) in done:  # listed twice
+                    continue
+                done.add((k, j, round(a, 3)))
+                f[k, j] *= a
+            elif kind == "rights" and 0 < b < pv and (t, j, "rights") not in done:
+                done.add((t, j, "rights"))
+                f[t, j] *= (pv + a * b) / ((1 + a) * pv)
+            elif kind == "dividend" and a / pv < 0.5:
+                f[t, j] *= 1 - a / pv
+            elif kind == "demerger" and math.exp(gap[t, j]) / f[t, j] < 0.95:
+                notes.append((dates[t].date(), sym, f"demerger or scheme: x{math.exp(gap[t, j]):.3f} from the opening gap ({text[:70]})"))
+                f[t, j] = max(math.exp(gap[t, j]), 0.05)
+    left = gap - np.log(f)
+    n = np.arange(T, dtype=float)[:, None]
+    before = pd.DataFrame(np.where(have, n, np.nan)).ffill().shift().to_numpy()
+    for t, j in np.argwhere(have & (np.abs(left) > 0.35) & (n - before <= 10)):  # not a stock back from a long halt
+        x = USUAL[np.argmin(np.abs(USUAL - left[t, j]))]
+        if abs(x - left[t, j]) < 0.08:
+            f[t, j] *= math.exp(x)
+            notes.append((dates[t].date(), symbols[j], f"inferred x{math.exp(x):.3f} from a gap of {left[t, j]:+.2f}; not in NSE's list"))
+        else:
+            notes.append((dates[t].date(), symbols[j], f"kept as a real move: opening gap {left[t, j]:+.2f}"))
+    return pd.DataFrame(f, index=dates, columns=symbols)
+
+
+def wide(long: pd.DataFrame, rename: dict[str, str] | None = None, exclude: set[str] | None = None) -> dict[str, pd.DataFrame]:
+    """date x stock frames as quoted, renamed companies joined up."""
+    rename = rename or {}
+    code, names = pd.factorize(long["symbol"])
+    names = [None if s in (exclude or ()) else rename.get(s, s) for s in names]
+    symbols = sorted({s for s in names if s is not None})
+    at = {s: j for j, s in enumerate(symbols)}
+    sj = np.array([at.get(s, -1) for s in names])[code]
+    dates = pd.DatetimeIndex(np.sort(long["date"].unique()))
+    ti = np.searchsorted(dates.to_numpy(), long["date"].to_numpy())
+    # the busiest line of a stock's day is written last, so it wins
+    order = np.argsort(np.nan_to_num(long["value"].to_numpy(float)), kind="stable")
+    order = order[sj[order] >= 0]
+    out = {}
+    for c in ("open", "high", "low", "close", "volume", "value", "delivery"):
+        a = np.full((len(dates), len(symbols)), np.nan)
+        a[ti[order], sj[order]] = long[c].to_numpy(float)[order]
+        out[c] = pd.DataFrame(a, index=dates, columns=symbols)
+    return out
+
+
+def adjust(raw: dict[str, pd.DataFrame], actions: pd.DataFrame | None = None, notes: list | None = None) -> dict[str, pd.DataFrame]:
+    """Total-return prices: open, high, low, close and volume adjusted, plus
+    value (rupees traded), delivery (percent), `raw_close` and the `factor` of
+    each day."""
+    f = adjustment_factors(raw, actions, notes)
+    # everything before an event is multiplied by its factor: cumulative product from the right
+    adj = np.ones(f.shape)
+    adj[:-1] = np.cumprod(f.to_numpy()[:0:-1], axis=0)[::-1]
+    out = {c: raw[c] * adj for c in ("open", "high", "low", "close")}
+    return {**out, "volume": raw["volume"] / adj, "value": raw["value"], "delivery": raw["delivery"], "raw_close": raw["close"], "factor": f}
+
+
+def panels(long: pd.DataFrame, rename: dict[str, str] | None = None, exclude: set[str] | None = None,
+           actions: pd.DataFrame | None = None, notes: list | None = None) -> dict[str, pd.DataFrame]:
+    """`wide` and `adjust` in one step."""
+    if actions is not None:
+        actions = actions.assign(symbol=[(rename or {}).get(s, s) for s in actions["symbol"]])
+    return adjust(wide(long, rename, exclude), actions, notes)
+
+
+def history(arc: EquityArchive, start: date, n: int = 300, notes: list | None = None) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
+    """Adjusted panels of every company that was ever among the n most traded,
+    and the point-in-time universe (see liquid_universe)."""
+    rename, funds = companies(arc.isins(start))
+    raw = wide(arc.long(start), rename, funds)
+    u = liquid_universe({**raw, "raw_close": raw["close"]}, n)
+    ever = list(u.columns[u.notna().any()])
+    acts = arc.actions(start)
+    acts = acts.assign(symbol=[rename.get(s, s) for s in acts["symbol"]])
+    return adjust({k: v[ever] for k, v in raw.items()}, acts, notes), u[ever]
 
 
 def liquid_universe(p: dict[str, pd.DataFrame], n: int = 300, window: int = 126, min_history: int = 250,

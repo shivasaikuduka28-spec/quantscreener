@@ -37,6 +37,7 @@ class Market:
     days_per_year: int
     universe: dict[str, str]
     universe_name: str
+    cost_of_equity: float = 0.10                                # a year's required return: turns 12-month targets into today's value
     segments: dict[str, str] = field(default_factory=dict)     # symbol -> "large" / "mid" / "small" (India)
     segment_info: tuple = ()                                    # per segment: label, index, count, source
     names: dict[str, str] = field(default_factory=dict)        # symbol -> company name, where known
@@ -99,6 +100,7 @@ def _india(settings) -> Market:
         tz_label="IST", has_options=True, yahoo_suffix=".NS",
         cost_round_trip=0.0025,  # brokerage + STT + stamp duty + slippage on delivery trades
         days_per_year=250,
+        cost_of_equity=0.12,
         **uni,
         context={"Bank Nifty": BANKNIFTY_INDEX},
         global_cues=dict(GLOBAL_CUES),
@@ -117,6 +119,7 @@ def _us(settings) -> Market:
         locale="en-US", tz_label="ET", has_options=False, yahoo_suffix="",
         cost_round_trip=0.0010,  # commission-free brokers: spread + slippage + SEC/TAF fees
         days_per_year=252,
+        cost_of_equity=0.09,
         universe=get_universe(getattr(settings, "us_universe", "us_large_cap"), US_LARGE_CAP,
                               ("us_large_cap", "us", "sp100")),
         universe_name="US large caps",

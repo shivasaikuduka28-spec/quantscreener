@@ -421,10 +421,13 @@ const valTag = (r) => {
 };
 function valuationHtml(r) {
   if (!r || r.fair_value_base === undefined) return "";
-  const legs = [["Sector P/E × EPS", r.fv_sector], ["Growth multiple × EPS", r.fv_growth],
-    [`Analyst consensus${r.n_analysts ? ` (${fmt(r.n_analysts, 0)} analysts)` : ""}, may lag news`, r.analyst_target]];
+  const legs = [[`Peers${r.peers_basis ? `: ${esc(r.peers_basis)}` : ""}`, r.fv_peers],
+    [`Analysts' target${r.n_analysts ? ` (${fmt(r.n_analysts, 0)})` : ""}, discounted from 12 months out to today; may lag news`, r.fv_street]];
+  const FVC = { high: "the two views agree and many analysts follow it", medium: "the two views differ somewhat", low: "only one view, or they differ a lot",
+    unreliable: "the inputs contradict each other, so it isn't counted for or against the stock" };
   let h = `<div class="kv">${legs.map(([n, v]) => `<div><span>${n}</span>${v == null ? "–" : fmt(v)}</div>`).join("")}
-    <div><span>Base fair value (median, consensus counted twice)</span>${fmt(r.fair_value_base)}</div>
+    <div><span>Base fair value (both views blended)</span>${fmt(r.fair_value_base)}</div>
+    <div><span>Confidence</span>${r.fv_confidence ? `<b>${esc(r.fv_confidence)}</b>: ${FVC[r.fv_confidence] || ""}${r.fv_note ? `. ${esc(r.fv_note)}` : ""}` : "no sound basis for a value"}</div>
     <div><span>${r.valuation_status === "reviewed" ? "After the news check" : r.valuation_status === "review_needed" ? "Used until the news is checked" : "Fair value used (no shock to check)"}</span><b>${fmt(r.fair_value)}</b> ${r.valuation_adj_pct != null ? `(${pct(r.valuation_adj_pct, 1)})` : ""}</div></div>`;
   h += `<p class="muted">Earnings, multiples and the consensus were last refreshed ${r.fundamentals_as_of ? `${when(r.fundamentals_as_of)} ${MK.tz_label}` : "at an unknown time"} (once a day). ` +
     `The news check reruns whenever material company news, a price shock or a day has passed for the top-ranked stocks; the 10-session target and stop move with the price at every refresh.</p>`;

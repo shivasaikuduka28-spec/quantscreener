@@ -23,7 +23,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from ..compute import COMPUTE
 from ..data.base import to_tz
 from ..features import _common, atr
-from . import review
+from . import review, valuation
 
 log = logging.getLogger(__name__)
 
@@ -229,8 +229,6 @@ class Screener:
     # -------------------------------------------------------------
     def _valuation(self, df: pd.DataFrame, funds: dict[str, dict]):
         get = lambda k: pd.Series({s: (funds.get(s) or {}).get(k) for s in df.index}, dtype=float)
-        df["pe"] = get("trailingPE")
-        df["fwd_pe"] = get("forwardPE")
         df["pb"] = get("priceToBook")
         df["roe"] = get("returnOnEquity")
         df["de"] = get("debtToEquity")
@@ -242,22 +240,16 @@ class Screener:
         df["fundamentals_as_of"] = pd.Series({s: (funds.get(s) or {}).get("_as_of") for s in df.index}, dtype=object)
         n_analysts = get("numberOfAnalystOpinions")
         df["name"] = [(funds.get(s) or {}).get("longName") or self.m.names.get(s, s) for s in df.index]
-        eps = get("trailingEps")
-        feps = get("forwardEps")
-        sector_pe = df.groupby("sector")["pe"].transform(lambda x: x[(x > 0) & (x < 150)].median())
-        sector_pe = sector_pe.fillna(df["pe"][(df["pe"] > 0) & (df["pe"] < 150)].median())
-        df["sector_pe"] = sector_pe
-        g = df["eps_growth"].clip(-0.2, 0.4).fillna(0.1)
-        # fair value candidates
-        fv_sector = (feps.where(feps > 0, eps) * sector_pe).where(eps > 0)
-        fair_pe_growth = (8.5 + 100 * g.clip(0, 0.35) * 0.9).clip(8, 45)  # Graham-style growth multiple
-        fv_growth = (eps * fair_pe_growth).where(eps > 0)
-        fv_analyst = df["analyst_target"].where(n_analysts >= 3)
-        fv = pd.concat([fv_sector, fv_growth, fv_analyst, fv_analyst], axis=1)  # analysts weighted 2x
-        df["n_analysts"] = n_analysts
-        df["fv_sector"], df["fv_growth"] = fv_sector, fv_growth
-        df["fair_value_base"] = fv.median(axis=1, skipna=True)
-        ex = pd.concat([fv_sector, fv_growth], axis=1).median(axis=1, skipna=True)
+        # peers by type of company, and the Street discounted to today (see valuation.py)
+        fv = valuation.fair_values(funds, df["price"], df["sector"], self.m.cost_of_equity)
+        df["pe"], df["fwd_pe"], df["sector_pe"] = fv["pe"], fv["fwd_pe"], fv["peer_pe"]
+        df["n_analysts"], df["company_kind"] = n_analysts, fv["kind"]
+        df["industry"] = [(funds.get(s) or {}).get("industry") for s in df.index]
+        for k in ("fv_peers", "fv_street", "peers_basis", "fair_low", "fair_high"):
+            df[k] = fv[k]
+        df["fv_confidence"], df["fv_note"] = fv["confidence"], fv["note"]
+        df["fair_value_base"] = fv["fair_value"]
+        ex = fv["fv_peers"]
         # The base value moves only with reported numbers and the consensus
         # target. A recent shock or a news review adjusts it (see review.py).
         now = self.m.cal.now()
@@ -270,7 +262,8 @@ class Screener:
         for k in ("fair_value", "valuation_status", "valuation_flag", "valuation_adj_pct", "valuation_note"):
             df[k] = [res[sym][k] for sym in df.index]
         df["fair_value"] = df["fair_value"].astype(float)
-        df["upside_pct"] = 100 * (df["fair_value"] / df["price"] - 1)
+        # a fair value built on inputs that contradict each other is shown with its warning, never counted
+        df["upside_pct"] = (100 * (df["fair_value"] / df["price"] - 1)).where(df["fv_confidence"] != "unreliable")
         df["analyst_upside_pct"] = 100 * (df["analyst_target"] / df["price"] - 1)
 
     def _benchmarks(self, df: pd.DataFrame, funds: dict[str, dict]):

@@ -220,9 +220,10 @@ class ValuationReviewer:
             "returns_pct": {k: None if row.get(k) is None else round(100 * row[k], 1) for k in ("ret_20", "ret_60", "ret_120")},
             "fundamentals": {k: row.get(k) for k in ("pe", "fwd_pe", "sector_pe", "pb", "roe", "margin", "eps_growth",
                                                        "rev_growth", "de")},
-            "base_fair_value_legs": {"sector_pe_x_eps": row.get("fv_sector"), "growth_multiple_x_eps": row.get("fv_growth"),
-                                     "analyst_consensus_target": row.get("analyst_target"),
-                                     "analysts": row.get("n_analysts")},
+            "base_fair_value": {"value": row.get("fair_value_base"), "from_peers": row.get("fv_peers"),
+                                "peer_method": row.get("peers_basis"), "analyst_target_12m_discounted": row.get("fv_street"),
+                                "analyst_target_12m": row.get("analyst_target"), "analysts": row.get("n_analysts"),
+                                "confidence": row.get("fv_confidence")},
             "next_results": row.get("earnings_date"),
             "headlines_from_our_feeds": [f"{it['published']:%Y-%m-%d %H:%M} [{it.get('source')}] {it['title']}"
                                          for it in heads] or "none matched",

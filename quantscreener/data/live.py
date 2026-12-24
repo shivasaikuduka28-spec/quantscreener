@@ -43,7 +43,7 @@ FUND_FIELDS = [
     "revenueGrowth", "earningsGrowth", "profitMargins", "operatingMargins",
     "freeCashflow", "totalRevenue", "dividendYield", "beta",
     "targetMeanPrice", "targetHighPrice", "targetLowPrice",
-    "numberOfAnalystOpinions", "recommendationMean", "heldPercentInsiders",
+    "numberOfAnalystOpinions", "recommendationMean", "heldPercentInsiders", "sharesOutstanding", "financialCurrency",
     "heldPercentInstitutions", "fiftyTwoWeekHigh", "fiftyTwoWeekLow",
     "currentPrice", "enterpriseToEbitda", "longBusinessSummary", "currency", "exchange",
     "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd",

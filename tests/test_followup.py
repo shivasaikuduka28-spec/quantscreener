@@ -45,7 +45,7 @@ def test_the_move_is_split_into_parts_that_add_up(m):
     assert x["return_pct"] == pytest.approx(-8.0, abs=.01) and x["market_pct"] == pytest.approx(-2.0, abs=.01)
     assert x["group_pct"] == pytest.approx(-4.0, abs=.05) and x["own_pct"] == pytest.approx(-2.0, abs=.05)
     assert x["return_pct"] == pytest.approx(x["market_pct"] + x["group_pct"] + x["own_pct"], abs=.02)
-    assert x["action"] == "watch" and "don't add" in x["text"] and x["sessions_left"] == 4  # 15, 16, 17, 18 December
+    assert x["action"] == "watch" and "don't add" in x["text"] and x["sessions_left"] == 3  # 16, 17, 18 December
 
 
 def test_what_to_do(m):

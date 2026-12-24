@@ -43,6 +43,8 @@ header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; 
 .actions { display: flex; gap: 8px; }
 
 .disclaimer { padding: 6px 20px; font-size: 12px; color: var(--text-secondary); background: var(--surface-1); border-bottom: 1px solid var(--border); }
+.notice { padding: 8px 20px; font-size: 13px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.notice .dot { margin-right: 8px; }
 nav.tabs { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .tab { white-space: nowrap; background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 14px; color: var(--text-secondary); }
 .tab.active { color: var(--text-primary); border-bottom-color: var(--series-1); }
@@ -143,7 +145,7 @@ header button { white-space: nowrap; }
 /* phones: the header scrolls away instead of covering half the screen */
 @media (max-width: 720px) {
   header { position: static; padding: 10px 14px; gap: 10px; }
-  .disclaimer { padding: 6px 14px; }
+  .disclaimer, .notice { padding: 6px 14px; }
   nav.tabs { padding: 8px 12px 0; }
   main { padding: 14px 12px 48px; }
   .hero .value { font-size: 40px; }
@@ -161,3 +163,9 @@ td.cmp .muted { font-size: 11px; }
 
 /* costs: a thin magnitude bar beside each day's figure */
 .cost-bar { display: inline-block; height: 8px; border-radius: 0 4px 4px 0; background: var(--series-1); vertical-align: middle; margin-left: 8px; }
+
+/* follow-up: what each part of a move was */
+.verdict { font-size: 15px; margin: 4px 0 10px; max-width: 75ch; }
+.parts { max-width: 640px; }
+.parts td, .parts th { border-bottom: 1px solid var(--grid); }
+.parts tr:last-child td { font-weight: 600; }

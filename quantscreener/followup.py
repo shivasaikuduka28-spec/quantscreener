@@ -88,7 +88,7 @@ def action(sig: dict, row: dict | None, price: float | None, sessions_left: int,
     if (row or {}).get("valuation_flag") in BAD_FLAGS or now == "Avoid":
         why = (row or {}).get("gate_note") or (row or {}).get("valuation_note") or "it now ranks near the bottom of its group"
         return "exit", f"The reason to own it has gone: {why}. Don't wait for the stop."
-    left = f"{sessions_left} session{'' if sessions_left == 1 else 's'} left"
+    left = f"{sessions_left} session{'' if sessions_left == 1 else 's'} left after today" if sessions_left else "it closes at the end of today"
     keep = f"Keep the stop at {_money(stop, cur)}" if stop is not None else "Follow the plan"
     if now and "uy" not in now:
         return "watch", f"No longer a buy, so don't add to it. {keep}; {left}."
@@ -119,7 +119,7 @@ def build(signals: list[dict], screen: dict | None, prices: dict[str, pd.DataFra
         gm, im = group_move(closes, groups, sym, entry_d, end_d), index_move(idx, entry_d, end_d)
         group = None if gm is None or im is None else gm - im
         due = date.fromisoformat(s["due_date"]) if s.get("due_date") else today
-        left = 0 if due < today else sum(1 for d in cal.next_trading_days(today, 90, include_start=True) if d <= due)
+        left = 0 if due <= today else sum(1 for d in cal.next_trading_days(today, 90) if d <= due)
         act, text = action(s, row, last, left, currency)
         pc = lambda x: None if x is None else round(100 * x, 2)
         out.append({

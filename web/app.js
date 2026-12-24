@@ -307,8 +307,9 @@ function renderSwing(s) {
     `<p><b>Past year, same rule:</b> each stock's last ${R.lookback || 250} sessions replayed with exactly these levels: buy when the day's low reached the buy level set the evening before, then sell at the sell level or the stop, or after ${R.hold || 10} sessions, net of ${fmt(100 * (R.cost_round_trip || 0), 2)}% costs. A day that touched both counts as a loss. Only stocks with at least ${R.min_trades || 4} past trades, ${pp(R.min_win)} or more won, a positive average and a swing of ${R.min_swing_pct || 3}% or more are listed, best average first.</p>` +
     `<p class="muted">The record is each stock's own history, picked because it looks good, so expect live results to be weaker. The chance of the dip arriving assumes no drift. A phone alert goes out when a listed stock reaches its buy level.</p>`;
 }
-for (const id of ["tbl-swing"]) {
+for (const id of ["tbl-swing", "tbl-followup"]) {
   $(id).addEventListener("click", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr) openStock(tr.dataset.sym); });
+  $(id).addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr && e.key === "Enter") openStock(tr.dataset.sym); });
 }
 
 function renderCosts(c) {
@@ -322,14 +323,14 @@ function renderCosts(c) {
     t("Projected for the month", usd(T.projected_month_usd), `at the last 7 days' rate${inr(T.projected_month_usd)}`) +
     t("AI spend today", usd(T.today_llm_usd, 3), pctOf(T.today_llm_usd, B.daily_usd) + " a day") +
     t("AI spend this month", usd(T.llm_month_to_date_usd), pctOf(T.llm_month_to_date_usd, B.monthly_usd) +
-      (c.blocked ? `<br><span class="neg">Paused: ${esc(c.blocked)}</span>` : ""));
+      (c.blocked ? `<br><span class="down">Paused: ${esc(c.blocked)}</span>` : ""));
   const L = c.llm, gh = c.platform.github_actions, rows = [];
   const names = { xai: "xAI Grok API", anthropic: "Anthropic Claude API" };
   for (const k of ["xai", "anthropic"]) {
-    const g = L.by_provider.find((x) => x.key === k);
+    const g = L.by_provider.find((x) => x.key === k), off = (L.outages || []).find((x) => x.provider === k);
     const use = g ? `${fmt(g.calls, 0)} calls${g.failed ? ` (${g.failed} failed)` : ""} · ${fmt(g.input_tokens / 1e3, 0)}k in / ${fmt(g.output_tokens / 1e3, 0)}k out tokens · ${fmt(g.searches, 0)} searches`
       : (L.keys[k] ? "No calls yet this month" : "Not configured");
-    rows.push([names[k], use, g ? usd(g.cost_usd, 3) : usd(0), L.keys[k] ? "Pay per use" : "Off"]);
+    rows.push([names[k], use, g ? usd(g.cost_usd, 3) : usd(0), off ? `<span class="down">Off since ${esc(off.since.slice(0, 10))}: ${esc(off.reason)}</span>` : L.keys[k] ? "Pay per use" : "Off"]);
   }
   rows.push(["GitHub Actions", gh ? (gh.error ? `Usage not available: ${esc(gh.error)}` : `${fmt(gh.runs, 0)} runs · ${fmt(gh.minutes, 0)} minutes`) : "Runs the refreshes (usage appears after the next scheduled run)",
     usd(gh?.cost_usd || 0), gh?.note || "Free for public repositories"]);
@@ -352,6 +353,87 @@ function renderCosts(c) {
     `<p>Spend caps: ${B.daily_usd > 0 ? `AI calls stop for the day at ${usd(B.daily_usd)}` : "no daily cap"}, ${B.monthly_usd > 0 ? `for the month at ${usd(B.monthly_usd)}` : "no monthly cap"}, and at most ${fmt(B.max_calls_per_hour, 0)} calls an hour (LLM_DAILY_BUDGET_USD, LLM_MONTHLY_BUDGET_USD, LLM_MAX_CALLS_PER_HOUR). The app keeps working without them: news falls back to its word lists and fair values to their base estimate.</p>` +
     `<p>The projection adds the last 7 days' AI rate for the rest of the month to what's spent, plus fixed costs. Totals are in US dollars${fx ? `; rupee figures use today's USD/INR of ${fmt(fx, 2)}` : ""}.</p>`;
 }
+
+/* ---------------- AI provider off ---------------- */
+function renderNotice(outages) {
+  const el = $("notice"), o = (outages || [])[0];
+  el.hidden = !o;
+  if (!o) return;
+  const where = { xai: "console.x.ai", anthropic: "console.anthropic.com" }[o.provider] || "the provider's console";
+  const fix = o.status === 402 ? `Add credit at ${where} to turn it back on.` : o.status === 401 ? `Create a new key at ${where} and update the app's secret.` : `Check the account at ${where}.`;
+  el.innerHTML = `<span class="dot warn"></span><b>${esc(o.name)} is off since ${esc(new Date(o.since).toLocaleDateString(MK.locale, { day: "numeric", month: "short" }))}: ${esc(o.reason)}.</b> ` +
+    `Until it is back, news is scored by simple word rules and nothing checks fair values against the news. ${esc(fix)}`;
+}
+
+/* ---------------- Follow-up: every signal, and a stock you bought ---------------- */
+const ACT = { exit: ["crit", "Sell"], watch: ["warn", "Don't add"], hold: ["good", "Keep to the plan"], closed: ["off", "Closed"] };
+const dotTag = ([k, label]) => `<span class="tag"><span class="dot ${k === "crit" ? "" : k}" style="${k === "crit" ? "background:var(--critical)" : ""}"></span>${esc(label)}</span>`;
+const part = (x) => (x == null ? '<span class="muted">–</span>' : `<span class="${cls(x)}">${pct(x, 1)}</span>`);
+function renderFollowup(f) {
+  if (!f) return;
+  const rows = f.signals || [], open = rows.filter((x) => x.action !== "closed"), n = (a) => rows.filter((x) => x.action === a).length;
+  const r = f.record || {};
+  $("fu-sub").innerHTML = `${open.length} open: ${n("exit")} to sell, ${n("watch")} no longer a buy, ${n("hold")} still on plan. ` +
+    (r.closed ? `Of the ${r.closed} closed so far, ${pp(r.win_rate)} made money, ${pct(100 * r.avg_return, 1)} on average${r.avg_excess_vs_index != null ? ` (${pct(100 * r.avg_excess_vs_index, 1)} against the ${esc(MK.index_name)})` : ""}. ` : "None has closed yet. ") +
+    `Each move is split into what the market did, what the stock's industry did beyond that, and what the stock did on its own. You get a phone alert when the plan says sell.`;
+  $("tbl-followup").innerHTML = !rows.length ? '<tbody><tr><td class="empty">No signals in the last few weeks.</td></tr></tbody>' :
+    `<thead><tr><th class="l">Stock</th><th class="l">Now</th><th class="l">What to do</th><th>Signal at</th><th>Price</th><th>Move</th><th>Market</th><th>Industry</th><th>Stock itself</th><th>Stop</th><th>Target</th></tr></thead><tbody>` +
+    rows.map((x) => `<tr data-sym="${esc(x.symbol)}" tabindex="0"><td class="l"><b>${esc(x.symbol)}</b><br><span class="muted" style="font-size:11px">${esc(x.signal.replace(/ candidate$/, ""))}, ${esc(x.entry_date)}</span></td>
+      <td class="l">${dotTag(ACT[x.action])}</td><td class="l" style="white-space:normal;min-width:240px;font-size:12px">${esc(x.text)}</td>
+      <td>${fmt(x.entry)}</td><td>${fmt(x.status === "open" ? x.price : x.exit)}</td><td><b>${part(x.return_pct)}</b></td><td>${part(x.market_pct)}</td>
+      <td title="${esc(x.group || "")}">${part(x.group_pct)}</td><td>${part(x.own_pct)}</td><td>${fmt(x.stop)}</td><td>${fmt(x.target)}</td></tr>`).join("") + "</tbody>";
+}
+let closesOf = {};
+async function closesFor(id) { return closesOf[id] ||= await api(`/api/closes?market=${id}`); }
+/* Splits the move of a purchase: nothing typed here is sent anywhere. */
+function splitMove(d, sym, day, paid) {
+  const c = d.closes[sym];
+  if (!c) return { error: `${sym} is not among the stocks we follow in this market.` };
+  let i = d.dates.length - 1;
+  while (i >= 0 && d.dates[i] > day) i--;
+  if (i < 0) return { error: `Our price file starts on ${d.dates[0]}. Pick a later date.` };
+  while (i < d.dates.length && c[i] == null) i++;
+  let j = d.dates.length - 1;
+  while (j > i && c[j] == null) j--;
+  if (i >= d.dates.length) return { error: `No prices for ${sym} after ${day}.` };
+  const mv = (a) => (a[i] && a[j] ? a[j] / a[i] - 1 : null), price = paid || c[i];
+  const peers = Object.keys(d.closes).filter((s) => s !== sym && d.groups[s] && d.groups[s] === d.groups[sym]).map((s) => mv(d.closes[s])).filter((x) => x != null);
+  const total = c[j] / price - 1, market = mv(d.index), group = peers.length >= 4 && market != null ? peers.reduce((a, b) => a + b, 0) / peers.length - market : null;
+  return { sym, from: d.dates[i], to: d.dates[j], price, last: c[j], total, market, group, groupName: d.groups[sym], peers: peers.length,
+           own: market == null ? null : total - market - (group || 0) };
+}
+function ownText(m, row, sig) {
+  const w = (x) => pct(100 * x, 1), out = [];
+  const since = new Date(m.from + "T12:00:00Z").toLocaleDateString(MK.locale, { day: "numeric", month: "short", timeZone: "UTC" });
+  const parts = [["the market", m.market], [m.groupName ? `its industry (${m.groupName})` : "its industry", m.group], ["the stock itself", m.own]].filter(([, v]) => v != null);
+  const same = parts.filter(([, v]) => Math.sign(v) === Math.sign(m.total)).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  out.push(`${esc(m.sym)} is ${m.total < 0 ? "down" : "up"} ${fmt(Math.abs(100 * m.total), 1)}% since ${esc(since)}.` +
+    (same.length && Math.abs(m.total) > 0.004 ? ` The biggest part is ${esc(same[0][0])} (${w(same[0][1])})${same[1] && Math.abs(same[1][1]) > 0.004 ? `, then ${esc(same[1][0])} (${w(same[1][1])})` : ""}.` : ""));
+  if (sig) out.push(`<b>Our plan:</b> ${esc(sig.text)}`);
+  if (row) {
+    const buy = /buy/i.test(row.signal);
+    out.push(`<b>Our view today:</b> ${esc(row.signal)}${row.gate_note ? `, because ${esc(row.gate_note)}` : ""}. ` +
+      (row.signal === "Avoid" ? "We would not hold it." : buy ? "It would still qualify today." : "We would not buy it today, so there is no case for adding to it.") +
+      (row.stop_loss ? ` A purchase today would carry a stop at ${fmt(row.stop_loss)}${m.last <= row.stop_loss ? "" : ` (${pct(100 * (row.stop_loss / m.last - 1), 1)})`}.` : ""));
+  }
+  return out;
+}
+let followup = null;
+$("own-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const sym = $("own-sym").value.trim().toUpperCase().replace(/\.(NS|BO)$/, ""), day = $("own-date").value, paid = Number($("own-price").value) || null, id = MK.id;
+  $("own-out").innerHTML = '<span class="muted">Checking…</span>';
+  try {
+    const m = splitMove(await closesFor(id), sym, day, paid);
+    if (id !== MK.id) return;
+    if (m.error) { $("own-out").innerHTML = `<p class="muted">${esc(m.error)}</p>`; return; }
+    const row = (screen?.rows || []).find((r) => r.symbol === sym), sig = (followup?.signals || []).filter((x) => x.symbol === sym && x.action !== "closed").pop();
+    const line = (n, v, note = "") => `<tr><td class="l">${n}${note ? ` <span class="muted">${note}</span>` : ""}</td><td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td></tr>`;
+    $("own-out").innerHTML = ownText(m, row, sig).map((t) => `<p class="verdict">${t}</p>`).join("") +
+      `<table class="parts"><tbody>${line("Market", m.market, esc(MK.index_name))}${line("Industry beyond the market", m.group, m.group == null ? "too few of its peers followed" : `${esc(m.groupName)}, ${m.peers} others`)}` +
+      `${line("The stock itself", m.own, "including the difference between your price and that day's close")}${line(`Your purchase at ${fmt(m.price)}, now ${fmt(m.last)}`, m.total)}</tbody></table>`;
+  } catch (err) { $("own-out").innerHTML = `<p class="muted">Prices could not be loaded: ${esc(err.message)}</p>`; }
+});
 
 /* ---------------- Other forecasts ---------------- */
 const SRC_ORDER = ["ours", "options", "kalshi", "random_walk"];
@@ -470,6 +552,7 @@ $("scr-seg").addEventListener("click", (e) => { const b = e.target.closest("butt
 function renderScreener(data) {
   if (data) {
     screen = data;
+    $("own-syms").innerHTML = data.rows.map((r) => `<option value="${esc(r.symbol)}">${esc(r.name || "")}</option>`).join("");
     const m = data.model?.["10"];
     $("scr-sub").innerHTML = `${data.rows.length} ${esc(data.universe_name || "stocks")}, prices in ${esc(MK.currency_symbol)}. Score = value 30% · quality 20% · momentum 20% · ML forecast 30%, with the ML weight scaled by its validated skill${(MK.segments || []).length ? "; each segment is ranked against itself, so a score of 80 means top-fifth among large caps, mid caps or small caps" : ""} ` +
       `(${m ? `cross-sectional IC ${fmt(m.val_ic, 3)}, edge used ${pp(m.shrink)}` : "not trained"}). A results date inside the holding window is flagged. The columns on the right are other views of the same stock: the 10-session range its options price, and Wall Street's 12-month consensus target and rating (via Yahoo). Updated ${when(data.generated_at, false)} ${MK.tz_label}. Click a row for the full analysis.`;
@@ -728,6 +811,7 @@ function renderStatus(st) {
   $("upd-label").textContent = !st.updated_at ? "" : STATIC ? `Updated ${when(st.updated_at)} ${MK.tz_label} · refreshes every 10 min in market hours`
     : `Updated ${when(st.updated_at, false)} ${MK.tz_label}` + (st.next_refresh ? ` · next ${when(st.next_refresh, false)}` : "");
   if (st.disclaimer) $("disclaimer").textContent = st.disclaimer;
+  renderNotice(st.llm?.outages);
 }
 
 /* ---------------- market switch ---------------- */
@@ -751,7 +835,8 @@ function applyMarket(m) {
   $("bt-title").textContent = `${m.index_name} walk-forward backtests`;
   $("flows").hidden = m.id !== "IN";
   if (!m.has_options && document.querySelector('.tab.active')?.dataset.view === "options") $("tab-index").click();
-  screen = null; segSel = ""; ["scr-q", "scr-signal", "scr-sector"].forEach((id) => { $(id).value = ""; });
+  screen = null; followup = null; closesOf = {}; segSel = "";
+  $("own-out").innerHTML = ""; ["scr-q", "scr-signal", "scr-sector"].forEach((id) => { $(id).value = ""; });
   for (const ch of [charts.intraday, charts.daily, sbtChart, stockChart]) if (ch) ch.fitted = false;
   renderSwitch();
 }
@@ -784,6 +869,7 @@ async function loadAll(force = false) {
     api("/api/costs").then(renderCosts).catch(() => {});
     api(mq("/api/swing")).then((s) => { if (id === MK.id) renderSwing(s); }).catch(() => {});
     api(mq("/api/picks")).then((p) => { if (id === MK.id) renderPicks(p); }).catch(() => {});
+    api(mq("/api/followup")).then((f) => { if (id === MK.id) { followup = f; renderFollowup(f); } }).catch(() => {});
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }
   } catch (e) {

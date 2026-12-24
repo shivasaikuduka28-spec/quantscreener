@@ -24,10 +24,12 @@
   </div>
 </header>
 <div class="disclaimer" id="disclaimer">Model output for research and education. Not investment advice.</div>
+<div class="notice" id="notice" role="status" hidden></div>
 <nav class="tabs" role="tablist">
   <button class="tab active" data-view="nifty" role="tab" id="tab-index">Nifty 50 forecast</button>
   <button class="tab" data-view="options" role="tab" id="tab-options">Nifty options</button>
   <button class="tab" data-view="picks" role="tab">Daily picks</button>
+  <button class="tab" data-view="followup" role="tab">Follow-up</button>
   <button class="tab" data-view="swing" role="tab">Swing trades</button>
   <button class="tab" data-view="screener" role="tab">Stock screener</button>
   <button class="tab" data-view="news" role="tab">News</button>
@@ -159,6 +161,25 @@
     </div>
   </section>
 
+  <section class="view" id="view-followup">
+    <div class="card">
+      <h2>Check a stock you bought</h2>
+      <p class="sub">See how much of its move was the market, its industry and the stock itself, and what we would do now. This is worked out in your browser: what you type is not sent, saved or published.</p>
+      <form class="filters" id="own-form" autocomplete="off">
+        <input id="own-sym" list="own-syms" placeholder="Stock, e.g. SBIN" required aria-label="Stock symbol">
+        <datalist id="own-syms"></datalist>
+        <label class="muted">Bought on <input id="own-date" type="date" required></label>
+        <input id="own-price" type="number" step="any" min="0" placeholder="Price paid (optional)" aria-label="Price paid">
+        <button class="primary" type="submit">Check</button>
+      </form>
+      <div id="own-out" aria-live="polite"></div>
+    </div>
+    <div class="card mt">
+      <h2>Every signal, and what to do now</h2>
+      <p class="sub" id="fu-sub"></p>
+      <div class="table-wrap"><table id="tbl-followup"></table></div>
+    </div>
+  </section>
   <section class="view" id="view-swing">
     <div class="card">
       <h2>Swing trades: buy the dip, sell the rebound</h2>

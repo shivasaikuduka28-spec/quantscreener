@@ -7,6 +7,7 @@ open. So the section shows today's list and an honest record of earlier lists.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from datetime import date, datetime
 
 import pandas as pd
@@ -17,6 +18,8 @@ MAX_PICKS = 5        # markets without segments (US)
 PER_SEGMENT = 3      # India: up to 3 large, 3 mid and 3 small caps
 SEGMENT_ORDER = ("large", "mid", "small")
 MIN_REWARD_RISK = 1.2
+MAX_PER_INDUSTRY = 2  # over the whole list: five banks are one bet, not five
+MAX_PER_SECTOR = 3
 KEEP_DAYS = 60
 
 
@@ -51,10 +54,13 @@ def why(r: dict) -> str:
     return "; ".join(parts)
 
 
-def select(rows: list[dict], n: int = MAX_PICKS, min_rr: float = MIN_REWARD_RISK) -> list[dict]:
+def select(rows: list[dict], n: int = MAX_PICKS, min_rr: float = MIN_REWARD_RISK, held: set[str] | frozenset = frozenset(),
+           left_out: list | None = None) -> list[dict]:
     """Buy candidates with a trade plan worth taking (reward/risk >= min_rr) and
-    no results date inside the holding window, best composite score first."""
-    out = []
+    no results date inside the holding window, best score first. Stocks that are
+    still an open pick (`held`) are not picked again, and no industry or sector
+    may fill the list. What was passed over for those reasons goes to `left_out`."""
+    out, skipped = [], [] if left_out is None else left_out
     for r in rows:
         if r.get("signal") not in BUY or r.get("valuation_flag") in ("unexplained_shock", "structural_hit"):
             continue
@@ -66,10 +72,21 @@ def select(rows: list[dict], n: int = MAX_PICKS, min_rr: float = MIN_REWARD_RISK
             continue
         out.append(r)
     out.sort(key=lambda r: -(_num(r.get("score")) or 0))
-    if any(r.get("segment") for r in rows):
-        out = [r for seg in SEGMENT_ORDER for r in [x for x in out if x.get("segment") == seg][:PER_SEGMENT]]
-    else:
-        out = out[:n]
+    segs = any(r.get("segment") for r in rows)
+    chosen, used = [], Counter()
+    for r in out:
+        seg, ind, sec = r.get("segment") if segs else "all", r.get("industry"), r.get("sector")
+        if (segs and seg not in SEGMENT_ORDER) or used["seg", seg] >= (PER_SEGMENT if segs else n):
+            continue
+        if r["symbol"] in held:
+            skipped.append({"symbol": r["symbol"], "why": "already an open pick"})
+        elif (ind and used["ind", ind] >= MAX_PER_INDUSTRY) or (sec and used["sec", sec] >= MAX_PER_SECTOR):
+            full = ind if ind and used["ind", ind] >= MAX_PER_INDUSTRY else sec
+            skipped.append({"symbol": r["symbol"], "why": f"enough of {full} already"})
+        else:
+            chosen.append(r)
+            used.update([("seg", seg), ("ind", ind), ("sec", sec)])
+    out = [r for seg in SEGMENT_ORDER for r in chosen if r.get("segment") == seg] if segs else chosen
     return [{
         "symbol": r["symbol"], "name": r.get("name"), "sector": r.get("sector"), "segment": r.get("segment"),
         "signal": r.get("signal"),
@@ -107,9 +124,10 @@ class DailyPicks:
     def get(self, d: str) -> dict | None:
         return self.store.get(self._key(d))
 
-    def freeze(self, screen: dict | None, fc: dict | None, now: datetime, active: bool) -> dict | None:
+    def freeze(self, screen: dict | None, fc: dict | None, now: datetime, active: bool, history=None) -> dict | None:
         """Write today's list once: from the hour before the open (or the first
-        refresh after it) on a trading day, if the screener has fresh rows."""
+        refresh after it) on a trading day, if the screener has fresh rows.
+        `history(symbol)` lets it see which earlier picks are still open."""
         cal = self.m.cal
         today = now.date()
         if not active or not cal.is_trading_day(today) or not screen or not screen.get("rows"):
@@ -118,12 +136,19 @@ class DailyPicks:
         if self.get(d) is not None:
             return None
         before_open = now < datetime.combine(today, cal.open, cal.tz)
+        held, left = self.open_symbols(history, now) if history else set(), []
         rec = {"date": d, "market": self.m.id, "made_at": now.isoformat(timespec="minutes"),
                "before_open": before_open, "screen_at": screen.get("generated_at"),
-               "index": index_view(fc), "picks": select(screen["rows"])}
+               "index": index_view(fc), "picks": select(screen["rows"], held=held, left_out=left), "left_out": left[:8]}
         self.store.put(self._key(d), rec)
         self.store.put(self._index_key(), ([d] + [x for x in self.days() if x != d])[:KEEP_DAYS])
         return rec
+
+    def open_symbols(self, history, now: datetime) -> set[str]:
+        """Stocks of earlier lists whose pick has not ended yet."""
+        rep = self.report(history, now, days=HOLD_SESSIONS + 6)
+        lists = ([rep["latest"]] if rep["latest"] else []) + rep["history"]
+        return {p["symbol"] for x in lists for p in x["picks"] if p.get("status") in ("open", "waiting")}
 
     # -------------------------------------------------------------- outcomes
     @staticmethod
@@ -209,7 +234,8 @@ class DailyPicks:
                 "latest": lists[0] if lists else None, "is_today": bool(lists and lists[0]["date"] == today),
                 "history": lists[1:], "stats": stats,
                 "rules": {"max_picks": MAX_PICKS, "per_segment": PER_SEGMENT if self.m_has_segments() else None,
-                          "min_reward_risk": MIN_REWARD_RISK, "hold_sessions": HOLD_SESSIONS}}
+                          "min_reward_risk": MIN_REWARD_RISK, "hold_sessions": HOLD_SESSIONS,
+                          "max_per_industry": MAX_PER_INDUSTRY, "max_per_sector": MAX_PER_SECTOR}}
 
     def m_has_segments(self) -> bool:
         return bool(getattr(self.m, "segments", None))

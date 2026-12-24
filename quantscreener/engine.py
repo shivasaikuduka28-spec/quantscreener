@@ -121,7 +121,7 @@ class MarketDesk:
                 self.state["swing"] = self._safe(lambda: COMPUTE.run(swing.build, self.screener.last, self.screener._prices,
                                                                      self.screener.cost, priority=self.priority))
             # today's picks, written once before the open (after the news check above)
-            new_picks = self._safe(self.picks.freeze, self.screener.last, fc, now, self._active())
+            new_picks = self._safe(self.picks.freeze, self.screener.last, fc, now, self._active(), self._year)
             opt = self._options(fc) if self.m.has_options else None
             self.state["benchmarks"] = self._safe(self.benchmarks.build, fc, eod_iv)
             if screen:
@@ -279,8 +279,10 @@ class MarketDesk:
         return {"market": self.m.id, "currency": self.m.currency, **(self.state.get("swing") or {"setups": [], "considered": 0, "rules": {}})}
 
     def daily_picks(self) -> dict:
-        hist = lambda s: to_tz(self.p.history(self.m.ysym(s), "1d", "1y"), self.cal.tz)
-        return self.picks.report(hist, self.cal.now())
+        return self.picks.report(self._year, self.cal.now())
+
+    def _year(self, sym: str) -> pd.DataFrame:
+        return to_tz(self.p.history(self.m.ysym(sym), "1d", "1y"), self.cal.tz)
 
     def benchmark_report(self) -> dict:
         return {**self.benchmarks.report(), "equities": self.equity_benchmarks()}

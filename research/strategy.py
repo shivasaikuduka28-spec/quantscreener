@@ -9,6 +9,9 @@ Fixed before any result was seen:
   out, because the live app can't have it for every stock.
 * The book is checked once a week and trades at the next open, 0.125% a side.
 * Rules are chosen on 2016-2023. 2024-2026 confirms or rejects them.
+* The score is chosen on its average over six books (10, 20 or 30 names, sold
+  under rank 50 or 70), by the lower of its two t-statistics, against the average
+  stock and against the Nifty 500: one lucky setting can't win.
 * Dips: a fall of 1.5 standard deviations in 5 sessions beyond the market's,
   or a 2-day RSI under 10. Results: the move beyond the market's on the results
   day and the day after it, known at that close.
@@ -25,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from edge import CLASSIC, COST, STEP, demo, industries, nw_t, row_corr, show  # noqa: E402
+from edge import CLASSIC, COST, HINDSIGHT, STEP, demo, industries, nw_t, row_corr, show  # noqa: E402
 
 from quantscreener.data import nse_equity as ne  # noqa: E402
 from quantscreener.equity import factors as fx  # noqa: E402
@@ -53,11 +56,14 @@ def load(start: int = 2012):
     return p, u, industries(), days
 
 
+MOMENTUM = ("mom_12_1", "mom_6_1", "trend_200")
+
+
 def walk_forward(F: dict[str, pd.DataFrame], fwd: dict[int, pd.DataFrame], dates, index, inU, hs=(21, 63)) -> dict[str, np.ndarray]:
     """Ranks from 0 to 1 of each model, every year fitted on earlier outcomes."""
     from sklearn.ensemble import HistGradientBoostingRegressor
     from sklearn.linear_model import Ridge
-    names = [k for k in F if not k.startswith("delivery")]
+    names = [k for k in F if not k.startswith("delivery") and k not in HINDSIGHT]
     X = np.stack([F[k].to_numpy(dtype="float32") for k in names], axis=2)
     out = {}
     for h in hs:
@@ -78,8 +84,11 @@ def walk_forward(F: dict[str, pd.DataFrame], fwd: dict[int, pd.DataFrame], dates
         out[f"linear {h}"], out[f"trees {h}"] = pct_rank(lin), pct_rank(tree)
     ok = np.isfinite(out[f"linear {hs[0]}"])
     out["classic"] = pct_rank(np.where(ok, np.nanmean(np.stack([F[k].to_numpy() for k in CLASSIC]), axis=0), np.nan))
-    out["momentum"] = pct_rank(np.where(ok, np.nanmean(np.stack([F[k].to_numpy() for k in ("mom_12_1", "mom_6_1", "trend_200")]), axis=0), np.nan))
-    out["ensemble"] = pct_rank(np.mean(np.stack([out[k] for k in ["classic", *(f"{m} {h}" for m in ("linear", "trees") for h in hs)]]), axis=0))
+    out["momentum"] = pct_rank(np.where(ok, np.nanmean(np.stack([F[k].to_numpy() for k in MOMENTUM]), axis=0), np.nan))
+    mix = lambda *ks: pct_rank(np.mean(np.stack([out[k] for k in ks]), axis=0))
+    both = {m: [f"{m} {h}" for h in hs] for m in ("linear", "trees")}
+    out["ensemble"] = mix("classic", *both["linear"], *both["trees"])
+    out["linear"], out["trees"], out["classic + momentum"] = mix(*both["linear"]), mix(*both["trees"]), mix("classic", "momentum")
     return out
 
 
@@ -169,6 +178,46 @@ def stats(nav: np.ndarray, index, trades=None, bench: np.ndarray | None = None) 
                         "avg win %": 100 * v[v > 0].mean(), "avg loss %": 100 * v[v <= 0].mean(), "avg %": 100 * v.mean()}
         rows.append(row)
     return rows
+
+
+def ahead(nav, bench, index, a: int, z: int) -> tuple[float, float]:
+    """Return a year above a benchmark, from monthly differences, and its t-statistic."""
+    m = pd.DataFrame({"a": nav, "b": bench}, index=index).dropna().groupby(pd.Grouper(freq="ME")).last().pct_change().dropna()
+    d = (m["a"] - m["b"])[(m.index.year >= a) & (m.index.year <= z)]
+    return 1200 * d.mean(), d.mean() / d.std() * len(d) ** .5
+
+
+SPLIT = {"2016-23": (2016, 2023), "2024-26": (2024, 2026)}
+
+
+def certainty(S, at, px, group, idx, ew, nifty, n_random: int = 300):
+    """Does the result survive other settings, and how much is luck?"""
+    bench = {"average stock": ew, **({"Nifty 500": nifty["Nifty 500"]} if "Nifty 500" in nifty else {})}
+    rows, avg = [], []
+    for name in ("ensemble", "classic", "momentum", "classic + momentum", "linear", "trees"):
+        cells = []
+        for n, cap in ((10, 2), (20, 3), (30, 4)):
+            for ex in (.5, .7):
+                nav, trades = book(S[name], at, px, group, n, cap, ex)
+                row = {"score": name, "names": n, "sell under": int(100 * ex)}
+                for label, (a, z) in SPLIT.items():
+                    for b, v in bench.items():
+                        row[f"{label} over {b} %"], row[f"t {label} {b}"] = ahead(nav, v, idx, a, z)
+                eq = pd.Series(nav, index=idx).dropna()
+                row |= {"worst fall %": 100 * (eq / eq.cummax() - 1).min(), "trades a year": len(trades) / (len(eq) / 250)}
+                cells.append(row)
+        rows += cells
+        c = pd.DataFrame(cells).drop(columns=["score", "names", "sell under"]).mean()
+        avg.append({"score": name, **c, "lower t 2016-23": min(c[f"t 2016-23 {b}"] for b in bench)})
+    short = lambda d: d.rename(columns=lambda c: c.replace("average stock", "avg").replace("Nifty 500", "N500"))
+    show("Every score in every book: return a year above the average stock and the Nifty 500", short(pd.DataFrame(rows)), 1)
+    show("Averages over the six books", short(pd.DataFrame(avg).sort_values("lower t 2016-23", ascending=False)), 1, "The first row is the choice the rule makes.")
+    luck = []
+    for seed in range(n_random):
+        nav, _ = book(noise(S["ensemble"], 100 + seed), at, px, group, 20, 3, .7)
+        luck.append({f"{label} over {b} %": ahead(nav, v, idx, a, z)[0] for label, (a, z) in SPLIT.items() for b, v in bench.items()})
+    q = pd.DataFrame(luck).quantile([.05, .25, .5, .75, .95, .99])
+    show(f"What luck alone does: {n_random} books of 20 random stocks, same rules and costs", short(q.reset_index(names="share of books below")), 2)
 
 
 def grouped(name, mask, ex, raw, years, hs, extra=None):
@@ -271,6 +320,21 @@ def main():
                        {**{k[:1]: navs[k] for k in plans if k[1] == "."}, "universe": ew, **nifty}.items()})
     yr = 100 * (yr / yr.shift().fillna(pd.Series({c: 1.0 if len(c) == 1 else np.nan for c in yr})) - 1)
     show("Year by year, %", yr.reset_index(names="year"), 1)
+    certainty(S, at, px, group, idx, ew, nifty, 40 if DEMO else 300)
+    # the chosen rule under other habits: fewer reviews, higher costs
+    rows = []
+    for every in (1, 2, 4, 13):
+        for start in sorted({0, every // 2}):
+            sc = np.full(E.shape, np.nan)
+            sc[start::every] = E[start::every]
+            nav, trades = book(sc, at, px, group, 20, 3, .7)
+            rows += [{"book": f"looked at every {every} week(s), starting in week {start}", **r} for r in stats(nav, idx, trades, bench)]
+    global SIDE
+    keep, SIDE = SIDE, 0.0025
+    nav, trades = book(E, at, px, group, 20, 3, .7)
+    SIDE = keep
+    rows += [{"book": "weekly, costs twice as high", **r} for r in stats(nav, idx, trades, bench)]
+    show("Ensemble, 20 names, sold under rank 70, with other habits", pd.DataFrame(rows), 1)
     print(f"book {time.time() - t0:.0f}s", file=sys.stderr)
 
     # ------------------------------------------------------------- 2. what a score has meant
@@ -381,6 +445,22 @@ def main():
     for name, k in cond.items():
         rows += grouped(name, k, exd, rawd, years, (5, 10, 21, 63))
     show("After quarterly results, by the move on the results day and the day after", pd.DataFrame(rows), 2, "Bought at the open two sessions after the results.")
+    rows = []
+    good = {"any stock with results": k0, "move over 1.5": k0 & (ear >= 1.5), "over 1.5, top half": k0 & (ear >= 1.5) & (Ed > .5), "over 1.5, top 30%": k0 & (ear >= 1.5) & (Ed > .7),
+            "over 1.5, bottom half": k0 & (ear >= 1.5) & (Ed <= .5), "over 3, top half": k0 & (ear >= 3) & (Ed > .5), "under -1.5": k0 & (ear <= -1.5)}
+    month = pd.PeriodIndex(idx, freq="M").asi8
+    for name, k in good.items():
+        for h in (10, 21, 42, 63):
+            f_ = fwd[h] if h in fwd else fx.forward_returns(p, h).where(u.notna())
+            x, e = f_.to_numpy() - COST, f_.sub(f_.mean(axis=1), axis=0).to_numpy()
+            for label, (a, z) in PERIODS.items():
+                w = k & ((years >= a) & (years <= z))[:, None] & np.isfinite(x)
+                if w.sum() < 60:
+                    continue
+                v, by = x[w], pd.Series(e[w]).groupby(month[np.nonzero(w)[0]]).mean()  # one number a month: seasons are not independent trades
+                rows.append({"trade": name, "hold": h, "period": label, "trades": int(w.sum()), "avg net %": 100 * v.mean(), "median %": 100 * np.median(v), "profitable %": 100 * (v > 0).mean(),
+                             "worst tenth %": 100 * np.quantile(v, .1), "best tenth %": 100 * np.quantile(v, .9), "excess %": 100 * e[w].mean(), "months": len(by), "t by month": by.mean() / by.std() * len(by) ** .5})
+    show("Results trades after costs", pd.DataFrame(rows), 1)
     rows = []
     for label, (a, z) in PERIODS.items():
         w = ((years >= a) & (years <= z))[:, None] & inside

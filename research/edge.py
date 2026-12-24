@@ -36,6 +36,10 @@ COST = 0.0025
 H = (5, 10, 21, 63)
 STEP = 5  # look at the list once a week
 PERIODS = {"2013-19": ("2013", "2019"), "2020-23": ("2020", "2023"), "2024-26": ("2024", "2026")}
+# Left out of the fitted models. Industries come from today's index lists, so a
+# company without one has since shrunk or gone: a tree model reads that blank as
+# a warning nobody had at the time (the first run of this study did).
+HINDSIGHT = ("industry_mom",)
 CLASSIC = ("mom_risk", "mom_resid", "high_52w", "low_vol", "no_lottery")
 
 
@@ -235,7 +239,7 @@ def main():
     # ------------------------------------------------------------- combined models, walk-forward
     from sklearn.ensemble import HistGradientBoostingRegressor
     from sklearn.linear_model import Ridge
-    names = list(F)
+    names = [k for k in F if k not in HINDSIGHT]
     X = np.stack([F[k].to_numpy(dtype="float32") for k in names], axis=2)  # date x stock x signal
     inU = u.loc[dates].notna().to_numpy()
     scores: dict[tuple, np.ndarray] = {}

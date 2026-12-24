@@ -36,6 +36,8 @@ import httpx
 import numpy as np
 import pandas as pd
 
+from .base import RESULTS_WORDS
+
 log = logging.getLogger(__name__)
 
 HOST = "https://nsearchives.nseindia.com/"
@@ -177,11 +179,14 @@ class EquityArchive:
                 log.warning("unreadable %s: %s", p, e)
         return {"days": {}, "closed": set()}
 
-    def _save(self, year: int, rec: dict):
-        p = self._path(year)
-        tmp = p.with_suffix(f".{os.getpid()}.tmp.gz")  # several studies may read the archive at the same time
+    @staticmethod
+    def _write(rec, p: Path):
+        tmp = p.with_suffix(f".{os.getpid()}.tmp.gz")  # another process may be reading the file right now
         pd.to_pickle(rec, tmp, compression={"method": "gzip", "compresslevel": 4})
         tmp.replace(p)
+
+    def _save(self, year: int, rec: dict):
+        self._write(rec, self._path(year))
 
     @staticmethod
     def _drop_repeats(rec: dict) -> int:
@@ -261,7 +266,8 @@ class EquityArchive:
             for m, df in ex.map(one, todo):
                 if df is not None:
                     have[m] = df
-        pd.to_pickle(have, p, compression="gzip")
+        if todo:
+            self._write(have, p)
         return pd.concat(have.values(), ignore_index=True) if have else pd.DataFrame(columns=["symbol", "isin", "date"])
 
     def _by_period(self, file: str, url: str, fields: list[str], start: date, end: date, freq: str) -> pd.DataFrame:
@@ -292,7 +298,7 @@ class EquityArchive:
                 log.info("NSE session: %s", e)
             with ThreadPoolExecutor(4) as ex:
                 have.update({str(q): df for q, df in zip(todo, ex.map(get, todo)) if df is not None})
-            pd.to_pickle(have, p, compression="gzip")
+            self._write(have, p)
         parts = [df for df in have.values() if len(df)]
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=fields)
 
@@ -312,7 +318,7 @@ class EquityArchive:
         df = self._by_period("meetings_m.pkl.gz", MEETINGS_URL, ["bm_date", "bm_symbol", "bm_purpose", "bm_desc"], start,
                              end or self._today() + timedelta(days=45), "M")
         text = (df["bm_purpose"].fillna("") + " " + df["bm_desc"].fillna("")).str.lower()
-        df = df[text.str.contains(r"financial result|quarterly result|audited result|\bresults\b", regex=True)]
+        df = df[text.str.contains(RESULTS_WORDS, regex=True)]
         out = pd.DataFrame({"date": pd.to_datetime(df["bm_date"], format="%d-%b-%Y", errors="coerce"), "symbol": df["bm_symbol"]})
         return out.dropna().drop_duplicates().sort_values(["date", "symbol"]).reset_index(drop=True)
 
@@ -495,13 +501,14 @@ def panels(long: pd.DataFrame, rename: dict[str, str] | None = None, exclude: se
     return adjust(wide(long, rename, exclude), actions, notes)
 
 
-def history(arc: EquityArchive, start: date, n: int = 300, notes: list | None = None) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
-    """Adjusted panels of every company that was ever among the n most traded,
-    and the point-in-time universe (see liquid_universe)."""
+def history(arc: EquityArchive, start: date, n: int = 300, notes: list | None = None,
+            keep: list[str] | tuple = ()) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
+    """Adjusted panels of every company that was ever among the n most traded
+    (and of those in `keep`), and the point-in-time universe (see liquid_universe)."""
     rename, funds = companies(arc.isins(start))
     raw = wide(arc.long(start), rename, funds)
     u = liquid_universe({**raw, "raw_close": raw["close"]}, n)
-    ever = list(u.columns[u.notna().any()])
+    ever = list(u.columns[u.notna().any() | u.columns.isin(keep)])
     acts = arc.actions(start)
     acts = acts.assign(symbol=[rename.get(s, s) for s in acts["symbol"]])
     return adjust({k: v[ever] for k, v in raw.items()}, acts, notes), u[ever]

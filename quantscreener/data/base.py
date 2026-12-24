@@ -15,6 +15,8 @@ ET = ZoneInfo("America/New_York")
 MARKET_OPEN = time(9, 15)    # NSE (kept for backwards compatibility)
 MARKET_CLOSE = time(15, 30)
 BARS_PER_SESSION_5M = 75
+# a board meeting called to approve the accounts, in the words companies use (lower case)
+RESULTS_WORDS = r"financial result|quarterly result|audited result|\bresults\b"
 
 # NSE trading holidays (equity segment). They follow the festival calendar, so
 # they cannot be computed: update yearly from the NSE circular.
@@ -254,6 +256,14 @@ class MarketDataProvider(Protocol):
 
     def institutional_flows(self) -> dict | None:
         """FII/DII cash market net flows (INR crore)."""
+
+    def company_events(self, days_ahead: int = 60) -> dict:
+        """{"results": {symbol: next results date}, "surveillance": {symbol: measure}} from the exchange."""
+        return {}
+
+    def filings(self, start: date, end: date) -> list[dict] | None:
+        """Company announcements to the exchange, or None when it can't be asked."""
+        return None
 
 
 def normalize_ohlcv(df: pd.DataFrame, tz: ZoneInfo | None = None) -> pd.DataFrame:

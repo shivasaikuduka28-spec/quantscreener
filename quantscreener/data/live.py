@@ -19,17 +19,18 @@ Built to survive a server's life on free data:
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time as _time
 import zlib
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 import pandas as pd
 
-from .base import IST, Quote, normalize_ohlcv
+from .base import IST, RESULTS_WORDS, Quote, normalize_ohlcv
 from .cache import DiskCache, RateGate
 
 log = logging.getLogger(__name__)
@@ -380,6 +381,23 @@ class LiveProvider:
             self._cache.put(key, f)
         return f
 
+    def company_events(self, days_ahead: int = 60) -> dict:
+        """The exchange's own lists for Indian companies: next results dates and
+        stocks under surveillance. A list NSE won't give is left out."""
+        key = ("events", days_ahead)
+        hit = self._cache.get(key, 6 * 3600)
+        if hit is not None or not self._nse:
+            return hit or {}
+        today = datetime.now(IST).date()
+        out = {"results": self._nse.results_dates(today, today + timedelta(days=days_ahead)), "surveillance": self._nse.surveillance()}
+        out = {k: v for k, v in out.items() if v is not None}
+        if out:
+            self._cache.put(key, out)
+        return out
+
+    def filings(self, start: date, end: date) -> list[dict] | None:
+        return self._nse.filings(start, end) if self._nse else None
+
     def status(self) -> dict:
         """Data-source health for the dashboard (no secrets)."""
         out = {"yahoo": {"paused_seconds": round(self._gate.cooling()), "rate_limit_hits": self._gate.penalties,
@@ -486,3 +504,54 @@ class NSEClient:
                     pass
                 out["date"] = row.get("date")
         return out if len(out) > 1 else None
+
+    # ---- company events --------------------------------------------------
+    @staticmethod
+    def _span(a: date, b: date) -> str:
+        return f"index=equities&from_date={a:%d-%m-%Y}&to_date={b:%d-%m-%Y}"
+
+    def results_dates(self, start: date, end: date) -> dict[str, str] | None:
+        """{symbol: ISO date} of the first board meeting in the range that is
+        called to approve financial results."""
+        rows = self._get(f"/api/corporate-board-meetings?{self._span(start, end)}")
+        if not isinstance(rows, list):
+            return None
+        out: dict[str, str] = {}
+        for r in rows:
+            text = f"{r.get('bm_purpose') or ''} {r.get('bm_desc') or ''}".lower()
+            try:
+                d = datetime.strptime(str(r.get("bm_date")), "%d-%b-%Y").date()
+            except ValueError:
+                continue
+            if re.search(RESULTS_WORDS, text) and r.get("bm_symbol") and start <= d <= end:
+                out[r["bm_symbol"]] = min(out.get(r["bm_symbol"], d.isoformat()), d.isoformat())
+        return out
+
+    def surveillance(self) -> dict[str, str] | None:
+        """{symbol: measure} of the stocks NSE has put under surveillance
+        because of unusual price moves or weak fundamentals."""
+        asm, gsm = self._get("/api/reportASM?json=true"), self._get("/api/reportGSM?json=true")
+        if not isinstance(asm, dict) and not isinstance(gsm, list):
+            return None
+        out = {r["symbol"]: str(r.get("survDesc") or "Graded Surveillance Measure") for r in gsm or [] if isinstance(r, dict) and r.get("symbol")}
+        for part in (asm or {}).values():
+            for r in (part or {}).get("data", []) if isinstance(part, dict) else []:
+                if r.get("symbol"):
+                    out[r["symbol"]] = str(r.get("survDesc") or "Additional Surveillance Measure")
+        return out
+
+    def filings(self, start: date, end: date) -> list[dict] | None:
+        """What companies told the exchange: symbol, time (IST), subject, text, link."""
+        rows = self._get(f"/api/corporate-announcements?{self._span(start, end)}")
+        if not isinstance(rows, list):
+            return None
+        out = []
+        for r in rows:
+            try:
+                ts = datetime.strptime(str(r.get("an_dt")), "%d-%b-%Y %H:%M:%S").replace(tzinfo=IST)
+            except ValueError:
+                continue
+            if r.get("symbol"):
+                out.append({"symbol": r["symbol"], "time": ts.isoformat(), "subject": (r.get("desc") or "").strip(),
+                            "text": " ".join((r.get("attchmntText") or "").split())[:600], "link": r.get("attchmntFile")})
+        return out

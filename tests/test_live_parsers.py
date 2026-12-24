@@ -338,3 +338,57 @@ def test_nse_fii_dii(monkeypatch):
         {"category": "FII/FPI **", "date": "02-Dec-2026", "netValue": "-987.6"}])
     f = c.fii_dii()
     assert f == {"date": "02-Dec-2026", "dii_net": 1234.5, "fii_net": -987.6}
+
+
+def test_nse_company_events(monkeypatch):
+    """Results dates come from board-meeting notices (their wording varies, and a
+    fund-raising meeting isn't one); surveillance merges NSE's two lists."""
+    from datetime import date
+    asked = []
+    feeds = {
+        "/api/corporate-board-meetings": [
+            {"bm_symbol": "SBIN", "bm_date": "05-Feb-2027", "bm_purpose": "Board Meeting Intimation",
+             "bm_desc": "STATE BANK OF INDIA has informed the Exchange about Board Meeting to be held on 05-Feb-2027 to inter-alia "
+                        "consider and approve the Unaudited Financial results of the Company for the Quarterly ended December 2026 ."},
+            {"bm_symbol": "SBIN", "bm_date": "30-Jan-2027", "bm_purpose": "Fund Raising", "bm_desc": "To consider raising of funds"},
+            {"bm_symbol": "INFY", "bm_date": "14-Jan-2027", "bm_purpose": "Results", "bm_desc": ""},
+            {"bm_symbol": "INFY", "bm_date": "13-Jan-2027", "bm_purpose": "Financial Results/Dividend", "bm_desc": ""},
+            {"bm_symbol": "OLD", "bm_date": "01-Dec-2026", "bm_purpose": "Results", "bm_desc": ""},
+            {"bm_symbol": "BAD", "bm_date": None, "bm_purpose": "Results", "bm_desc": None}],
+        "/api/reportASM": {"longterm": {"data": [{"symbol": "HIGHFLY", "survDesc": "Long Term ASM - Stage I"}]},
+                           "shortterm": {"data": [{"symbol": "QUICK", "survDesc": None}]}},
+        "/api/reportGSM": [{"symbol": "SHELL", "survDesc": "GSM stage 2"}],
+    }
+
+    def get(path):
+        asked.append(path)
+        return feeds.get(path.split("?")[0])
+    c = NSEClient()
+    monkeypatch.setattr(c, "_get", get)
+    start, end = date(2026, 12, 24), date(2027, 2, 22)
+    assert c.results_dates(start, end) == {"SBIN": "2027-02-05", "INFY": "2027-01-13"}
+    assert "from_date=24-12-2026&to_date=22-02-2027" in asked[0]
+    assert c.surveillance() == {"HIGHFLY": "Long Term ASM - Stage I", "QUICK": "Additional Surveillance Measure", "SHELL": "GSM stage 2"}
+
+    # the provider asks once, and a list NSE refuses is missing, not empty
+    lp = LiveProvider(settings=_NoSettings(), yf_module=_FakeYF(), cache_dir="", nse=c)
+    assert set(lp.company_events()) == {"results", "surveillance"}
+    n = len(asked)
+    assert lp.company_events()["surveillance"]["SHELL"] and len(asked) == n
+    feeds.pop("/api/corporate-board-meetings")
+    fresh = LiveProvider(settings=_NoSettings(), yf_module=_FakeYF(), cache_dir="", nse=c)
+    assert set(fresh.company_events()) == {"surveillance"}
+
+
+def test_nse_filings(monkeypatch):
+    from datetime import date
+    c = NSEClient()
+    monkeypatch.setattr(c, "_get", lambda path: [
+        {"symbol": "IIFL", "an_dt": "23-Dec-2026 23:49:47", "desc": "Press Release", "attchmntFile": "https://nsearchives.nseindia.in/x.pdf",
+         "attchmntText": "IIFL Finance Limited has informed the Exchange\r\nregarding a press release"},
+        {"symbol": None, "an_dt": "23-Dec-2026 23:49:47"}, {"symbol": "X", "an_dt": "soon"}])
+    rows = c.filings(date(2026, 12, 22), date(2026, 12, 23))
+    assert len(rows) == 1 and rows[0]["symbol"] == "IIFL" and rows[0]["time"] == "2026-12-23T23:49:47+05:30"
+    assert rows[0]["text"] == "IIFL Finance Limited has informed the Exchange regarding a press release"
+    monkeypatch.setattr(c, "_get", lambda path: None)
+    assert c.filings(date(2026, 12, 22), date(2026, 12, 23)) is None

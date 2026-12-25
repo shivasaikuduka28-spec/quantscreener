@@ -110,7 +110,9 @@ def test_ranker_runs_once_a_session(tmp_path, monkeypatch):
     late = datetime(2026, 12, 24, 22, 0, tzinfo=IST)
     rec2 = r2.refresh(px, late)
     assert rec2["as_of"] == "2026-12-24"
-    assert r2.refresh(px, datetime(2026, 12, 28, 8, 30, tzinfo=IST))["as_of"] == "2026-12-24"
+    monday = datetime(2026, 12, 28, 8, 30, tzinfo=IST)
+    assert r2.refresh(px, monday)["as_of"] == "2026-12-24" and r2.behind(monday) == 0
+    assert r2.behind(datetime(2026, 12, 30, 18, 0, tzinfo=IST)) == 3 == rk.STALE  # Monday, Tuesday and Wednesday are missing
     # a ranking made by another rule is not served
     monkeypatch.setattr(rk, "VERSION", "next year's rule")
     r3 = rk.Ranker(store, m)

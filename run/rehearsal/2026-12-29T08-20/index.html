@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en" data-static="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuantScreener: India and US market forecasts and equity research</title>
+<link rel="stylesheet" href="static/styles.css">
+<script src="static/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+<header>
+  <h1>QuantScreener</h1>
+  <div class="mkt-switch" id="mkt-switch" role="group" aria-label="Market"></div>
+  <div class="status" id="status">
+    <span class="pill"><span class="dot off" id="mkt-dot"></span><span id="mkt-label">Connecting…</span></span>
+    <span id="src-label"></span>
+    <span id="upd-label"></span>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions">
+    <button id="btn-notify" title="Show desktop notifications for alerts">Enable notifications</button>
+    <button id="btn-test" title="Send a test alert to every configured channel">Test alert</button>
+    <button id="btn-refresh" class="primary">Refresh now</button>
+  </div>
+</header>
+<div class="disclaimer" id="disclaimer">Model output for research and education. Not investment advice.</div>
+<div class="notice" id="notice" role="status" hidden></div>
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-view="nifty" role="tab" id="tab-index">Nifty 50 forecast</button>
+  <button class="tab" data-view="options" role="tab" id="tab-options">Nifty options</button>
+  <button class="tab" data-view="picks" role="tab">Daily picks</button>
+  <button class="tab" data-view="portfolio" role="tab" id="tab-portfolio">Model portfolio</button>
+  <button class="tab" data-view="followup" role="tab">Follow-up</button>
+  <button class="tab" data-view="swing" role="tab" id="tab-swing">Swing trades</button>
+  <button class="tab" data-view="screener" role="tab">Stock screener</button>
+  <button class="tab" data-view="news" role="tab">News</button>
+  <button class="tab" data-view="alerts" role="tab">Alerts</button>
+  <button class="tab" data-view="backtests" role="tab">Backtests &amp; track record</button>
+  <button class="tab" data-view="costs" role="tab">Costs</button>
+</nav>
+<main>
+  <!-- NIFTY -->
+  <section class="view active" id="view-nifty">
+    <div class="grid cols-4">
+      <div class="card">
+        <div class="tile"><div class="label" id="spot-label">Nifty 50</div></div>
+        <div class="hero"><span class="value" id="spot">–</span><span class="delta" id="spot-delta"></span></div>
+        <div class="meta muted" id="spot-meta"></div>
+      </div>
+      <div class="card tile" id="h0"></div>
+      <div class="card tile" id="h1"></div>
+      <div class="card tile" id="h2"></div>
+    </div>
+
+    <div class="card mt">
+      <h2 id="h-intraday">Intraday: last 3 sessions and the next 75 five-minute bars</h2>
+      <p class="sub">Candles are actual prices. The line is the forecast median; shaded bands hold 50% and 90% of forecast outcomes. Updates every refresh.</p>
+      <div class="legend">
+        <span class="key"><i class="candle"></i>Price</span>
+        <span class="key"><i></i>Forecast median</span>
+        <span class="key"><i class="band50"></i>50% band</span>
+        <span class="key"><i class="band90"></i>90% band</span>
+        <span class="readout" id="ro-intraday"></span>
+      </div>
+      <div class="chart" id="chart-intraday"></div>
+    </div>
+
+    <div class="card mt">
+      <h2>Daily: last 180 sessions and the next 10</h2>
+      <p class="sub">Closing-price forecast for each upcoming session, with the same 50% / 90% bands.</p>
+      <div class="legend">
+        <span class="key"><i class="candle"></i>Price</span>
+        <span class="key"><i></i>Forecast median</span>
+        <span class="key"><i class="band50"></i>50% band</span>
+        <span class="key"><i class="band90"></i>90% band</span>
+        <span class="readout" id="ro-daily"></span>
+      </div>
+      <div class="chart" id="chart-daily"></div>
+    </div>
+
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <h2>Daily path</h2>
+        <p class="sub">Forecast close per session. P(up) is the probability the close is above the current spot. A flag marks a scheduled event (a rate decision, an inflation or jobs report, the Budget) that lands before that session's close: the bands do not include its effect, option prices do.</p>
+        <div class="table-wrap"><table id="tbl-path"></table></div>
+      </div>
+      <div class="card">
+        <h2>Model skill (held-out validation)</h2>
+        <p class="sub">"Edge used" is how much of the model's directional view survives validation. 0% means no proven edge, so the forecast is a calibrated range, not a call.</p>
+        <div class="table-wrap"><table id="tbl-skill"></table></div>
+      </div>
+    </div>
+
+    <div class="card mt">
+      <h2>Compared with other forecasts</h2>
+      <p class="sub" id="cmp-sub">Our forecast next to the market's own: the range the options market prices, the Kalshi crowd's odds (US), and a random walk that knows nothing. Each cell shows the median, the 90% range and, where the source takes a view, P(up).</p>
+      <div class="table-wrap"><table id="tbl-cmp"></table></div>
+      <h3 class="mt">How each source has scored</h3>
+      <p class="sub">Every source is logged at each refresh and scored on the actual close, and only on closes that we also forecast within the same hour. A 90% range should hold about 90% of closes. The quantile loss rewards ranges that are tight and still right; lower is better. "Ours better by" is how much lower our loss was on the same closes.</p>
+      <div class="table-wrap"><table id="tbl-cmp-score"></table></div>
+      <p class="sub mt" id="cmp-eq"></p>
+    </div>
+
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <h2>Market cues</h2>
+        <p class="sub" id="cues-sub">Indian indices, VIX and the global markets that lead the open.</p>
+        <div class="table-wrap"><table id="tbl-cues"></table></div>
+        <p class="sub mt" id="flows"></p>
+      </div>
+      <div class="card">
+        <h2>News pulse</h2>
+        <p class="sub" id="sent-sub"></p>
+        <div class="brief" id="brief"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- OPTIONS -->
+  <section class="view" id="view-options">
+    <div class="grid cols-4" id="opt-tiles"></div>
+    <div class="card mt">
+      <h2>Strategies ranked by expected value under the forecast</h2>
+      <p class="sub" id="opt-sub"></p>
+      <div class="table-wrap"><table id="tbl-strats"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>Paper trades of the top-ranked strategy</h2>
+      <p class="sub" id="otr-sum"></p>
+      <div class="table-wrap"><table id="tbl-otrades"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>Backtest on real NSE closing prices</h2>
+      <p class="sub" id="obt-sum"></p>
+      <div class="table-wrap"><table id="tbl-obt"></table></div>
+    </div>
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <h2>Open interest by strike</h2>
+        <div class="legend"><span class="key"><i class="s2" style="height:10px;border-radius:2px"></i>Put OI (support)</span><span class="key"><i style="height:10px;border-radius:2px"></i>Call OI (resistance)</span></div>
+        <div id="oi"></div>
+      </div>
+      <div class="card">
+        <h2>Option chain near the money</h2>
+        <div class="table-wrap"><table id="tbl-chain"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- DAILY PICKS -->
+  <section class="view" id="view-picks">
+    <div class="grid cols-4" id="picks-tiles"></div>
+    <div class="card mt">
+      <h2 id="picks-title">Today's picks</h2>
+      <p class="sub" id="picks-sub"></p>
+      <div class="table-wrap"><table id="tbl-picks"></table></div>
+    </div>
+    <div class="grid cols-2 mt" id="picks-more">
+      <div class="card">
+        <h2>Weakest of the ranking</h2>
+        <p class="sub" id="picks-avoid-sub"></p>
+        <div class="table-wrap"><table id="tbl-avoid"></table></div>
+      </div>
+      <div class="card">
+        <h2>Ranked high, but left out</h2>
+        <p class="sub">Why a stock near the top of the ranking is not on the list.</p>
+        <div class="table-wrap"><table id="tbl-left"></table></div>
+      </div>
+    </div>
+    <div class="card mt" id="picks-pos">
+      <h2>What became of the picks</h2>
+      <p class="sub" id="picks-pos-sub"></p>
+      <div class="table-wrap"><table id="tbl-positions"></table></div>
+    </div>
+    <div class="card mt" id="picks-old" hidden>
+      <h2>Earlier lists, with a target and a stop</h2>
+      <p class="sub" id="picks-hist-sub"></p>
+      <div class="table-wrap"><table id="tbl-picks-hist"></table></div>
+    </div>
+  </section>
+
+  <!-- MODEL PORTFOLIO -->
+  <section class="view" id="view-portfolio">
+    <div class="grid cols-4" id="pf-tiles"></div>
+    <div class="card mt">
+      <h2 id="pf-orders-title">Trades at the next open</h2>
+      <p class="sub" id="pf-orders-sub"></p>
+      <div class="filters">
+        <label class="muted">Work out the shares for <input id="pf-amount" type="number" min="0" step="1000" inputmode="numeric" placeholder="your amount"></label>
+        <span class="muted" id="pf-amount-note">Stays in your browser: it is not sent, saved or published.</span>
+      </div>
+      <div class="table-wrap"><table id="tbl-pf-orders"></table></div>
+      <p class="sub mt" id="pf-passed"></p>
+    </div>
+    <div class="card mt" id="pf-held">
+      <h2>What it holds</h2>
+      <p class="sub" id="pf-held-sub"></p>
+      <div class="table-wrap"><table id="tbl-pf"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>The same rule on past prices, 2016 to 2026</h2>
+      <p class="sub" id="pf-test-sub"></p>
+      <div class="legend"><span class="key"><i></i>This rule</span><span class="key"><i class="s2"></i>Nifty 500</span><span class="key"><i class="s3"></i>Average stock</span><span class="readout" id="ro-pf"></span></div>
+      <div class="chart small" id="chart-pf"></div>
+      <div class="table-wrap mt"><table id="tbl-pf-years"></table></div>
+    </div>
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <h2>Why 20 stocks and not two</h2>
+        <p class="sub" id="pf-few-sub"></p>
+        <div class="table-wrap"><table id="tbl-pf-few"></table></div>
+      </div>
+      <div class="card">
+        <h2>Sold so far</h2>
+        <p class="sub">Every finished trade of the paper portfolio, after costs.</p>
+        <div class="table-wrap"><table id="tbl-pf-trades"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOLLOW-UP -->
+  <section class="view" id="view-followup">
+    <div class="card">
+      <h2>Check a stock you own</h2>
+      <p class="sub">What moved it, where it ranks today, and what the tested rule would do with it. This is worked out in your browser: what you type is not sent, saved or published.</p>
+      <form class="filters" id="own-form" autocomplete="off">
+        <input id="own-sym" list="own-syms" placeholder="Stock, e.g. INFY" required aria-label="Stock symbol">
+        <datalist id="own-syms"></datalist>
+        <label class="muted">Bought on <input id="own-date" type="date" required></label>
+        <input id="own-price" type="number" step="any" min="0" placeholder="Price paid (optional)" aria-label="Price paid">
+        <button class="primary" type="submit">Check</button>
+      </form>
+      <div id="own-out" aria-live="polite"></div>
+    </div>
+    <div class="card mt">
+      <h2>Every signal, and what to do now</h2>
+      <p class="sub" id="fu-sub"></p>
+      <div class="table-wrap"><table id="tbl-followup"></table></div>
+    </div>
+  </section>
+
+  <!-- SWING TRADES -->
+  <section class="view" id="view-swing">
+    <div class="card">
+      <h2>Swing trades: dips in strong stocks</h2>
+      <p class="sub" id="swing-sub"></p>
+      <div class="table-wrap"><table id="tbl-swing"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>How well this works</h2>
+      <div class="report" id="swing-method"></div>
+    </div>
+  </section>
+
+  <!-- SCREENER -->
+  <section class="view" id="view-screener">
+    <div class="card" id="scr-legend">
+      <h2>What the labels mean, and what came after them</h2>
+      <p class="sub" id="scr-legend-sub"></p>
+      <div class="table-wrap"><table id="tbl-labels"></table></div>
+    </div>
+    <div class="card mt">
+      <h2 id="scr-title">Stock screener</h2>
+      <p class="sub" id="scr-sub"></p>
+      <div class="mkt-switch mb" id="scr-seg" role="group" aria-label="Market-cap segment" hidden></div>
+      <div class="filters">
+        <input id="scr-q" placeholder="Search symbol or name" aria-label="Search">
+        <select id="scr-signal" aria-label="Label"><option value="">All labels</option></select>
+        <select id="scr-sector" aria-label="Sector"><option value="">All sectors</option></select>
+      </div>
+      <div class="table-wrap"><table id="tbl-screener"></table></div>
+    </div>
+  </section>
+
+  <!-- NEWS -->
+  <section class="view" id="view-news">
+    <div class="card">
+      <h2 id="news-title">Market news</h2>
+      <p class="sub" id="news-sub"></p>
+      <div id="news-list"></div>
+    </div>
+  </section>
+
+  <!-- ALERTS -->
+  <section class="view" id="view-alerts">
+    <div class="card">
+      <h2>Alerts (all markets)</h2>
+      <p class="sub" id="alert-sub"></p>
+      <div class="table-wrap"><table id="tbl-alerts"></table></div>
+    </div>
+  </section>
+
+  <!-- COSTS -->
+  <section class="view" id="view-costs">
+    <div class="grid cols-4" id="cost-tiles"></div>
+    <div class="card mt">
+      <h2>Spend by service, this month</h2>
+      <p class="sub" id="cost-sub">Everything the product uses, paid and free, in US dollars.</p>
+      <div class="table-wrap"><table id="tbl-cost-svc"></table></div>
+    </div>
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <h2>AI spend by task</h2>
+        <p class="sub">What each kind of LLM call cost this month. Searches are the live web and X lookups the model makes.</p>
+        <div class="table-wrap"><table id="tbl-cost-purpose"></table></div>
+      </div>
+      <div class="card">
+        <h2>AI spend per day, last 14 days</h2>
+        <p class="sub" id="cost-day-sub">UTC days.</p>
+        <div class="table-wrap"><table id="tbl-cost-day"></table></div>
+      </div>
+    </div>
+    <div class="card mt">
+      <h2>How costs are counted</h2>
+      <div class="report" id="cost-method"></div>
+    </div>
+  </section>
+
+  <!-- BACKTESTS -->
+  <section class="view" id="view-backtests">
+    <div class="card">
+      <h2 id="ev-title">What each label went on to do</h2>
+      <p class="sub" id="ev-sub"></p>
+      <div class="table-wrap"><table id="tbl-ev"></table></div>
+      <div class="report" id="ev-note"></div>
+    </div>
+    <div class="card mt" id="ev-tried">
+      <h2>What was tried, and what came of it</h2>
+      <p class="sub">Ideas tested in December 2026 on the same price files, after costs. Most did not survive, including the plan this app used to publish.</p>
+      <div class="table-wrap"><table id="tbl-tried"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>Paper trades of the signals</h2>
+      <p class="sub" id="sig-sum"></p>
+      <div class="table-wrap"><table id="tbl-signals"></table></div>
+    </div>
+    <div class="card mt">
+      <h2 id="bt-title">Nifty 50 walk-forward backtests</h2>
+      <p class="sub">Every prediction comes from a model trained only on earlier data. Compare hit rate with 50% and band coverage with 90%.</p>
+      <div class="table-wrap"><table id="tbl-bt"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>Index forecasts: live track record</h2>
+      <p class="sub">Forecasts this app logged, scored once the outcome was known. It fills in as the app runs.</p>
+      <div class="table-wrap"><table id="tbl-track"></table></div>
+    </div>
+    <div class="card mt">
+      <h2>Simple rules on today's list</h2>
+      <p class="sub">Published rules with nothing fitted to this data: the top fifth of the list by 12-1 momentum, by lowest volatility, or both, in equal amounts, changed monthly, after costs. These use today's index members, so companies that dropped out are missing. That flatters every row, momentum most.<span id="factors-more"></span></p>
+      <div class="table-wrap"><table id="tbl-factors"></table></div>
+    </div>
+  </section>
+</main>
+
+<div class="drawer-bg" id="drawer-bg"></div>
+<aside class="drawer" id="drawer" aria-label="Stock detail">
+  <div style="display:flex;align-items:center;gap:12px">
+    <h2 id="d-title" style="margin:0;font-size:18px"></h2>
+    <div class="spacer"></div>
+    <button id="d-report" class="primary">Write analyst report</button>
+    <button id="d-close">Close</button>
+  </div>
+  <p class="sub" id="d-sub"></p>
+  <div class="grid cols-4" id="d-tiles"></div>
+  <div class="card mt" id="d-look" hidden></div>
+  <div class="card mt">
+    <h2 id="d-chart-title">Price and the likely range for 15 sessions</h2>
+    <div class="legend" id="d-legend"><span class="key"><i class="candle"></i>Price</span><span class="key"><i></i>Forecast median</span><span class="key"><i class="band50"></i>50% band</span><span class="key"><i class="band90"></i>90% band</span><span class="readout" id="ro-stock"></span></div>
+    <div class="chart small" id="chart-stock"></div>
+  </div>
+  <div class="card mt" id="d-events-card"><h2>News and filings</h2><div id="d-events"></div></div>
+  <div class="card mt"><h2>How the fair value is built</h2>
+    <div class="sub">The base comes from earnings and the analysts' consensus, which move slowly. A move the market can't explain is checked against the news: structural damage cuts the value, a temporary hit or noise barely moves it.</div>
+    <div id="d-val" class="report"></div></div>
+  <div class="card mt" id="d-fund-card"><h2>Fundamentals</h2><div class="kv" id="d-fund"></div></div>
+  <div class="card mt" id="d-report-card"><h2>Analyst report</h2><div class="report" id="d-report-body"><span class="muted">Not generated yet.</span></div></div>
+  <div class="card mt" id="d-news-card"><h2>Headlines and how they were scored</h2><div id="d-news"></div></div>
+</aside>
+<div class="toast-wrap" id="toasts" aria-live="polite"></div>
+<script src="static/app.js"></script>
+</body>
+</html>

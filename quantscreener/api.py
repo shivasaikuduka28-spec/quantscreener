@@ -106,6 +106,7 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
                                      "last_error")}
         data = eng.p.status() if hasattr(eng.p, "status") else None
         out.update({"market": d.m.id, "data_mode": eng.p.name, "data": data, "disclaimer": DISCLAIMER,
+                    "ranking": d.ranking_state(),
                     "llm": {"grok": eng.llm.has_grok, "claude": eng.llm.has_claude, "last_error": eng.llm.last_error,
                             "outages": eng.llm.outages()},
                     "channels": eng.notifier.channels, "markets": [x.summary() for x in eng.desks.values()]})

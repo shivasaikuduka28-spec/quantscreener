@@ -466,14 +466,24 @@ function renderCosts(c) {
 }
 
 /* ---------------- AI provider off ---------------- */
-function renderNotice(outages) {
-  const el = $("notice"), o = (outages || [])[0];
-  el.hidden = !o;
-  if (!o) return;
-  const where = { xai: "console.x.ai", anthropic: "console.anthropic.com" }[o.provider] || "the provider's console";
-  const fix = o.status === 402 ? `Add credit at ${where} to turn it back on.` : o.status === 401 ? `Create a new key at ${where} and update the app's secret.` : `Check the account at ${where}.`;
-  el.innerHTML = `<span class="dot warn"></span><b>${esc(o.name)} is off since ${esc(new Date(o.since).toLocaleDateString(MK.locale, { day: "numeric", month: "short" }))}: ${esc(o.reason)}.</b> ` +
-    `Until it is back, news is scored by simple word rules and nothing checks fair values against the news. ${esc(fix)}`;
+/* What isn't working, above everything else: a page that goes quiet must say so. */
+function renderNotice(st) {
+  const out = [], o = (st.llm?.outages || [])[0];
+  if (STATIC && stopped(st)) out.push(`<b>Nothing has been refreshed since ${when(st.updated_at)} ${esc(MK.tz_label)}.</b> The 10-minute refresh seems to have stopped: prices, ranks and signals below are from then.`);
+  if (st.ranking?.stale) out.push(`<b>The ranking is from the close of ${dayOf(st.ranking.as_of)}:</b> newer prices could not be read. Until they can be, there are no new picks.`);
+  if (o) {
+    const where = { xai: "console.x.ai", anthropic: "console.anthropic.com" }[o.provider] || "the provider's console";
+    const fix = o.status === 402 ? `Add credit at ${where} to turn it back on.` : o.status === 401 ? `Create a new key at ${where} and update the app's secret.` : `Check the account at ${where}.`;
+    out.push(`<b>${esc(o.name)} is off since ${esc(new Date(o.since).toLocaleDateString(MK.locale, { day: "numeric", month: "short" }))}: ${esc(o.reason)}.</b> ` +
+      `Until it is back, news is scored by simple word rules and nothing checks fair values against the news. ${esc(fix)}`);
+  }
+  $("notice").hidden = !out.length;
+  $("notice").innerHTML = out.map((t) => `<div>${dot("warn")}${t}</div>`).join("");
+}
+/* The published page is refreshed every 10 minutes in market hours. An hour without one means the job has stopped. */
+function stopped(st, now = Date.now()) {
+  const t = new Date(shift(now / 1000) * 1000), day = t.getUTCDay(), hm = t.toISOString().slice(11, 16); // the exchange's own clock
+  return !!st.updated_at && day > 0 && day < 6 && hm >= MK.open_time && hm < MK.close_time && now - new Date(st.updated_at) > 3600e3;
 }
 
 /* ---------------- Follow-up: every signal, and a stock you own ---------------- */
@@ -1005,7 +1015,7 @@ function renderStatus(st) {
   $("upd-label").textContent = !st.updated_at ? "" : STATIC ? `Updated ${when(st.updated_at)} ${MK.tz_label} · refreshes every 10 min in market hours`
     : `Updated ${when(st.updated_at, false)} ${MK.tz_label}` + (st.next_refresh ? ` · next ${when(st.next_refresh, false)}` : "");
   if (st.disclaimer) $("disclaimer").textContent = st.disclaimer;
-  renderNotice(st.llm?.outages);
+  renderNotice(st);
 }
 
 /* ---------------- market switch ---------------- */

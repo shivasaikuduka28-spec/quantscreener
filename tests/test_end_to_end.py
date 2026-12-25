@@ -108,6 +108,7 @@ def test_news_alerts_status(client):
         assert n["market"] == mid and n["items"]
         st = client.get(f"/api/status?market={mid}").json()
         assert st["status"] == "ok" and st["data_mode"] == "synthetic" and st["market"] == mid
+        assert (st["ranking"]["behind"], st["ranking"]["stale"]) == (0, False) if mid == "IN" else st["ranking"] is None
         assert isinstance(client.get(f"/api/track-record?market={mid}").json(), dict)
         sig = client.get(f"/api/signals?market={mid}").json()  # buy signals become paper trades, at the session's open
         assert sig["summary"]["open"] == len(sig["open"]) and all(o["market"] == mid and o["entry"] > 0 for o in sig["open"])

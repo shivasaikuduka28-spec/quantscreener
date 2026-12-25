@@ -32,7 +32,7 @@ from .benchmarks import IndexBenchmarks
 from .book import Book, log_review, sold_on
 from .equity.review import ValuationReviewer
 from .equity import swing
-from .equity.ranking import RESULTS_HOLD, Ranker
+from .equity.ranking import RESULTS_HOLD, STALE, Ranker
 from .equity.screener import Screener
 from .features import daily_features
 from .llm.client import LLM
@@ -318,6 +318,11 @@ class MarketDesk:
     def swing_setups(self) -> dict:
         return {"market": self.m.id, "currency": self.m.currency, "rated": self.ranker is not None,
                 **(self.state.get("swing") or {"setups": [], "considered": 0, "rules": {}})}
+
+    def ranking_state(self) -> dict | None:
+        """Whether the ranking is up to date, for the page's notice."""
+        behind = self.ranker.behind(self.cal.now()) if self.ranker else None
+        return None if behind is None else {"as_of": self.ranker.last()["as_of"], "behind": behind, "stale": behind >= STALE}
 
     def daily_picks(self) -> dict:
         return {"rated": self.ranker is not None, **self.picks.report(self._bars, self.cal.now(), self._reviews)}

@@ -46,6 +46,7 @@ RESULTS_HOLD = 63       # sessions a results trade lasts
 RESULTS_SESSIONS = 60   # wait until the next results after a set the market disliked
 BIG_MOVE = 1.5          # a results move is big from 1.5 times the stock's usual size
 GIANTS = 100            # among the 100 most traded companies the ranking had next to no edge
+STALE = 3               # sessions a ranking may fall behind before nothing new is bought on it and the page says so
 LABELS = ("Buy list", "Wait", "Hold", "Neutral", "Avoid")
 UNRATED = "Not rated"
 QUANTILES = (.05, .10, .25, .50, .75, .90, .95)  # of the moves in evidence.json
@@ -199,6 +200,14 @@ def describe(p: dict[str, pd.DataFrame], u: pd.DataFrame | None, follow: list[st
     return out
 
 
+def behind(cal, as_of: str, last: date) -> int:
+    """How many finished sessions a ranking hasn't seen, `last` being the latest."""
+    n = 0
+    while last.isoformat() > as_of and n < 99:
+        last, n = cal.previous_trading_day(last), n + 1
+    return n
+
+
 class Ranker:
     """The ranking after the latest finished session: worked out once a session,
     kept in the store, and served from there until the next one."""
@@ -221,6 +230,10 @@ class Ranker:
         if cal.is_trading_day(d) and now >= cal.session_close(d) + timedelta(minutes=20):
             return d
         return cal.previous_trading_day(d)
+
+    def behind(self, now: datetime) -> int | None:
+        have = self.last()
+        return behind(self.m.cal, have["as_of"], self.session(now)) if have else None
 
     def refresh(self, prices: dict[str, pd.DataFrame], now: datetime) -> dict | None:
         want, have = self.session(now), self.last()

@@ -71,6 +71,16 @@ def test_freeze_writes_once_before_the_open_and_pushes(tmp_path):
     assert alerts.picks_alerts({**rec, "rated": False}, M) == []  # nothing to push where nothing passed the tests
 
 
+def test_no_picks_from_an_old_ranking(tmp_path):
+    """If neither NSE's files nor our own prices can be read, the list stops instead of repeating last week's."""
+    dp = DailyPicks(Store(str(tmp_path / "t.db")), M)
+    pre = datetime(2026, 12, 28, 8, 40, tzinfo=NSE.tz)  # Monday after a long weekend: the last session was the 24th
+    screen = {"rows": [_row("A", 95)], "rated": True, "ranking": {"as_of": "2026-12-21"}}  # three sessions behind
+    assert dp.freeze(screen, None, pre, True) is None and dp.days() == []
+    screen["ranking"]["as_of"] = "2026-12-22"  # two: late, but good enough
+    assert dp.freeze(screen, None, pre, True)["ranking_as_of"] == "2026-12-22"
+
+
 def test_a_pick_is_kept_until_a_weekly_review_drops_it(tmp_path):
     """Bought at the open of its day, shown as "still on the list" while it lasts, sold at the open after the review."""
     st = Store(str(tmp_path / "t.db"))

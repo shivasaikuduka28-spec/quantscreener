@@ -141,9 +141,9 @@ class DailyPicks:
         today = now.date()
         if not active or not cal.is_trading_day(today) or not screen or not screen.get("rows"):
             return None
-        d = today.isoformat()
-        if self.get(d) is not None:
-            return None
+        d, as_of = today.isoformat(), (screen.get("ranking") or {}).get("as_of")
+        if self.get(d) is not None or (as_of and rk.behind(cal, as_of, cal.previous_trading_day(today)) >= rk.STALE):
+            return None  # written already, or the ranking is too old to buy on
         rows, left = screen["rows"], []
         since = self.open_since(history, now, reviews) if history else {}
         picks = select(rows, left)
@@ -151,7 +151,7 @@ class DailyPicks:
             p["since"] = since.get(p["symbol"])  # None: new today
         rec = {"date": d, "market": self.m.id, "rule": "ranking", "made_at": now.isoformat(timespec="minutes"),
                "before_open": now < datetime.combine(today, cal.open, cal.tz), "screen_at": screen.get("generated_at"),
-               "ranking_as_of": (screen.get("ranking") or {}).get("as_of"), "rated": bool(screen.get("rated")),
+               "ranking_as_of": as_of, "rated": bool(screen.get("rated")),
                "index": index_view(fc), "picks": picks, "avoid": weakest(rows), "left_out": sorted(left, key=lambda x: -(x["score"] or 0))[:8]}
         self.store.put(self._key(d), rec)
         self.store.put(self._index_key(), ([d] + [x for x in self.days() if x != d])[:KEEP_DAYS])

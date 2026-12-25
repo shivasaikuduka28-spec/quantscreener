@@ -529,15 +529,19 @@ class MarketDesk:
     def closes(self) -> dict:
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
         rows = (self.screener.last or {}).get("rows", [])
-        big = followup.big_days(followup.closes_frame(self.screener._prices), n=12)
-        ev = self._safe(lambda: self.context.events([r["symbol"] for r in rows], self.screener.universe, n=3, around=big)) or {}
+        syms, ctx = [r["symbol"] for r in rows], self.context
+        new = self._safe(lambda: ctx.events(syms, self.screener.universe, n=3)) or {}
+        big = followup.big_days(followup.closes_frame({s: df for s, df in self.screener._prices.items() if s in set(syms)}), n=12)
+        on = self._safe(lambda: ctx.on_big_days(big, self.screener.universe)) or {}
         whole = idx.dropna().to_frame("index").set_axis([ts.date() for ts in idx.dropna().index])
-        said = self._safe(lambda: self.context.market_days(followup.big_days(whole, n=12, least=0.004).get("index", []))) or {}
+        market = self._safe(lambda: ctx.market_days(followup.big_days(whole, n=12, least=0.004).get("index", []))) or {}
         # a sector's story is every member's: told once, and pointed to
-        stories = list({(e["when"], e["title"]): e for xs in ev.values() for e in xs}.values())
+        stories = list({(e["when"], e["title"]): e for xs in [*new.values(), *(x for d in on.values() for x in d.values())] for e in xs}.values())
         at = {(e["when"], e["title"]): i for i, e in enumerate(stories)}
+        ref = lambda xs: [at[(e["when"], e["title"])] for e in xs]
         return {"market": self.m.id, "index_name": self.m.index_name, **followup.closes_payload(self.screener._prices, idx, rows), "stories": stories,
-                "events": {s: [at[(e["when"], e["title"])] for e in xs] for s, xs in ev.items()}, "market_events": said}
+                "events": {s: ref(xs) for s, xs in new.items()}, "on_days": {s: {d: ref(xs) for d, xs in ds.items()} for s, ds in on.items()}, "market_days": market,
+                "news_from": min((x["published"][:10] for x in self._safe(ctx.recent) or []), default=None)}
 
     # options desk: paper-trade the top pick, settle at expiry
     OPTION_ENTRY_AFTER = dtime(10, 0)  # skip the noisy first 45 minutes of the session

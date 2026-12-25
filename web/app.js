@@ -547,26 +547,25 @@ function splitMove(d, sym, day, paid) {
   for (let p = i, q = i + 1; q <= j; q++) {
     if (c[q] == null) continue;
     const r = mv(c, p, q);
-    if (Math.sign(r) === Math.sign(c[j] / c[i] - 1) && Math.abs(r) >= 0.01) days.push({ day: d.dates[q], before: d.dates[p], r, market: mv(d.index, p, q), group: peers(p, q).avg });
+    if (Math.sign(r) === Math.sign(c[j] / c[i] - 1) && Math.abs(r) >= 0.01) days.push({ day: d.dates[q], r, market: mv(d.index, p, q), group: peers(p, q).avg });
     p = q;
   }
   return { sym, from: d.dates[i], to: d.dates[j], price, last: c[j], total, market, group, groupName: d.groups[sym], peers: g.n, own: market == null ? null : total - market - (group || 0),
            days: days.sort((a, b) => Math.abs(b.r) - Math.abs(a.r)).slice(0, 3) };
 }
 const lower = (name) => (/^[A-Z][a-z]/.test(name) ? name[0].toLowerCase() + name.slice(1) : name); // but not "IT Services"
-const storiesOf = (d, sym) => (d.events?.[sym] || []).map((k) => d.stories[k]);
-/* What was reported between the close before a day and the end of that day. */
-const reportedOn = (d, sym, x) => storiesOf(d, sym).filter((e) => e.when.slice(0, 16) > `${x.before}T${MK.close_time}` && e.when.slice(0, 10) <= x.day);
+const stories = (d, refs) => (refs || []).map((k) => d.stories[k]);
+const reportedOn = (d, sym, x) => stories(d, d.on_days?.[sym]?.[x.day]);
 function daysTable(d, m) {
   if (!m.days.length) return "";
   const share = (v) => `<td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td>`;
   return `<h3 class="mt">The days that did most of it, and what was reported</h3><table class="parts days"><thead><tr><th class="l">Day</th><th>${esc(m.sym)}</th><th>${esc(MK.index_name)}</th>` +
     `<th>${m.groupName ? `Other ${esc(lower(m.groupName))}` : "Its industry"}</th></tr></thead><tbody>` +
     m.days.map((x) => {
-      const own = reportedOn(d, m.sym, x).slice(0, 2), all = d.market_events?.[x.day];
+      const own = reportedOn(d, m.sym, x), all = d.market_days?.[x.day];
       const said = [...own, ...(all && Math.abs(x.market || 0) >= 0.005 && Math.sign(x.market) === Math.sign(x.r) ? [all] : [])];
       return `<tr class="day"><td class="l">${dayOf(x.day)}</td>${share(x.r)}${share(x.market)}${share(x.group)}</tr>` +
-        `<tr class="why"><td class="l" colspan="4">${said.length ? events(said, 3) : '<span class="muted">We saw no headline or filing that gives a reason.</span>'}</td></tr>`;
+        `<tr class="why"><td class="l" colspan="4">${said.length ? events(said, 3) : `<span class="muted">${d.news_from && x.day < d.news_from ? `Our stored headlines start on ${dayOf(d.news_from)}.` : "We saw no headline or filing that gives a reason."}</span>`}</td></tr>`;
     }).join("") + "</tbody></table>";
 }
 /* What the tested rule does with a stock that stands here. */
@@ -608,8 +607,8 @@ $("own-form").addEventListener("submit", async (e) => {
     if (m.error) { $("own-out").innerHTML = `<p class="muted">${esc(m.error)}</p>`; return; }
     const sig = (followup?.signals || []).filter((x) => x.symbol === sym && x.action !== "closed").pop();
     const line = (n, v, note = "") => `<tr><td class="l">${n}${note ? ` <span class="muted">${note}</span>` : ""}</td><td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td></tr>`;
-    const told = new Set(m.days.flatMap((x) => reportedOn(d, sym, x).slice(0, 2)));
-    const news = events(storiesOf(d, sym).filter((x) => x.when.slice(0, 10) >= m.from && !told.has(x)), 4);
+    const told = new Set(m.days.flatMap((x) => reportedOn(d, sym, x)));
+    const news = events(stories(d, d.events?.[sym]).filter((x) => x.when.slice(0, 10) >= m.from && !told.has(x)), 4);
     const [why, ...next] = ownText(m, rowOf(sym), sig).map((t) => `<p class="verdict">${t}</p>`);
     $("own-out").innerHTML = why +
       `<table class="parts"><tbody>${line("Market", m.market, esc(MK.index_name))}${line("Industry beyond the market", m.group, m.group == null ? "too few of its peers followed" : `${esc(m.groupName)}, ${m.peers} others`)}` +

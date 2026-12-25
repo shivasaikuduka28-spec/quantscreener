@@ -177,12 +177,10 @@ def test_what_was_reported_on_a_stock_s_big_days(ctx):
     for h, t in enumerate(["SBI names new CFO", "SBI raises Rs 5,000 crore through bonds", "SBI ties up with a fintech", "SBI card fees go up"]):
         headline(ctx, t, hours=20 + h, symbols=["SBIN"])
     big = {"SBIN": [("2026-12-10", "2026-12-11", -1)]}
-    plain, more = (ctx.events(["SBIN"], SECTORS, n=3, around=a)["SBIN"] for a in (None, big))
-    assert not any("pension" in e["title"] for e in plain[:2]) and len(plain) == 3
-    day = [e["title"] for e in more if e["when"][:10] == "2026-12-11"]
-    assert day[0].startswith("PSU bank stocks slump") or day[1].startswith("PSU bank stocks slump")
-    assert not any("gains 2%" in e["title"] for e in more) and more == sorted(more, key=lambda e: e["when"], reverse=True)
-    assert len({e["title"] for e in more}) == len(more)
+    day = [e["title"] for e in ctx.on_big_days(big, SECTORS)["SBIN"]["2026-12-11"]]
+    assert day == ["PSU bank stocks slump 4% after pension ruling", "State Bank of India opens 40 branches"]  # the one with a cause first
+    assert "2026-12-11" not in ctx.on_big_days({"TCS": [("2026-12-10", "2026-12-11", -1)]}, SECTORS).get("TCS", {})
+    assert [e["title"] for e in ctx.on_big_days({"SBIN": [("2026-12-10", "2026-12-11", 1)]}, SECTORS)["SBIN"]["2026-12-11"]][0].startswith("Nifty PSU Bank gains")
     headline(ctx, "Bank Nifty prediction: index crashes 1,000 points this week; check support, resistance levels", hours=1)  # a tip, not news
     assert not any("prediction" in e["title"] for e in ctx.events(["HDFCBANK"], SECTORS).get("HDFCBANK", []))
 
@@ -216,9 +214,9 @@ def test_a_market_report_of_the_evening_before_does_not_explain_a_day(ctx):
     big = {"HDFCBANK": [("2026-12-11", "2026-12-14", -1)]}
     headline(ctx, "Sensex slumps 600 points; bank stocks tumble 3%", hours=3 * 24 + 14)                       # 11 December, 18:40
     headline(ctx, "HDFC Bank Share Price Highlights: HDFC Bank Stock Price History", hours=18, symbols=["HDFCBANK"])
-    assert not [e for e in ctx.events(["HDFCBANK"], SECTORS, n=0, around=big).get("HDFCBANK", [])]
+    assert ctx.on_big_days(big, SECTORS) == {}
     headline(ctx, "Sensex drops 400 points; bank stocks slump 2%", hours=16)
     headline(ctx, "Bank stocks fall 2% after RBI tightens provisioning", hours=20)
     headline(ctx, "Bank stocks sink 2%", hours=17)
-    got = [e["title"] for e in ctx.events(["HDFCBANK"], SECTORS, n=0, around=big)["HDFCBANK"]]
-    assert got == ["Bank stocks sink 2%", "Bank stocks fall 2% after RBI tightens provisioning"]              # newest first; the market report gives way
+    got = [e["title"] for e in ctx.on_big_days(big, SECTORS)["HDFCBANK"]["2026-12-14"]]
+    assert got == ["Bank stocks fall 2% after RBI tightens provisioning", "Bank stocks sink 2%"]              # the cause first; the market report gives way

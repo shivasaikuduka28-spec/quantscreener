@@ -37,7 +37,7 @@ def main(which: str):
         px = {s: to_tz(df, d.cal.tz) for s, df in zip(syms, ex.map(lambda s: d.p.history(d.m.ysym(s), "1d", "3mo"), syms)) if df is not None and len(df)}
     closes = followup.closes_frame(px)
     big = followup.big_days(closes, n=12)
-    ev, groups = ctx.events(syms, sectors, n=3, around=big), followup.groups_of([{"symbol": s, "industry": None, "sector": sectors[s]} for s in syms])
+    on, groups = ctx.on_big_days(big, sectors), followup.groups_of([{"symbol": s, "industry": None, "sector": sectors[s]} for s in syms])
     for g in sorted({g for x in ctx.recent() for g in x["groups"] if which in g.lower()}):
         print(f"\n## Every headline about {g}")
         for x in [x for x in ctx.recent() if g in x["groups"]][:70]:
@@ -49,9 +49,8 @@ def main(which: str):
             a_, b_ = (followup.date.fromisoformat(x) for x in (a, b))
             m, g = followup.index_move(whole["index"], a_, b_), followup.group_move(closes, groups, s, a_, b_)
             print(f"* {b}: {100 * (closes[s][b_] / closes[s][a_] - 1):+.1f}% (market {100 * (m or 0):+.1f}, its kind {100 * (g or 0):+.1f})")
-            for e in ev.get(s, []):
-                if ctx._on(e, a, b):
-                    print(f"  * {e['when'][5:16]} {e['kind']}, {e['source']}: {e['title'][:200]}")
+            for e in on.get(s, {}).get(b, []):
+                print(f"  * {e['when'][5:16]} {e['kind']}, {e['source']}: {e['title'][:200]}")
 
 
 if __name__ == "__main__":

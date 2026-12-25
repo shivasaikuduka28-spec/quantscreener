@@ -240,20 +240,16 @@ class Context:
         return out
 
     # ------------------------------------------------------------ both together
-    def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = 30,
-               around: dict[str, list[tuple[str, str, int]]] | None = None) -> dict[str, list[dict]]:
-        """Per stock, newest first: filings, headlines about the company, clear ones about
-        its sector. `since` limits each stock to what came on or after a date. `around` adds
-        to the newest what may explain each of a stock's big days (followup.big_days)."""
+    def _gather(self, symbols, sectors: dict[str, str], days: int = 30) -> tuple[dict[str, list[dict]], dict[str, list[list[dict]]], dict[tuple, int]]:
+        """(each stock's own filings and headlines, its groups' clear ones by group, good or bad news by headline)."""
         want, members = set(symbols), group_members(sectors) if self.m.id == "IN" else {}
-        groups_of = {s: [g for g, who in members.items() if s in who] for s in symbols}
         oldest = (self.m.cal.now() - timedelta(days=days)).isoformat()
         got: dict[str, list[dict]] = {s: [] for s in symbols}
-        says: dict[tuple, int] = {}  # good or bad news, by headline
+        says: dict[tuple, int] = {}
         for s, fs in (self.filings().get("items") or {}).items():
             if s in want:
-                got[s] += [{"when": f["time"], "kind": "filing", "title": f"{f['subject']}: {f['text']}" if f["text"] and same(f["text"]) != same(f["subject"]) else f["subject"], "link": f.get("link"), "source": "NSE filing"}
-                           for f in fs if f["time"] >= oldest]
+                got[s] += [{"when": f["time"], "kind": "filing", "title": f"{f['subject']}: {f['text']}" if f["text"] and same(f["text"]) != same(f["subject"]) else f["subject"],
+                            "link": f.get("link"), "source": "NSE filing"} for f in fs if f["time"] >= oldest]
         by_group: dict[str, list[dict]] = {}
         for it in self.recent():
             e = {"when": it["published"], "kind": "news", "title": it["title"], "link": it.get("link"), "source": it.get("source"), "sentiment": it.get("sentiment")}
@@ -264,18 +260,33 @@ class Context:
             if it["groups"] and tone(it, group=True) and not TIPS.search(it["title"]):
                 for g in it["groups"]:
                     by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g})
+        return got, {s: [by_group.get(g, []) for g, who in members.items() if s in who] for s in symbols}, says
+
+    def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = 30) -> dict[str, list[dict]]:
+        """Per stock, newest first: filings, headlines about the company, clear ones about
+        its sector. `since` limits each stock to what came on or after a date."""
+        got, sector, _ = self._gather(symbols, sectors, days)
         out = {}
         for s in symbols:
             first = (since or {}).get(s)
-            xs = _once(e for e in got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])[:6]] if not first or e["when"][:10] >= first)
-            # filings and sector news must not be crowded out by a stock with many headlines
-            top = xs[:n] if len(xs) <= n else _mix(xs, n)
-            for a, b, way in (around or {}).get(s, []):
-                day = _once(e for e in got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])] if self._on(e, a, b))
-                fits = sorted((e for e in day if says.get((e["when"], e["title"]), 0) != -way), key=lambda e: -self._explains(e, says.get((e["when"], e["title"]), 0)))
-                top = top + [e for e in fits[:2] if e not in top]
-            if top:
-                out[s] = sorted(top, key=lambda e: e["when"], reverse=True)
+            xs = _once(e for e in got[s] + [e for es in sector[s] for e in es[:6]] if not first or e["when"][:10] >= first)
+            if xs:
+                # filings and sector news must not be crowded out by a stock with many headlines
+                out[s] = xs[:n] if len(xs) <= n else sorted(_mix(xs, n), key=lambda e: e["when"], reverse=True)
+        return out
+
+    def on_big_days(self, big: dict[str, list[tuple[str, str, int]]], sectors: dict[str, str], n: int = 2) -> dict[str, dict[str, list[dict]]]:
+        """{stock: {day: what may explain that day's move}} for each stock's big days (followup.big_days):
+        what names a cause first, and nothing that points the other way."""
+        got, sector, says = self._gather(list(big), sectors)
+        out: dict[str, dict[str, list[dict]]] = {}
+        for s, days in big.items():
+            mine = got[s] + [e for es in sector[s] for e in es]
+            for before, day, way in days:
+                tones = {id(e): says.get((e["when"], e["title"]), 0) for e in mine}
+                fits = [e for e in _once(e for e in mine if self._on(e, before, day)) if tones[id(e)] != -way]
+                if fits:
+                    out.setdefault(s, {})[day] = sorted(fits, key=lambda e: -self._explains(e, tones[id(e)]))[:n]
         return out
 
     def _on(self, e: dict, before: str, day: str) -> bool:

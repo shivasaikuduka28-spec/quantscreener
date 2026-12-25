@@ -83,6 +83,16 @@ def big_days(closes: pd.DataFrame, n: int = 6, look: int = 23, least: float = 0.
     return out
 
 
+def reasons_first(x: dict, big: list[tuple[str, str, int]], on: dict[str, list[dict]], newest: list[dict], n: int = 3) -> list[dict]:
+    """The headlines next to a signal: of the days that moved the stock most the way it went since
+    (`big`, the largest first), then the newest."""
+    way, end = 1 if (x.get("return_pct") or 0) > 0 else -1, x.get("exit_date") or "9999"
+    # a signal of the ranking buys at the day's open, an older one bought at the close
+    days = [d for _, d, w in big if w == way and d <= end and (d > x["entry_date"] or x.get("ranked") and d == x["entry_date"])]
+    told = [on[d][0] for d in days if on.get(d)][:2]
+    return (told + [e for e in newest if e not in told])[:n]
+
+
 def index_move(index: pd.Series, start: date, end: date) -> float | None:
     w = index[(index.index >= start) & (index.index <= end)].dropna()
     return float(w.iloc[-1] / w.iloc[0] - 1) if len(w) >= 2 else None

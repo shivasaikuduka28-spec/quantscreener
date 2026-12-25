@@ -138,3 +138,15 @@ def test_big_days_are_the_largest_moves_of_the_last_month(m):
     assert big["IT0"] == [(days[-4], days[-3], 1), (days[-3], days[-2], -1)]
     assert len(big["BANK0"]) == 2 and all(w == -1 for *_, w in big["BANK0"]) and "IT1" not in big  # never moved 1% in a day
     assert fu.big_days(c.iloc[:1]) == {} and fu.big_days(pd.DataFrame()) == {}
+
+
+def test_a_signal_shows_the_news_of_its_worst_day_first():
+    e = lambda t: {"when": "x", "title": t}
+    big = [("2026-12-15", "2026-12-16", -1), ("2026-12-17", "2026-12-18", 1), ("2026-12-18", "2026-12-21", -1), ("2026-12-10", "2026-12-11", -1)]
+    on = {"2026-12-16": [e("ruling"), e("second report")], "2026-12-18": [e("relief")], "2026-12-11": [e("before the signal")]}
+    new = [e("newest"), e("ruling"), e("older")]
+    titles = lambda **kw: [x["title"] for x in fu.reasons_first({"entry_date": "2026-12-11", "return_pct": -3.0, "ranked": False, **kw}, big, on, new)]
+    assert titles() == ["ruling", "newest", "older"]                                # its worst day, then the newest, each once
+    assert titles(return_pct=2.0) == ["relief", "newest", "ruling"]                 # up since: what lifted it
+    assert titles(ranked=True) == ["ruling", "before the signal", "newest"]         # bought at that day's open, so the day counts
+    assert titles(exit_date="2026-12-15") == ["newest", "ruling", "older"]          # sold before the big days

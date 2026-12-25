@@ -518,8 +518,10 @@ class MarketDesk:
         for x in rep["signals"]:  # what happened since each was bought
             first[x["symbol"]] = min(first.get(x["symbol"], "9999"), x["entry_date"])
         ev = self._safe(lambda: self.context.events(list(first), self.screener.universe, first, n=3)) or {}
+        big = followup.big_days(followup.closes_frame({s: df for s, df in self.screener._prices.items() if s in first}), n=12)
+        on = self._safe(lambda: self.context.on_big_days(big, self.screener.universe)) or {}
         for x in rep["signals"]:
-            x["events"] = ev.get(x["symbol"], [])
+            x["events"] = followup.reasons_first(x, big.get(x["symbol"], []), on.get(x["symbol"], {}), ev.get(x["symbol"], []))
         return rep
 
     def follow_up(self) -> dict:

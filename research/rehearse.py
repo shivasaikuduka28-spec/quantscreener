@@ -7,7 +7,7 @@ channel and no AI key is set, so nothing is sent or charged. Prints what the pag
 would say and whatever went wrong, then the page's data files (tar.xz in base64),
 so that the site can be opened and looked at somewhere else.
 
-    python research/rehearse.py now 2026-12-28T08:20 2026-12-28T10:40
+    python research/rehearse.py now 2026-12-28T0820 2026-12-28T1040   (Indian time)
 """
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ if __name__ == "__main__":
     print(f"\ndatabase: {db.stat().st_size / 1e6:.1f} MB" if db.exists() else "\nno saved database was found: this starts from nothing")
     last = None
     for moment in sys.argv[1:] or ["now"]:
-        last = refresh(moment)
+        last = refresh(re.sub(r"T(\d\d)(\d\d)$", r"T\1:\2", moment))  # RUN.txt can't hold a colon
         describe(last)
         sys.stdout.flush()
     if last is not None and (last / "api").exists():

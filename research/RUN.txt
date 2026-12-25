@@ -1,2 +1,2 @@
 # dress rehearsal before the new version goes live: today, Monday before the open, Monday in the session
-rehearse.py now 2026-12-28T08:20 2026-12-28T10:40
+rehearse.py now 2026-12-28T0820 2026-12-28T1040

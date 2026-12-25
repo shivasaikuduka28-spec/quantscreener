@@ -258,8 +258,10 @@ class Screener:
             mom = 0.5 * _pct_rank(df["ret_250"] - df["ret_20"]) + 0.5 * _pct_rank(df["sma200_dist"])
             df["score_momentum"] = (100 * mom).round(1)
             df["score"] = ((df["score_value"] + df["score_quality"] + df["score_momentum"]) / 3).round(1)
+            df["year_pct"], df["from_high_pct"] = 100 * df["ret_250"], 100 * df["hi52_dist"]
         else:
-            for col, k in (("score", "rank"), ("score_momentum", "momentum"), ("score_steady", "steady"), ("traded", "traded"), ("rsi2", "rsi2")):
+            for col, k in (("score", "rank"), ("score_momentum", "momentum"), ("score_steady", "steady"), ("traded", "traded"), ("rsi2", "rsi2"),
+                           ("year_pct", "year_pct"), ("from_high_pct", "from_high_pct")):
                 df[col] = pd.Series({s: (rows.get(s) or {}).get(k) for s in df.index}, dtype=float)
             for k in ("fell", "results"):
                 df[k] = pd.Series({s: (rows.get(s) or {}).get(k) for s in df.index}, dtype=object)

@@ -12,6 +12,7 @@
   --border: rgba(255, 255, 255, 0.10);
   --series-1: #338ced;   /* forecast / calls */
   --series-2: #e76624;   /* puts / benchmark */
+  --series-3: #00a888;   /* a third line (validated with the two above) */
   --good: #0aac23;
   --good-text: #53c556;
   --critical: #dc3c3d;
@@ -38,7 +39,7 @@ header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; 
 .status { display: flex; gap: 10px; align-items: center; color: var(--text-secondary); font-size: 13px; flex-wrap: wrap; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-primary); font-size: 12px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.dot.good { background: var(--good); } .dot.off { background: var(--axis); } .dot.warn { background: var(--warning); }
+.dot.good { background: var(--good); } .dot.off { background: var(--axis); } .dot.warn { background: var(--warning); } .dot.crit { background: var(--critical); }
 .spacer { flex: 1; }
 .actions { display: flex; gap: 8px; }
 
@@ -54,11 +55,12 @@ section.view.active { display: block; }
 
 .grid { display: grid; gap: 14px; }
 .cols-4 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-.cols-2 { grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
+.cols-2 { grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); align-items: start; }
 .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; min-width: 0; }
 .card h2 { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
 .card .sub { color: var(--text-secondary); font-size: 12px; margin: 0 0 10px; }
 .mt { margin-top: 14px; }
+[hidden] + .mt { margin-top: 0; }
 
 .hero { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
 .hero .value { font-size: 48px; font-weight: 650; line-height: 1.05; }
@@ -81,7 +83,7 @@ section.view.active { display: block; }
 .key i.band50 { height: 10px; background: #1f344b; border-radius: 2px; }
 .key i.band90 { height: 10px; background: #1c242e; border-radius: 2px; border: 1px solid #2a3a4f; }
 .key i.candle { width: 8px; height: 12px; background: linear-gradient(var(--good) 50%, var(--critical) 50%); border-radius: 2px; }
-.key i.s2 { background: var(--series-2); }
+.key i.s2 { background: var(--series-2); } .key i.s3 { background: var(--series-3); }
 .readout { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-primary); }
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -91,8 +93,12 @@ th { color: var(--text-secondary); font-weight: 500; font-size: 12px; cursor: de
 th.sortable { cursor: pointer; }
 td { font-variant-numeric: tabular-nums; }
 td.wrap { white-space: normal; min-width: 110px; }
+th.c { text-align: center; }
+.narrow { display: none; }
+.advice { min-width: 300px; max-width: 560px; font-size: 12px; }
+.small { font-size: 11px; }
 #tbl-screener th, #tbl-screener td { padding: 7px 6px; }
-#tbl-screener th { white-space: normal; vertical-align: bottom; }
+#tbl-screener th { vertical-align: bottom; }
 #tbl-screener .name { display: block; max-width: 140px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
 tbody tr[tabindex] { cursor: pointer; }
 tbody tr:hover { background: var(--surface-2); }
@@ -150,6 +156,9 @@ header button { white-space: nowrap; }
   main { padding: 14px 12px 48px; }
   .hero .value { font-size: 40px; }
   .drawer { padding: 14px 12px 48px; }
+  .wide { display: none; }
+  .narrow { display: block; margin-top: 3px; white-space: normal; }
+  .advice { min-width: 215px; max-width: 320px; }
 }
 /* scheduled events (rate decisions, inflation and jobs reports, the Budget) */
 .tile .ev-line { margin-top: 6px; display: flex; gap: 6px; align-items: baseline; }
@@ -163,6 +172,13 @@ td.cmp .muted { font-size: 11px; }
 
 /* costs: a thin magnitude bar beside each day's figure */
 .cost-bar { display: inline-block; height: 8px; border-radius: 0 4px 4px 0; background: var(--series-1); vertical-align: middle; margin-left: 8px; }
+
+/* news and filings behind a move */
+.events { margin: 4px 0 0; padding-left: 16px; }
+.events li { margin: 2px 0; }
+.events a { color: var(--text-primary); text-decoration-color: var(--axis); }
+.card h3 { font-size: 13px; margin: 0 0 4px; }
+.card h3.mt { margin-top: 14px; }
 
 /* follow-up: what each part of a move was */
 .verdict { font-size: 15px; margin: 4px 0 10px; max-width: 75ch; }

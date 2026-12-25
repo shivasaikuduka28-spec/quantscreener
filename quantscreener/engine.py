@@ -330,9 +330,10 @@ class MarketDesk:
         return {"market": self.m.id, "rated": self.book is not None, **live, "tested": {k: ev.get(k) for k in ("from", "to", "companies", "book", "certainty", "how_many", "largest")} if ev else None}
 
     def evidence(self) -> dict:
-        """The study behind the labels (India), as published with the app."""
+        """The study behind the labels (India), as published with the app; for a
+        market without labels, what the same ranking did there."""
         from .equity import ranking as rk
-        return {"market": self.m.id, **(rk.evidence() if self.ranker else {})}
+        return {"market": self.m.id, **(rk.evidence() if self.ranker else {"us": rk.evidence().get("us")})}
 
     def benchmark_report(self) -> dict:
         return {**self.benchmarks.report(), "equities": self.equity_benchmarks()}
@@ -760,7 +761,7 @@ class MarketDesk:
     # ------------------------------------------------------------------ summary
     def summary(self) -> dict:
         s = self.state
-        return {**self.m.meta(), "open": self.cal.is_open(), "status": s.get("status"),
+        return {**self.m.meta(), "rated": self.ranker is not None, "open": self.cal.is_open(), "status": s.get("status"),
                 "updated_at": s.get("updated_at"), "next_refresh": s.get("next_refresh"),
                 "now": self.cal.now().isoformat(), "last_error": s.get("last_error")}
 

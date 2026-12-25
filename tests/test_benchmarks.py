@@ -146,7 +146,7 @@ def test_labels_are_scored_live_as_they_were_tested():
     assert out["21"]["days"] == 20 and "63" not in out  # the last five have not run their 21 sessions
     up, dn = out["21"]["labels"]["Buy list"], out["21"]["labels"]["Avoid"]
     assert up["n"] == 400 and up["up_pct"] == 100 and up["avg_pct"] == 4.75 and dn["avg_pct"] == -3.25
-    assert up["excess_pct"] == round(4.75 - (20 * 4.75 - 40 * 3.25) / 60, 2) and up["tested_up_pct"] == 55.2
+    assert up["excess_pct"] == round(4.75 - (20 * 4.75 - 40 * 3.25) / 60, 2) and up["tested_up_pct"] == 55.22
     assert bm.label_scorecard({"2026-06-01": {s: {"price": 100, "pred_ret_10d": .1} for s in prices}}, prices) == {}  # from before the labels
 
 

@@ -33,7 +33,7 @@ def test_only_the_buy_list_is_picked_best_first():
     left = []
     got = select(rows, left)
     assert [(p["symbol"], p["kind"]) for p in got] == [("F", "Good results"), ("B", "Buy list"), ("A", "Buy list")]  # fresh results first: they can't wait
-    assert got[0]["win_63"] == 62.5 and got[1]["win_63"] == 59.6 and "2.1 times" in got[0]["why"]  # each kind with its own odds
+    assert got[0]["win_63"] == 62.51 and got[1]["win_63"] == 59.6 and "2.1 times" in got[0]["why"]  # each kind with its own odds
     why = {x["symbol"]: x["why"] for x in left}
     assert "fell 14%" in why["D"] and "surveillance" in why["E"] and "C" not in why
 

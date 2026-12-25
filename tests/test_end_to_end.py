@@ -84,6 +84,7 @@ def test_screener_and_stock(client, mid, n):
     ranked = [r["score"] for r in s["rows"] if r["score"] is not None]
     assert ranked == sorted(ranked, reverse=True) and len(ranked) >= n
     assert top["low_21"] < top["mid_21"] < top["high_21"] and top["low_63"] < top["low_21"] and "target_10d" not in top
+    assert top["year_pct"] is not None and top["from_high_pct"] <= 0  # what the picks say about a stock
     if mid == "IN":  # labels come with what they were worth in the tests
         assert s["rated"] and s["ranking"]["as_of"] and top["signal"] in ("Buy list", "Wait") and top["win_63"] > 50
         assert {r["signal"] for r in s["rows"]} >= {"Buy list", "Hold", "Neutral", "Avoid"} and s["labels"]["all"]["Avoid"]["63"]["excess_pct"] < 0
@@ -126,7 +127,8 @@ def test_portfolio_and_evidence(client):
     assert us == {"market": "US", "rated": False, "tested": None}
     e = client.get("/api/evidence").json()
     assert e["labels"]["63"]["Avoid"]["all"]["excess %"] < 0 and len(e["book"]["curve"]["dates"]) > 100
-    assert client.get("/api/evidence?market=US").json() == {"market": "US"}
+    us = client.get("/api/evidence?market=US").json()  # no labels there: the test that says why
+    assert "labels" not in us and us["us"]["stocks"] == 86 and us["us"]["21/2020-26"]["top_10_excess_pct"] < 0
     sw = client.get("/api/swing").json()
     assert sw["rated"] and sw["tested"]["trades"] > 1000 and all(x["rsi2"] < 10 and x["score"] > 80 for x in sw["setups"])
 

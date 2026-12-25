@@ -8,7 +8,7 @@ let MARKETS = [];
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const C = {
   surface: css("--surface-1"), text: css("--text-secondary"), grid: css("--grid"), axis: css("--axis"),
-  s1: css("--series-1"), s2: css("--series-2"), up: css("--good"), down: css("--critical"),
+  s1: css("--series-1"), s2: css("--series-2"), s3: css("--series-3"), up: css("--good"), down: css("--critical"),
   // Opaque composites of the forecast hue over the surface (≈10% and ≈25% washes).
   // Opaque fills let stacked area series paint a band without double-blending.
   band90: "#1c242e", band50: "#1f344b",
@@ -18,7 +18,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const num = (x) => (x === null || x === undefined || Number.isNaN(Number(x))) ? null : Number(x);
 const fmt = (x, d) => { x = num(x); if (x === null) return "–"; if (d === undefined) d = Math.abs(x) < 1000 ? 2 : 0;
   return x.toLocaleString(MK.locale, { minimumFractionDigits: d, maximumFractionDigits: d }); };
-const pct = (x, d = 2) => { x = num(x); return x === null ? "–" : `${x >= 0 ? "+" : ""}${x.toFixed(d)}%`; };
+const pct = (x, d = 2) => { x = num(x); if (x === null) return "–"; const s = x.toFixed(d); return Number(s) === 0 ? `${s.replace("-", "")}%` : `${x > 0 ? "+" : ""}${s}%`; };
 const pp = (x) => { x = num(x); return x === null ? "–" : `${Math.round(100 * x)}%`; };
 const tnum = (t) => { t = num(t); return t === null ? "–" : `${t > 0 ? "+" : t < 0 ? "−" : ""}${Math.abs(t).toFixed(1)}`; }; // a t-statistic
 const cls = (x) => (num(x) === null ? "muted" : x > 0 ? "up" : x < 0 ? "down" : "muted");
@@ -238,80 +238,191 @@ function renderOptions(o) {
       <td><b>${fmt(r.strike, 0)}</b></td><td>${fmt(r.pe_ltp, 1)}</td><td>${fmt(r.pe_iv, 1)}</td><td>${fmt(r.pe_oi, 0)}</td></tr>`).join("") + "</tbody>";
 }
 
-/* ---------------- Costs ---------------- */
-const usd = (x, d = 2) => (x == null ? "–" : `$${Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`);
-const OUTCOME = { target: ["good", "Target hit"], stop: ["crit", "Stopped out"], time: ["off", "Closed after 10 sessions"],
-  open: ["warn", "Open"], "not entered": ["off", "Not entered"], waiting: ["off", "Not started"], "no data": ["off", "No prices"], error: ["off", "Error"] };
-const outcomeTag = (s) => { const [k, label] = OUTCOME[s] || ["off", s]; return `<span class="tag"><span class="dot ${k === "crit" ? "" : k}" style="${k === "crit" ? "background:var(--critical)" : ""}"></span>${esc(label)}</span>`; };
+/* ---------------- Shared pieces of the stock pages ---------------- */
+const statTile = (label, value, meta = "") => `<div class="card tile"><div class="label">${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
+const small = (html) => `<br><span class="muted small">${html}</span>`;
+const share = (x, d = 0) => (num(x) === null ? "–" : `${fmt(x, d)}%`); // already a percentage
+const dayOf = (iso, opts = { day: "numeric", month: "short" }) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00Z`).toLocaleDateString(MK.locale, { timeZone: "UTC", ...opts }) : "–");
+const longDay = (iso) => dayOf(iso, { weekday: "long", day: "numeric", month: "long" });
+const range = (a, b) => (num(a) === null || num(b) === null ? "–" : `${fmt(a)}–${fmt(b)}`);
+const groupOf = (x) => (x.group && x.group !== x.symbol ? esc(x.group) : '<span class="muted">–</span>'); // a stock of unknown industry is a group of its own
+const plural = (n, one, many = one + "s") => `${fmt(n, 0)} ${Number(n) === 1 ? one : many}`;
+const dot = (k) => `<span class="dot ${k === "crit" ? "crit" : k}"></span>`;
+const dotTag = ([k, label], title = "") => `<span class="tag"${title ? ` title="${esc(title)}"` : ""}>${dot(k)}${esc(label)}</span>`;
+const SEG_LABEL = { large: "Large cap", mid: "Mid cap", small: "Small cap" };
+/* What each label means. What it was worth comes from the study (screen.labels). */
+const LABELS = {
+  "Buy list": ["good", "Top 10% of the ranking, with nothing against buying now"],
+  "Good results": ["good", "The market has just liked its results (1.5 times the usual move or more), and it ranks in the top half"],
+  "Wait": ["warn", "Top 10%, but it has just fallen heavily or the market disliked its last results"],
+  "Hold": ["off", "Top 30%: kept if you own it, not bought new"],
+  "Neutral": ["off", "The middle of the list: no view"],
+  "Avoid": ["crit", "Bottom 30%: the group that lagged most reliably"],
+  "Not rated": ["off", "No ranking that passed our tests covers it"],
+};
+const sigTag = (s) => dotTag([(LABELS[s] || ["off"])[0], String(s ?? "–").replace(/ candidate$/, "")], (LABELS[s] || [])[1] || "");
+/* How far a result could be luck: |t| of 2 happens by chance about once in 20 tries. */
+const sure = (t) => (num(t) === null ? "" : Math.abs(t) >= 3 ? "clear" : Math.abs(t) >= 2 ? "likely real" : "could be luck");
+const CAUTION = { surveillance: "On NSE's surveillance list", damage: "Lasting damage in the news", fall: "Unexplained fall", news: "Bad news" };
+const cautionTags = (r) => (r.cautions || []).map((c) => `<br><span class="tag ev" title="${esc(c.text)}">${dot("warn")}${esc(CAUTION[c.kind] || "Look twice")}</span>`).join("");
+const why0 = (note) => esc(String(note || "").split(/[(.]| on heavy/)[0].trim()); // the short form of a reason to wait
+const eventList = (evs, n = 9) => (evs || []).slice(0, n).map((e) => `<li><span class="muted">${dayOf(e.when)} · ${esc(e.kind === "sector" ? "its sector" : e.kind === "filing" ? "filing" : e.source || "news")}</span> ` +
+  `${e.link ? `<a href="${esc(e.link)}" target="_blank" rel="noopener noreferrer">${esc(e.title)}</a>` : esc(e.title)}</li>`).join("");
+const events = (evs, n) => { const li = eventList(evs, n); return li ? `<ul class="events">${li}</ul>` : ""; };
+const rowOf = (sym) => (screen?.rows || []).find((r) => r.symbol === sym);
+const emptyRow = (text) => `<tbody><tr><td class="l muted wrap">${text}</td></tr></tbody>`;
+const stockCell = (x, extra = "") => `<td class="l"><b>${esc(x.symbol)}</b>${extra}${x.name ? small(esc(x.name)) : ""}</td>`;
+const openRow = (x) => `<tr data-sym="${esc(x.symbol)}" tabindex="0">`;
+const inSegments = (rows, cols, row) => { let last = null; return rows.map((x) => {
+  const g = x.segment && x.segment !== last ? `<tr class="group"><td colspan="${cols}">${SEG_LABEL[x.segment] || esc(x.segment)}</td></tr>` : "";
+  last = x.segment; return g + row(x); }).join(""); };
+// any table row with a stock opens it, links inside the row excepted
+const pick = (e) => (e.target.closest("a, th") ? null : e.target.closest("tr[data-sym]"));
+document.querySelector("main").addEventListener("click", (e) => { const tr = pick(e); if (tr) openStock(tr.dataset.sym); });
+document.querySelector("main").addEventListener("keydown", (e) => { const tr = e.key === "Enter" && pick(e); if (tr) openStock(tr.dataset.sym); });
 
+/* ---------------- Daily picks ---------------- */
+const STATE = { open: ["warn", "Open"], waiting: ["off", "Buys at the open"], sold: ["off", "Sold: fell out of the top 30%"], "no data": ["off", "No prices"], error: ["off", "Error"],
+  "not entered": ["off", "Not entered"], target: ["good", "Target hit"], stop: ["crit", "Stopped out"], time: ["off", "Time was up"] };
+const stateTag = (s) => dotTag(STATE[s] || ["off", s || "–"]);
+let picks = null;
+const usNote = () => `The same ranking was tested on the ${fmt(MK.universe_size, 0)} large US companies we follow and showed no edge: its top tenth did slightly worse than the average stock. ` +
+  "So US stocks are listed with their facts and likely ranges, without a buy label, picks or a model portfolio.";
 function renderPicks(p) {
   if (!p) return;
-  const L = p.latest, S = p.stats, cur = MK.currency_symbol;
-  const t = (label, value, meta = "") => `<div class="card tile"><div class="label">${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
-  const iv = L?.index;
-  $("picks-tiles").innerHTML =
-    t("Picks today", L && p.is_today ? fmt(L.picks.length, 0) : "–", L && p.is_today ? `made ${when(L.made_at)} ${MK.tz_label}${L.before_open ? ", before the open" : ""}` : "today's list is written in the hour before the open") +
-    t(`${esc(MK.index_name)} next session`, iv ? pp(iv.p_up) + " up" : "–", iv ? `median ${fmt(iv.median, 0)}, 90% range ${fmt(iv.low90, 0)}–${fmt(iv.high90, 0)}` : "") +
-    t("Closed picks", S.closed ? `${fmt(S.hit_target, 0)} / ${fmt(S.closed, 0)} hit target` : "–",
-      (S.closed ? `win rate ${pp(S.win_rate)} · average ${pct(S.avg_return_pct, 1)} · ${fmt(S.hit_stop, 0)} stopped, ${fmt(S.timed_out, 0)} timed out` : "none closed yet") +
-      (S.not_entered ? ` · ${fmt(S.not_entered, 0)} not entered (opened past the stop or target)` : "") +
-      Object.entries(S.by_segment || {}).filter(([, v]) => v.closed).map(([k, v]) => `<br>${SEG_LABEL[k]}: ${pp(v.win_rate)} won, average ${pct(v.avg_return_pct, 1)} (${v.closed})`).join("")) +
-    t("Open picks", fmt(S.open, 0), S.open ? `average so far ${pct(S.open_avg_return_pct, 1)}` : "");
-  const R = p.rules;
-  $("picks-title").textContent = L ? `Picks for ${L.date}${p.is_today ? " (today)" : " (latest list)"}` : "Today's picks";
-  $("picks-sub").innerHTML = `${R.per_segment ? `Up to ${R.per_segment} each of the large-, mid- and small-cap` : `Up to ${R.max_picks} of the screener's`} buy candidates with a reward/risk of at least ${R.min_reward_risk} and no results due within ${R.hold_sessions} sessions, best score first. ` +
-    `Buy inside the entry zone, then exit at the target or the stop, or after ${R.hold_sessions} sessions. ` +
-    (iv?.headline ? `<br>${esc(iv.headline)}` : "") + ` <span class="muted">Model output, not investment advice.</span>`;
-  const head = `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th>Score</th><th>Price at pick</th><th>Buy zone</th><th>Target</th><th>Stop</th><th>R/R</th><th>Fair value</th><th class="l">Why</th><th class="l">Now</th><th>Return</th></tr></thead>`;
-  const row = (x, date) => `<tr data-sym="${esc(x.symbol)}" tabindex="0" style="cursor:pointer">
-      <td class="l">${date ? `<span class="muted">${esc(date)}</span> ` : ""}<b>${esc(x.symbol)}</b><br><span class="muted" style="font-size:11px">${esc(x.name || "")}</span></td>
-      <td class="l">${sigTag(x.signal, true)}</td><td>${fmt(x.score, 1)}</td><td>${fmt(x.price)}</td>
-      <td>${fmt(x.entry_low)}–${fmt(x.entry_high)}</td><td>${fmt(x.target)}</td><td>${fmt(x.stop)}</td><td>${fmt(x.reward_risk, 2)}</td>
-      <td>${fmt(x.fair_value)} <span class="${cls(x.upside_pct)}" style="font-size:11px">${pct(x.upside_pct, 0)}</span></td>
-      <td class="l" style="max-width:280px;white-space:normal;font-size:12px">${esc(x.why)}</td>
-      <td class="l">${outcomeTag(x.status)}${x.exit_date && x.status !== "open" ? `<br><span class="muted" style="font-size:11px">${esc(x.exit_date)}${x.note ? ", " + esc(x.note) : ""}</span>` : ""}</td>
-      <td class="${cls(x.return_pct)}">${x.return_pct != null ? pct(x.return_pct, 1) : "–"}</td></tr>`;
-  const grouped = (picks, date) => { let last = null; return picks.map((x) => {
-    const g = x.segment && x.segment !== last ? `<tr class="group"><td colspan="12">${SEG_LABEL[x.segment] || esc(x.segment)}</td></tr>` : "";
-    last = x.segment; return g + row(x, date); }).join(""); };
-  $("tbl-picks").innerHTML = L && L.picks.length ? head + "<tbody>" + grouped(L.picks) + "</tbody>"
-    : `<tbody><tr><td class="l muted">${L ? "No stock passed the bar on this day. Sitting out is a pick too." : `No list yet. The first one is written in the hour before the next ${esc(MK.name)} open.`}</td></tr></tbody>`;
-  const hist = (p.history || []).flatMap((d) => d.picks.map((x) => row(x, d.date)));
-  $("tbl-picks-hist").innerHTML = hist.length ? head + "<tbody>" + hist.join("") + "</tbody>" : `<tbody><tr><td class="l muted">No earlier lists yet.</td></tr></tbody>`;
-}
-for (const id of ["tbl-picks", "tbl-picks-hist"]) {
-  $(id).addEventListener("click", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr) openStock(tr.dataset.sym); });
-  $(id).addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr && e.key === "Enter") openStock(tr.dataset.sym); });
+  picks = p;
+  const L = p.latest, S = p.stats || {}, R = p.rules, iv = L?.index, ranked = L?.rule === "ranking", list = ranked ? L.picks : [];
+  const fresh = list.filter((x) => !x.since).length;
+  $("picks-more").hidden = !ranked; $("picks-pos").hidden = !p.rated;
+  $("picks-tiles").innerHTML = !p.rated ? "" :
+    statTile("On the list", ranked ? fmt(list.length, 0) : "–", ranked ? `${fresh} new, ${list.length - fresh} still on it from earlier lists<br>written ${when(L.made_at)} ${MK.tz_label}${L.before_open ? ", before the open" : ""}` : "the first list by the new ranking comes in the hour before the next open") +
+    statTile(`${esc(MK.index_name)} next session`, iv ? pp(iv.p_up) + " up" : "–", iv ? `median ${fmt(iv.median, 0)}, 90% range ${fmt(iv.low90, 0)}–${fmt(iv.high90, 0)}` : "") +
+    statTile("Open positions", fmt(S.open || 0, 0), S.open ? `average so far ${pct(S.open_avg_pct, 1)} after costs${S.open_beat_index_pct != null ? ` · ${fmt(S.open * S.open_beat_index_pct / 100, 0)} of ${fmt(S.open, 0)} ahead of the ${esc(MK.index_name)}` : ""}` : "none yet") +
+    statTile("Made money after a month", S.day_21?.n ? share(S.day_21.won_pct) : "–", S.day_21?.n ? `${plural(S.day_21.n, "pick")} that old, average ${pct(S.day_21.avg_pct, 1)}. In the tests: 55%` : "no pick is a month old yet. In the tests: 55%");
+  $("picks-title").textContent = !p.rated ? "No picks for US stocks" : ranked ? `Picks for ${longDay(L.date)}${p.is_today ? " (today)" : " (latest list)"}` : "Picks";
+  $("picks-sub").innerHTML = !p.rated ? usNote() :
+    `The best of the buy list, up to ${R.per_segment || R.max_picks} each of large, mid and small caps, no more than ${R.max_per_industry} from one industry, and none with a caution against it. ` +
+    `Buy at that day's open; keep it until a weekly review finds it outside the top ${100 - R.sell_under}% of the ranking (typically four to five months in the tests). There is no price target and no stop: over 13 years, a target and stop a few percent away earned nothing after costs. ` +
+    `<b>These are odds, not promises:</b> more than 4 in 10 such stocks lost money over the following month. <span class="muted">Model output, not investment advice.</span>`;
+  $("tbl-picks").innerHTML = !p.rated ? emptyRow("The screener still shows every US stock with its valuation, results date and likely range.") :
+    !list.length ? emptyRow(ranked ? "No stock passed on this day. Sitting out is a decision too." : `The first list made by the new ranking is written in the hour before the next ${esc(MK.exchange)} open.`) :
+    `<thead><tr><th class="l">Stock</th><th>Rank</th><th>Price</th><th class="l">On the list</th><th>Made money in the tests<br>1 month / 3 months</th><th>Likely range<br>in 1 month</th><th>Likely range<br>in 3 months</th><th class="l">Why</th><th>So far</th></tr></thead><tbody>` +
+    inSegments(list, 9, (x) => `${openRow(x)}${stockCell(x)}<td><b>${fmt(x.score, 0)}</b></td><td>${fmt(x.price)}</td>
+      <td class="l">${x.since ? `since ${dayOf(x.since)}` : dotTag(["good", "New"])}${x.kind === "Good results" ? small("good results: sold after 63 sessions") : ""}</td>
+      <td>${share(x.win_21)} / ${share(x.win_63)}${x.giant ? small("one of the 100 most traded") : ""}</td><td>${range(x.low_21, x.high_21)}</td><td>${range(x.low_63, x.high_63)}</td>
+      <td class="l wrap small" style="min-width:220px">${esc(x.why)}</td><td>${x.return_pct == null ? '<span class="muted">–</span>' : `<span class="${cls(x.return_pct)}">${pct(x.return_pct, 1)}</span>`}</td></tr>`) + "</tbody>";
+  if (ranked) {
+    const av = screen?.labels?.all?.Avoid?.["63"];
+    $("picks-avoid-sub").textContent = `The bottom of each segment. In the tests the lowest 30% lagged the average stock by ${fmt(Math.abs(av?.excess_pct ?? 1.8), 1)}% over three months, the most reliable thing the ranking says. If you own one, look at it again.`;
+    $("tbl-avoid").innerHTML = (L.avoid || []).length ? `<thead><tr><th class="l">Stock</th><th>Rank</th><th>Price</th><th>Past year</th><th>From 52-week high</th></tr></thead><tbody>` +
+      inSegments(L.avoid, 5, (x) => `${openRow(x)}${stockCell(x)}<td>${fmt(x.score, 0)}</td><td>${fmt(x.price)}</td><td class="${cls(x.year_pct)}">${pct(x.year_pct, 0)}</td><td>${pct(x.from_high_pct, 0)}</td></tr>`) + "</tbody>" : emptyRow("None.");
+    $("tbl-left").innerHTML = (L.left_out || []).length ? `<thead><tr><th class="l">Stock</th><th>Rank</th><th class="l">Why not</th></tr></thead><tbody>` +
+      L.left_out.map((x) => `${openRow(x)}<td class="l"><b>${esc(x.symbol)}</b></td><td>${fmt(x.score, 0)}</td><td class="l wrap small">${esc(x.why)}</td></tr>`).join("") + "</tbody>" : emptyRow("Nothing was left out.");
+  }
+  const P = p.positions || [];
+  $("picks-pos-sub").textContent = `Each stock counts once, from the first list it was on until the rule sells it, after ${fmt(0.25, 2)}% costs. Next to it: the ${MK.index_name} over the same days. The next weekly review is after the close on ${longDay(p.next_review)}.` +
+    (S.closed ? ` ${plural(S.closed, "position")} closed: ${share(S.closed_won_pct)} made money, average ${pct(S.closed_avg_pct, 1)}.` : "");
+  $("tbl-positions").innerHTML = P.length ? `<thead><tr><th class="l">Stock</th><th class="l">First on the list</th><th>Bought at</th><th>Now or sold at</th><th>Return</th><th>${esc(MK.index_name)}</th><th>Sessions</th><th class="l">State</th></tr></thead><tbody>` +
+    P.map((x) => `${openRow(x)}${stockCell(x)}<td class="l">${dayOf(x.date)}${x.kind === "Good results" ? small("good results") : ""}</td><td>${fmt(x.entry)}</td><td>${fmt(x.exit)}${x.exit_date ? small(dayOf(x.exit_date)) : ""}</td>
+      <td class="${cls(x.return_pct)}"><b>${pct(x.return_pct, 1)}</b></td><td class="${cls(x.index_pct)}">${pct(x.index_pct, 1)}</td><td>${fmt(x.sessions, 0)}</td><td class="l">${stateTag(x.status)}</td></tr>`).join("") + "</tbody>"
+    : emptyRow("No positions yet: the first list opens them.");
+  // lists from before the ranking came with a target and a stop
+  const old = [...(L && !ranked ? [L] : []), ...(p.history || [])].flatMap((d) => d.picks.map((x) => ({ ...x, list: d.date }))), O = p.old_stats;
+  $("picks-old").hidden = !old.length;
+  if (old.length) {
+    $("picks-hist-sub").textContent = `${plural(O?.picks ?? old.length, "pick")} made before the ranking, each with a target, a stop and a limit of 10 sessions. ` +
+      (O?.closed ? `${O.closed} closed: ${share(O.won_pct)} made money, average ${pct(O.avg_pct, 1)}; ${O.hit_target} hit the target, ${O.hit_stop} the stop. ` : "") +
+      "Over 13 years of prices that plan earned nothing after costs, so it was dropped. These lists are followed to their end and counted apart.";
+    $("tbl-picks-hist").innerHTML = `<thead><tr><th class="l">Stock</th><th class="l">List of</th><th>Price then</th><th>Target</th><th>Stop</th><th>Return</th><th class="l">Outcome</th></tr></thead><tbody>` +
+      old.map((x) => `${openRow(x)}${stockCell(x)}<td class="l">${dayOf(x.list)}</td><td>${fmt(x.price)}</td><td>${fmt(x.target)}</td><td>${fmt(x.stop)}</td><td class="${cls(x.return_pct)}">${pct(x.return_pct, 1)}</td>
+        <td class="l">${stateTag(x.status)}${x.note ? small(esc(x.note)) : ""}</td></tr>`).join("") + "</tbody>";
+  }
 }
 
+/* ---------------- Model portfolio ---------------- */
+let pf = null, pfChart = null;
+const CURVES = [["book", C.s1], ["Nifty 500", C.s2], ["average stock", C.s3]];
+function renderPortfolio(p) {
+  if (p) pf = p;
+  if (!pf?.rated) return;
+  const S = pf.stats, O = pf.orders, R = pf.rule, H = pf.holdings || [], T = pf.tested || {}, B = T.book || {}, live = pf.curve, last = (k) => { const v = live?.[k]; return v?.length && v[v.length - 1] != null ? v[v.length - 1] - 100 : null; };
+  const pending = new Set(O?.pending || []), due = O && pending.size > 0;
+  $("pf-tiles").innerHTML = statTile("Paper portfolio", S?.since ? pct(S.return_pct, 1) : "Not started", S?.since ? `since ${dayOf(S.since, { day: "numeric", month: "short", year: "numeric" })}, after costs<br>Nifty 500 ${pct(last("Nifty 500"), 1)} · Nifty 50 ${pct(last("Nifty 50"), 1)}` :
+      O ? `it buys at the open on ${longDay(O.for)}` : "it starts with the first weekly review") +
+    statTile("Worst fall so far", S?.since ? pct(S.worst_fall_pct, 1) : "–", `in the tests it once fell ${fmt(Math.abs(B.worst_fall_pct), 0)}%; expect that to happen again`) +
+    statTile("Holds", plural(H.length, "stock"), S ? `${share(S.cash_pct)} in cash${S.trades ? ` · ${plural(S.trades, "trade")} finished, ${share(S.won_pct)} made money` : ""}` : "") +
+    statTile("Next review", dayOf(pf.next_review, { weekday: "short", day: "numeric", month: "short" }), "after that day's close; trades follow at the next open");
+  // trades of the last review
+  const amount = Number($("pf-amount").value) || 0, room = amount / R.names;
+  const shares = (sym, price) => (!amount || !num(price) ? "" : Math.floor(room / price));
+  $("pf-orders-title").textContent = due ? `Trades at the open on ${longDay(O.for)}` : O ? `Last trades, at the open on ${longDay(O.for)}` : "Trades at the next open";
+  $("pf-orders-sub").innerHTML = `The rule: once a week, after the last close, sell what ranks under ${R.sell_under} and refill to ${R.names} stocks from the top of the buy list, equal money in each, at most ${R.per_industry} from one industry. ` +
+    (O ? `Decided on the close of ${dayOf(O.as_of)} (prices from ${esc(O.source || "our feed")}) and written down ${when(O.made_at)} ${MK.tz_label}, before the trades: ${plural(O.buy.length, "stock")} to buy, ${O.sell.length} to sell.` : "The first review comes with the next refresh.") +
+    ` <span class="muted">Paper money: no real orders are placed.</span>`;
+  const line = (x, what) => { const r = rowOf(x.symbol) || {}, n = what === "Buy" ? shares(x.symbol, r.price) : ""; return `${openRow(x)}<td class="l">${dotTag([what === "Buy" ? "good" : "crit", what])}</td>${stockCell({ ...x, name: r.name })}<td>${fmt(x.rank, 0)}</td>
+    <td class="l wrap">${groupOf(x)}</td><td>${fmt(r.price)}</td><td>${what === "Buy" ? share(100 / R.names) : "all of it"}</td><td>${n === "" ? "–" : n ? `<b>${fmt(n, 0)}</b> ${small(money(n * r.price))}` : `<span class="muted">one costs more than ${money(room)}</span>`}</td>
+    <td class="l">${pending.has(x.symbol) ? "at the open" : x.filled || what === "Sell" ? "done" : "not filled"}</td></tr>`; };
+  $("tbl-pf-orders").innerHTML = O && (O.buy.length || O.sell.length) ? `<thead><tr><th class="l">Do</th><th class="l">Stock</th><th>Rank</th><th class="l">Industry</th><th>Last price</th><th>Part of the money</th><th>${amount ? `Shares for ${money(amount)}` : "Shares"}</th><th class="l">State</th></tr></thead><tbody>` +
+    O.sell.map((x) => line(x, "Sell")).join("") + O.buy.map((x) => line(x, "Buy")).join("") + "</tbody>" : emptyRow(O ? "Nothing to trade: everything it holds still ranks high enough." : "No review yet.");
+  const spent = amount && O ? O.buy.reduce((a, x) => { const r = rowOf(x.symbol); return a + (r?.price ? Math.floor(room / r.price) * r.price : 0); }, 0) : 0;
+  $("pf-amount-note").textContent = amount && O?.buy.length ? `${money(room)} a stock. Whole shares of this week's purchases come to ${money(spent)}.${amount < 200000 && MK.id === "IN" ? " With a small amount, brokers' fixed charges take a bigger bite than the 0.25% counted here." : ""}` : "Stays in your browser: it is not sent, saved or published.";
+  $("pf-passed").innerHTML = O?.passed_over?.length ? `<b>Ranked high enough but passed over:</b> ${O.passed_over.slice(0, 8).map((x) => `${esc(x.symbol)} (${fmt(x.rank, 0)}): ${why0(x.why)}`).join(" · ")}` : "";
+  $("pf-held").hidden = !H.length;
+  $("pf-held-sub").textContent = `A stock is kept however it moves until a weekly review finds it under rank ${R.sell_under}. Losing positions are part of it: in the tests ${fmt(100 - B.profitable_pct, 0)}% of the trades lost money, ${fmt(Math.abs(B.avg_loss_pct), 0)}% on average, against ${fmt(B.avg_win_pct, 0)}% gained on the winners.`;
+  $("tbl-pf").innerHTML = `<thead><tr><th class="l">Stock</th><th class="l">Industry</th><th class="l">Bought</th><th>At</th><th>Now</th><th>Return</th><th>Rank now</th><th>Weight</th><th class="l">Plan</th></tr></thead><tbody>` +
+    H.map((h) => `${openRow(h)}${stockCell(h)}<td class="l wrap">${groupOf(h)}</td><td class="l">${dayOf(h.entry_date)}</td><td>${fmt(h.entry)}</td><td>${fmt(h.price)}</td><td class="${cls(h.return_pct)}"><b>${pct(h.return_pct, 1)}</b></td>
+      <td>${fmt(h.rank, 0)}</td><td>${share(h.weight_pct, 1)}</td><td class="l wrap">${esc(h.plan)}</td></tr>`).join("") + "</tbody>";
+  $("tbl-pf-trades").innerHTML = (pf.trades || []).length ? `<thead><tr><th class="l">Stock</th><th class="l">Bought</th><th class="l">Sold</th><th>Sessions</th><th>Return</th></tr></thead><tbody>` +
+    pf.trades.map((t) => `${openRow(t)}<td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${dayOf(t.entry_date)}</td><td class="l">${dayOf(t.exit_date)}${t.rank != null ? small(`rank ${fmt(t.rank, 0)}`) : ""}</td><td>${fmt(t.sessions, 0)}</td><td class="${cls(t.return_pct)}">${pct(t.return_pct, 1)}</td></tr>`).join("") + "</tbody>"
+    : emptyRow("Nothing has been sold yet.");
+  if (B.curve) renderTested(T, B);
+}
+function renderTested(T, B) {
+  const n5 = B.others["Nifty 500"], late = T.certainty?.["2024-26"]?.nifty_500 || {}, per = B.periods?.book || {}, per5 = B.periods?.["Nifty 500"] || {}, y25 = B.years.find((y) => y.year === 2025), G = B.largest_only || {};
+  const three = (o) => ["2016-19", "2020-23", "2024-26"].map((k) => fmt(o[k]?.a_year_pct, 0)).join(", ");
+  $("pf-test-sub").innerHTML = `${fmt(T.companies, 0)} companies from NSE's own files, those that later collapsed or were delisted included, after ${fmt(T.cost_pct ?? 0.25, 2)}% costs a round trip: <b>${fmt(B.a_year_pct, 1)}% a year against ${fmt(n5.a_year_pct, 1)}% for the Nifty 500</b> with dividends. ` +
+    `<b>Expect less than that.</b> Much of it came from 2020–23, when small and mid caps soared: in 2016–19, 2020–23 and 2024–26 the rule made ${three(per)}% a year and the index ${three(per5)}%. ` +
+    `It once fell ${fmt(Math.abs(B.worst_fall_pct), 0)}%, and in 2025 it lost ${fmt(Math.abs(y25?.book), 1)}% while the index gained ${fmt(y25?.["Nifty 500"], 1)}%. ` +
+    `In 2024–26, the years kept aside to confirm it, it stayed ahead, but over so short a time that could still be luck (t ${fmt(late.t, 1)}; 2 or more would be convincing). ` +
+    `Limited to the 100 most traded companies, the big banks, Reliance and TCS among them, it made ${three(G)}%: about what the index made.`;
+  if (!pfChart) {
+    const c = LC.createChart($("chart-pf"), { autoSize: true, layout: { background: { type: "solid", color: C.surface }, textColor: C.text }, grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
+      rightPriceScale: { borderColor: C.axis, mode: LC.PriceScaleMode.Logarithmic }, timeScale: { borderColor: C.axis }, crosshair: { mode: LC.CrosshairMode.Magnet }, localization: { priceFormatter: (v) => fmt(v, 0) } });
+    pfChart = { chart: c, lines: CURVES.map(([k, color]) => [k, c.addLineSeries({ color, lineWidth: 2, priceLineVisible: false, lastValueVisible: true })]) };
+    c.subscribeCrosshairMove((p) => { const v = pfChart.lines.map(([k, s]) => [k, p.seriesData?.get(s)?.value]);
+      $("ro-pf").textContent = p.time && v[0][1] != null ? `${dayOf(p.time, { month: "short", year: "numeric" })}: ${v.map(([k, x]) => `${k === "book" ? "rule" : k} ${fmt(x, 0)}`).join(" · ")}` : "100 at the end of 2015, log scale"; });
+  }
+  $("ro-pf").textContent = "100 at the end of 2015, log scale";
+  for (const [k, s] of pfChart.lines) s.setData([{ time: "2015-12-31", value: 100 }, ...B.curve.dates.map((d, i) => ({ time: d, value: B.curve[k][i] })).filter((x) => x.value != null)]);
+  fitOnce(pfChart, $("chart-pf"));
+  const cell = (x) => `<td class="${cls(x)}">${pct(x, 1)}</td>`;
+  $("tbl-pf-years").innerHTML = `<thead><tr><th class="l">Year</th><th>This rule</th><th>Nifty 500</th><th>Nifty 50</th><th>Average stock</th></tr></thead><tbody>` +
+    B.years.slice().reverse().map((y) => `<tr><td class="l">${y.year}</td><td class="${cls(y.book)}"><b>${pct(y.book, 1)}</b></td>${cell(y["Nifty 500"])}${cell(y["Nifty 50"])}${cell(y["average stock"])}</tr>`).join("") + "</tbody>";
+  const F = T.how_many || [], one = F[0] || {}, two = F[1] || {};
+  $("pf-few-sub").textContent = `What came of holding a few stocks from the buy list, picked at random, for three months. The average gain is the same about ${fmt(one["average %"], 0)}% however many you hold. What changes is how much is left to luck: with one or two stocks, beating the index was close to a coin toss (${fmt(one["beat the Nifty 500 %"], 0)}% and ${fmt(two["beat the Nifty 500 %"], 0)}%).`;
+  $("tbl-pf-few").innerHTML = `<thead><tr><th class="l">Stocks held</th><th>Made money</th><th>Beat the Nifty 500</th><th>Lost over 10%</th><th>1 time in 100, lost</th></tr></thead><tbody>` +
+    F.map((x) => `<tr><td class="l"><b>${fmt(x["stocks held"], 0)}</b></td><td>${share(x["made money %"])}</td><td>${share(x["beat the Nifty 500 %"])}</td><td>${share(x["lost over 10% in"])}</td><td>${fmt(Math.abs(x["worst hundredth: at best %"]), 0)}% or more</td></tr>`).join("") + "</tbody>";
+}
+$("pf-amount").addEventListener("input", () => renderPortfolio());
+
+/* ---------------- Swing trades: dips in strong stocks ---------------- */
 function renderSwing(s) {
-  if (!s) return;
-  const R = s.rules || {}, rows = s.setups || [];
-  $("swing-sub").innerHTML = rows.length
-    ? `${rows.length} of the ${fmt(s.considered, 0)} stocks with every strong signal also swing enough to trade. Put a buy order at the dip level, sell at the rebound level, and keep the stop. ` +
-      `<b>In buy zone</b> means the price is at the dip level now. Updated ${when(s.generated_at)} ${MK.tz_label}. <span class="muted">Model output, not investment advice.</span>`
-    : `No stock has every strong signal and a reliable swing right now${s.considered ? ` (${fmt(s.considered, 0)} had the signals; none swung reliably enough)` : ""}. This list fills when both line up.`;
-  const head = `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th>Price</th><th>Buy at (dip)</th><th>Sell at</th><th>Stop</th><th>Swing</th><th>R/R</th><th>Daily range</th><th class="l">Past year, same rule</th><th class="l">Now</th></tr></thead>`;
-  $("tbl-swing").innerHTML = rows.length ? head + "<tbody>" + rows.map((x) => { const h = x.history; return `<tr data-sym="${esc(x.symbol)}" tabindex="0" style="cursor:pointer">
-      <td class="l"><b>${esc(x.symbol)}</b>${x.segment ? ` <span class="muted" style="font-size:11px">${SEG_LABEL[x.segment] || ""}</span>` : ""}<br><span class="muted" style="font-size:11px">${esc(x.name || "")}</span></td>
-      <td class="l">${sigTag(x.signal, true)}<br><span class="muted" style="font-size:11px">score ${fmt(x.score, 0)} · P(up) ${pp(x.p_up_10d)} · fair value ${pct(x.upside_pct, 0)}</span></td>
-      <td>${fmt(x.price)}</td>
-      <td><b>${fmt(x.buy_at)}</b><br><span class="muted" style="font-size:11px">${pct(x.to_buy_pct, 1)} · ${pp(x.p_touch_5d)} chance in ${R.touch_sessions || 5} sessions</span></td>
-      <td><b>${fmt(x.sell_at)}</b></td><td>${fmt(x.stop)}<br><span class="muted" style="font-size:11px">−${fmt(x.risk_pct, 1)}%</span></td>
-      <td class="up">+${fmt(x.swing_pct, 1)}%</td><td>${fmt(x.reward_risk, 2)}</td><td>${fmt(x.atr_pct, 1)}%</td>
-      <td class="l">${fmt(h.trades, 0)} trades · ${pp(h.win_rate)} won<br><span class="muted" style="font-size:11px">avg ${pct(h.avg_return_pct, 1)} in ~${fmt(h.avg_days, 0)} sessions · worst ${pct(h.worst_pct, 1)}</span></td>
-      <td class="l">${x.in_zone ? '<span class="tag"><span class="dot good"></span>In buy zone</span>' : '<span class="tag"><span class="dot off"></span>Wait for the dip</span>'}</td></tr>`; }).join("") + "</tbody>"
-    : `<tbody><tr><td class="l muted">Nothing qualifies right now.</td></tr></tbody>`;
-  $("swing-method").innerHTML = `<p><b>Strong signals, all of them:</b> a buy or strong-buy rating from the screener, a fair value above the price, the model's 10-session odds of a rise at 50% or better, the price above its 200-day average, no results due within ${R.hold || 10} sessions, and no unexplained or structural price shock.</p>` +
-    `<p><b>Levels from the stock's own swings:</b> how far below and above its 20-day average it has travelled over the last ${R.window || 120} sessions. Buy where it dipped ${pp(R.q_buy)} of the time or less, sell where it rose ${pp(1 - (R.q_sell ?? 0.85))} of the time or more (or at the 10-session target if nearer), stop below its deepest dips (${pp(R.q_stop)}) and half a daily range under the buy. The levels move with the price at every refresh.</p>` +
-    `<p><b>Past year, same rule:</b> each stock's last ${R.lookback || 250} sessions replayed with exactly these levels: buy when the day's low reached the buy level set the evening before, then sell at the sell level or the stop, or after ${R.hold || 10} sessions, net of ${fmt(100 * (R.cost_round_trip || 0), 2)}% costs. A day that touched both counts as a loss. Only stocks with at least ${R.min_trades || 4} past trades, ${pp(R.min_win)} or more won, a positive average and a swing of ${R.min_swing_pct || 3}% or more are listed, best average first.</p>` +
-    `<p class="muted">The record is each stock's own history, picked because it looks good, so expect live results to be weaker. The chance of the dip arriving assumes no drift. A phone alert goes out when a listed stock reaches its buy level.</p>`;
-}
-for (const id of ["tbl-swing", "tbl-followup"]) {
-  $(id).addEventListener("click", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr) openStock(tr.dataset.sym); });
-  $(id).addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr && e.key === "Enter") openStock(tr.dataset.sym); });
+  if (!s?.rated) return;
+  const R = s.rules || {}, rows = s.setups || [], T = s.tested || {}, W = s.waiting || {}, P = T.by_period || {};
+  $("swing-sub").innerHTML = `Stocks that rank above ${R.min_rank} and have just had a few sharp down days (RSI(2) under ${R.max_rsi2}). The rule: buy at the next open, sell at the first close above the ${R.average}-day average, after ${R.hold_sessions} sessions at the latest. ` +
+    `${rows.length ? `${plural(rows.length, "stock")} of ${fmt(s.considered, 0)} qualify` : `None of the ${fmt(s.considered, 0)} stocks ranked that high is in a dip`} on the close of ${dayOf(s.as_of)}. <span class="muted">Model output, not investment advice.</span>`;
+  $("tbl-swing").innerHTML = rows.length ? `<thead><tr><th class="l">Stock</th><th>Rank</th><th class="l">Label</th><th>Price</th><th>Last 5 sessions</th><th>Sell on a close above</th><th>To get there</th><th>RSI(2)</th><th>Past year</th><th class="l">Results</th></tr></thead><tbody>` +
+    rows.map((x) => `${openRow(x)}${stockCell(x, x.segment ? ` <span class="muted small">${SEG_LABEL[x.segment]}</span>` : "")}<td><b>${fmt(x.score, 0)}</b></td><td class="l">${sigTag(x.signal)}${x.gate_note ? small(why0(x.gate_note)) : ""}${cautionTags(x)}</td>
+      <td>${fmt(x.price)}</td><td class="${cls(x.ret_5)}">${pct(100 * x.ret_5, 1)}</td><td><b>${fmt(x.exit_above)}</b></td><td>${pct(x.to_exit_pct, 1)}</td><td>${fmt(x.rsi2, 0)}</td><td class="${cls(x.year_pct)}">${pct(x.year_pct, 0)}</td><td class="l">${results(x, R.hold_sessions)}</td></tr>`).join("") + "</tbody>"
+    : emptyRow("Nothing qualifies today. That is normal: dips come in clusters, when the whole market falls.");
+  $("swing-method").innerHTML = `<p><b>It wins often and earns little.</b> In ${fmt(T.trades, 0)} such trades from 2016 to 2026, ${share(T.won_pct)} made money, but the average was only ${pct(T.avg_net_pct, 2)} after costs: gains of ${fmt(T.avg_win_pct, 1)}% against losses of ${fmt(Math.abs(T.avg_loss_pct), 1)}%. ` +
+    `By period: ${Object.entries(P).map(([k, v]) => `${k.replace("-", "–")} ${pct(v, 2)}`).join(", ")}. Use it to time a purchase you want to make anyway, not as a way to earn a living from swings.</p>` +
+    `<p><b>Waiting for a dip usually costs money.</b> For the best-ranked stocks, an order one typical day's range below the price was filled ${fmt(W.filled_pct, 0)}% of the time and earned ${pct(W.limit_avg_pct, 2)} a signal over the following month; buying at the next open earned ${pct(W.open_avg_pct, 2)}. The stocks that never dipped went on to gain ${fmt(W.missed_avg_pct, 1)}%.</p>` +
+    `<p><b>What was here before did not work.</b> The first version of this tab fitted a buy and a sell level to each stock's own past year and listed the stocks where that had worked, with 58–59% of past trades won. On years it had not seen, only 31–37% of those trades won and they did worse than the average stock. Levels fitted to the past look good on the past.</p>`;
 }
 
+/* ---------------- Costs ---------------- */
+const usd = (x, d = 2) => (x == null ? "–" : `$${Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`);
 function renderCosts(c) {
   if (!c) return;
   const T = c.totals, B = c.budget, fx = c.usd_inr;
@@ -365,23 +476,24 @@ function renderNotice(outages) {
     `Until it is back, news is scored by simple word rules and nothing checks fair values against the news. ${esc(fix)}`;
 }
 
-/* ---------------- Follow-up: every signal, and a stock you bought ---------------- */
-const ACT = { exit: ["crit", "Sell"], watch: ["warn", "Don't add"], hold: ["good", "Keep to the plan"], closed: ["off", "Closed"] };
-const dotTag = ([k, label]) => `<span class="tag"><span class="dot ${k === "crit" ? "" : k}" style="${k === "crit" ? "background:var(--critical)" : ""}"></span>${esc(label)}</span>`;
+/* ---------------- Follow-up: every signal, and a stock you own ---------------- */
+const ACT = { exit: ["crit", "Sell"], watch: ["warn", "Don't add"], hold: ["good", "Keep"], closed: ["off", "Closed"] };
 const part = (x) => (x == null ? '<span class="muted">–</span>' : `<span class="${cls(x)}">${pct(x, 1)}</span>`);
+const recordText = (r) => `${r.closed} closed, ${pp(r.win_rate)} made money, ${pct(100 * r.avg_return, 1)} on average` +
+  (r.avg_excess_vs_index != null ? ` (${pct(100 * r.avg_excess_vs_index, 1)} against the ${MK.index_name})` : "");
 function renderFollowup(f) {
   if (!f) return;
-  const rows = f.signals || [], open = rows.filter((x) => x.action !== "closed"), n = (a) => rows.filter((x) => x.action === a).length;
-  const r = f.record || {};
-  $("fu-sub").innerHTML = `${open.length} open: ${n("exit")} to sell, ${n("watch")} no longer a buy, ${n("hold")} still on plan. ` +
-    (r.closed ? `Of the ${r.closed} closed so far, ${pp(r.win_rate)} made money, ${pct(100 * r.avg_return, 1)} on average${r.avg_excess_vs_index != null ? ` (${pct(100 * r.avg_excess_vs_index, 1)} against the ${esc(MK.index_name)})` : ""}. ` : "None has closed yet. ") +
-    `Each move is split into what the market did, what the stock's industry did beyond that, and what the stock did on its own. You get a phone alert when the plan says sell.`;
-  $("tbl-followup").innerHTML = !rows.length ? '<tbody><tr><td class="empty">No signals in the last few weeks.</td></tr></tbody>' :
-    `<thead><tr><th class="l">Stock</th><th class="l">Now</th><th class="l">What to do</th><th>Signal at</th><th>Price</th><th>Move</th><th>Market</th><th>Industry</th><th>Stock itself</th><th>Stop</th><th>Target</th></tr></thead><tbody>` +
-    rows.map((x) => `<tr data-sym="${esc(x.symbol)}" tabindex="0"><td class="l"><b>${esc(x.symbol)}</b><br><span class="muted" style="font-size:11px">${esc(x.signal.replace(/ candidate$/, ""))}, ${esc(x.entry_date)}</span></td>
-      <td class="l">${dotTag(ACT[x.action])}</td><td class="l" style="white-space:normal;min-width:240px;font-size:12px">${esc(x.text)}</td>
+  const rows = f.signals || [], n = (a) => rows.filter((x) => x.action === a).length, r = f.record || {}, o = f.old_record || {};
+  $("fu-sub").innerHTML = `${rows.length - n("closed")} open: ${n("exit")} to sell, ${n("watch")} not to add to, ${n("hold")} to keep. ` +
+    (r.closed ? `Signals of the ranking so far: ${esc(recordText(r))}. ` : "") +
+    (o.closed ? `Signals from before the ranking, with a target and a stop: ${esc(recordText(o))}. ` : "") +
+    `Each move is split into what the market did, what the stock's industry did beyond that, and what the stock did on its own. You get a phone alert when it is time to sell.`;
+  $("tbl-followup").innerHTML = !rows.length ? emptyRow("No signals in the last few weeks.") :
+    `<thead><tr><th class="l">Stock</th><th class="l wide">Do</th><th class="l">Why, and what has happened since</th><th>Signal at</th><th>Now or sold at</th><th>Move</th><th>Market</th><th>Industry</th><th>Stock itself</th></tr></thead><tbody>` +
+    rows.map((x) => `${openRow(x)}<td class="l"><b>${esc(x.symbol)}</b>${small(`${esc(String(x.signal).replace(/ candidate$/, ""))}${x.ranked ? "" : " (old rule)"}, ${dayOf(x.entry_date)}`)}<span class="narrow">${dotTag(ACT[x.action])}</span></td>
+      <td class="l wide">${dotTag(ACT[x.action])}</td><td class="l wrap advice">${esc(x.text)}${events(x.events, 3)}</td>
       <td>${fmt(x.entry)}</td><td>${fmt(x.status === "open" ? x.price : x.exit)}</td><td><b>${part(x.return_pct)}</b></td><td>${part(x.market_pct)}</td>
-      <td title="${esc(x.group || "")}">${part(x.group_pct)}</td><td>${part(x.own_pct)}</td><td>${fmt(x.stop)}</td><td>${fmt(x.target)}</td></tr>`).join("") + "</tbody>";
+      <td title="${esc(x.group || "")}">${part(x.group_pct)}</td><td>${part(x.own_pct)}</td></tr>`).join("") + "</tbody>";
 }
 let closesOf = {};
 async function closesFor(id) { return closesOf[id] ||= await api(`/api/closes?market=${id}`); }
@@ -402,36 +514,50 @@ function splitMove(d, sym, day, paid) {
   return { sym, from: d.dates[i], to: d.dates[j], price, last: c[j], total, market, group, groupName: d.groups[sym], peers: peers.length,
            own: market == null ? null : total - market - (group || 0) };
 }
+/* What the tested rule does with a stock that stands here. */
+function ruleText(r) {
+  const line = pf?.rule?.sell_under || 70, bad = screen?.labels?.all?.Avoid?.["63"]?.excess_pct ?? -1.8;
+  if (r.signal === "Buy list") return "Keep it. It would still be bought today.";
+  if (r.signal === "Wait") return `Keep it, but don't add: it ${r.gate_note || "has something against it"}.`.replace("it the market", "the market");
+  if (r.signal === "Hold") return `Keep it, but don't add. It is sold once a weekly review finds it under rank ${line}.`;
+  if (r.signal === "Avoid") return `Sell it at the next weekly review. The rule sells anything under rank ${line}, and the bottom 30% is the group that lagged most reliably (${pct(bad, 1)} against the average stock over three months).`;
+  return `It would not hold this: at its weekly review it sells anything under rank ${line} and moves the money to the top of the list. That is a small difference in odds, not a forecast that the price will fall.`;
+}
 function ownText(m, row, sig) {
   const w = (x) => pct(100 * x, 1), out = [];
-  const since = new Date(m.from + "T12:00:00Z").toLocaleDateString(MK.locale, { day: "numeric", month: "short", timeZone: "UTC" });
   const parts = [["the market", m.market], [m.groupName ? `its industry (${m.groupName})` : "its industry", m.group], ["the stock itself", m.own]].filter(([, v]) => v != null);
   const same = parts.filter(([, v]) => Math.sign(v) === Math.sign(m.total)).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
-  out.push(`${esc(m.sym)} is ${m.total < 0 ? "down" : "up"} ${fmt(Math.abs(100 * m.total), 1)}% since ${esc(since)}.` +
+  out.push(`${esc(m.sym)} is ${m.total < 0 ? "down" : "up"} ${fmt(Math.abs(100 * m.total), 1)}% since ${dayOf(m.from)}.` +
     (same.length && Math.abs(m.total) > 0.004 ? ` The biggest part is ${esc(same[0][0])} (${w(same[0][1])})${same[1] && Math.abs(same[1][1]) > 0.004 ? `, then ${esc(same[1][0])} (${w(same[1][1])})` : ""}.` : ""));
-  if (sig) out.push(`<b>Our plan:</b> ${esc(sig.text)}`);
-  if (row) {
-    const buy = /buy/i.test(row.signal);
-    out.push(`<b>Our view today:</b> ${esc(row.signal)}${row.gate_note ? `, because ${esc(row.gate_note)}` : ""}. ` +
-      (row.signal === "Avoid" ? "We would not hold it." : buy ? "It would still qualify today." : "We would not buy it today, so there is no case for adding to it.") +
-      (row.stop_loss ? ` A purchase today would carry a stop at ${fmt(row.stop_loss)}${m.last <= row.stop_loss ? "" : ` (${pct(100 * (row.stop_loss / m.last - 1), 1)})`}.` : ""));
-  }
+  if (sig) out.push(`<b>Our signal of ${dayOf(sig.entry_date)}:</b> ${esc(sig.text)}`);
+  if (!row) return out;
+  if (row.win_21 != null) {
+    out.push(`<b>Where it stands:</b> rank ${fmt(row.score, 0)} of 100, ${sigTag(row.signal)} (momentum ${fmt(row.score_momentum, 0)}, steadiness ${fmt(row.score_steady, 0)}).`);
+    out.push(`<b>What the tested rule would do:</b> ${esc(ruleText(row))}`);
+    out.push(`<b>The odds from here:</b> of the stocks that stood here, ${share(row.win_21)} made money over the next month and ${share(row.win_63)} over three, after costs. In three months it will most likely be between ${range(row.low_63, row.high_63)} (8 cases in 10). ` +
+      `What you paid doesn't change these odds, so getting back to your price is not a reason to hold.`);
+    if (row.giant) out.push(`It is one of the 100 most traded companies. ` + (row.signal === "Avoid" ? "Among those too the bottom of the list lagged in our tests, though its top did no better than the average stock."
+      : "Among those a high rank earned no more than the average stock in our tests, so take its place on the list lightly."));
+  } else out.push(`<b>Our view:</b> none. ${screen?.rated ? "It has too short a price history to be ranked." : "No ranking we tested worked on US stocks."}${row.low_63 ? ` In three months it will most likely be between ${range(row.low_63, row.high_63)} (8 cases in 10).` : ""}`);
+  for (const c of row.cautions || []) out.push(`<b>Look twice:</b> ${esc(c.text)}.`);
   return out;
 }
 let followup = null;
 $("own-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const sym = $("own-sym").value.trim().toUpperCase().replace(/\.(NS|BO)$/, ""), day = $("own-date").value, paid = Number($("own-price").value) || null, id = MK.id;
+  const sym = $("own-sym").value.trim().toUpperCase().replace(/\.(NS|BO)$/, ""), bought = $("own-date").value, paid = Number($("own-price").value) || null, id = MK.id;
   $("own-out").innerHTML = '<span class="muted">Checking…</span>';
   try {
-    const m = splitMove(await closesFor(id), sym, day, paid);
+    const d = await closesFor(id), m = splitMove(d, sym, bought, paid);
     if (id !== MK.id) return;
     if (m.error) { $("own-out").innerHTML = `<p class="muted">${esc(m.error)}</p>`; return; }
-    const row = (screen?.rows || []).find((r) => r.symbol === sym), sig = (followup?.signals || []).filter((x) => x.symbol === sym && x.action !== "closed").pop();
+    const sig = (followup?.signals || []).filter((x) => x.symbol === sym && x.action !== "closed").pop();
     const line = (n, v, note = "") => `<tr><td class="l">${n}${note ? ` <span class="muted">${note}</span>` : ""}</td><td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td></tr>`;
-    $("own-out").innerHTML = ownText(m, row, sig).map((t) => `<p class="verdict">${t}</p>`).join("") +
+    const news = events((d.events?.[sym] || []).filter((x) => x.when.slice(0, 10) >= m.from), 5);
+    $("own-out").innerHTML = ownText(m, rowOf(sym), sig).map((t) => `<p class="verdict">${t}</p>`).join("") +
       `<table class="parts"><tbody>${line("Market", m.market, esc(MK.index_name))}${line("Industry beyond the market", m.group, m.group == null ? "too few of its peers followed" : `${esc(m.groupName)}, ${m.peers} others`)}` +
-      `${line("The stock itself", m.own, "including the difference between your price and that day's close")}${line(`Your purchase at ${fmt(m.price)}, now ${fmt(m.last)}`, m.total)}</tbody></table>`;
+      `${line("The stock itself", m.own, "including the difference between your price and that day's close")}${line(`Your purchase at ${fmt(m.price)}, now ${fmt(m.last)}`, m.total)}</tbody></table>` +
+      (news ? `<h3 class="mt">News and filings since then</h3>${news}` : "");
   } catch (err) { $("own-out").innerHTML = `<p class="muted">Prices could not be loaded: ${esc(err.message)}</p>`; }
 });
 
@@ -473,7 +599,7 @@ function renderCompare(b) {
   if (eq) {
     const rk = eq.ranking || {}, rg = eq.ranges || {};
     const ic = (k, n) => rk[k] ? `${n} ${fmt(rk[k].mean_ic, 3)}${rk[k].t_stat != null ? ` (t ${fmt(rk[k].t_stat, 1)})` : ""}` : null;
-    const parts = [ic("ours", "our 10-day forecast"), ic("street", "Street consensus upside"), ic("fair_value", "our fair-value upside")].filter(Boolean);
+    const parts = [ic("ours", "our ranking"), ic("street", "Street consensus upside"), ic("fair_value", "our fair-value upside")].filter(Boolean);
     const rng = ["ours", "options"].filter((k) => rg[k]).map((k) => `${k === "ours" ? "ours" : "options"} held ${pp(rg[k].coverage90)} at an average width of ${fmt(rg[k].avg_width_pct, 1)}%`);
     $("cmp-eq").textContent = eq.snapshots_scored ? `Stocks, 10 sessions ahead (${eq.snapshots_scored} daily snapshots scored): rank correlation with the actual returns, ${parts.join("; ")}. 90% ranges: ${rng.join("; ")}.`
       : `Stocks: ${eq.snapshots_logged || 0} daily snapshot${eq.snapshots_logged === 1 ? "" : "s"} of every source's view logged${eq.first_snapshot ? ` since ${eq.first_snapshot}` : ""}; each is scored 10 sessions later (ranking against the Street's targets, ranges against the options market).`;
@@ -481,38 +607,37 @@ function renderCompare(b) {
 }
 
 /* ---------------- Screener ---------------- */
-let screen = null, sortKey = "score", sortDir = -1;
-const SIG = { "Strong buy candidate": "good", "Buy candidate": "good", "Hold / watch": "off", "Avoid": "crit" };
-const sigTag = (s, short = false) => `<span class="tag" title="${esc(s)}"><span class="dot ${SIG[s] === "good" ? "good" : SIG[s] === "crit" ? "" : "off"}" style="${SIG[s] === "crit" ? "background:var(--critical)" : ""}"></span>${esc(short ? String(s).replace(/ candidate$/, "") : s)}</span>`;
-const COLS = [
-  ["symbol", "Stock", "l"], ["sector", "Sector", "l"], ["price", "Price"], ["score", "Score"], ["signal", "Signal", "l"],
-  ["earnings_in_sessions", "Results", "l"], ["score_value", "Value"], ["score_quality", "Quality"], ["score_momentum", "Momentum"], ["score_ml", "ML"],
-  ["fair_value", "Fair value"], ["upside_pct", "Upside"], ["pe", "P/E"], ["pred_ret_10d", "10d forecast"], ["p_up_10d", "P(up) 10d"],
-  ["entry_low", "Buy zone"], ["target_10d", "Target 10d"], ["stop_loss", "Stop"], ["reward_risk", "Reward/risk"],
+let screen = null, sortKey = "score", sortDir = -1, segSel = "";
+const COLS = [ // key, title, class, only where there is a tested ranking
+  ["symbol", "Stock", "l"], ["score", "Rank"], ["signal", "Label", "l", 1], ["price", "Price"], ["sector", "Sector", "l"],
+  ["win_21", "Made money in the<br>tests, 1 / 3 months", "", 1], ["dn_21", "Likely range<br>in 1 month"], ["dn_63", "Likely range<br>in 3 months"],
+  ["year_pct", "Past<br>year"], ["from_high_pct", "From 52-<br>week high"], ["earnings_in_sessions", "Results", "l"],
+  ["score_momentum", "Momentum"], ["score_steady", "Steadiness", "", 1], ["score_value", "Value"], ["score_quality", "Quality"],
+  ["fair_value", "Fair value"], ["upside_pct", "Upside"], ["pe", "P/E"],
   // other views of the same stock, to the right of ours
-  ["low_10d", "Our 10d range (90%)", "sep"], ["opt_move_10d_pct", "Options 10d range (90%)"],
-  ["street_upside_pct", "Street target"], ["street_rating", "Street rating", "l"],
+  ["low_10d", "Our 10-session<br>range (90%)", "sep"], ["opt_move_10d_pct", "Options 10-session<br>range (90%)"], ["street_upside_pct", "Street<br>target"], ["street_rating", "Street<br>rating", "l"],
 ];
 /* News check of the fair value: a recent shock and what the review found. */
 const VFLAG = { unexplained_shock: ["warn", "Shock: news not checked"], structural_hit: ["crit", "Structural hit"],
   possible_overreaction: ["good", "Possible overreaction"] };
 const valTag = (r) => {
   const f = VFLAG[r.valuation_flag];
-  if (f) return `<br><span class="tag ev" title="${esc(r.valuation_note || "")}"><span class="dot ${f[0] === "crit" ? "" : f[0]}" style="${f[0] === "crit" ? "background:var(--critical)" : ""}"></span>${f[1]}</span>`;
-  return r.valuation_status === "reviewed" ? `<br><span class="muted" style="font-size:11px" title="${esc(r.valuation_note || "")}">news-checked</span>` : "";
+  if (f && !(r.cautions || []).some((c) => c.kind === "fall" || c.kind === "damage")) return `<br><span class="tag ev" title="${esc(r.valuation_note || "")}">${dot(f[0])}${f[1]}</span>`;
+  return r.valuation_status === "reviewed" ? `<br><span class="muted small" title="${esc(r.valuation_note || "")}">news-checked</span>` : "";
 };
 function valuationHtml(r) {
   if (!r || r.fair_value_base === undefined) return "";
   const legs = [[`Peers${r.peers_basis ? `: ${esc(r.peers_basis)}` : ""}`, r.fv_peers],
     [`Analysts' target${r.n_analysts ? ` (${fmt(r.n_analysts, 0)})` : ""}, discounted from 12 months out to today; may lag news`, r.fv_street]];
   const FVC = { high: "the two views agree and many analysts follow it", medium: "the two views differ somewhat", low: "only one view, or they differ a lot",
-    unreliable: "the inputs contradict each other, so it isn't counted for or against the stock" };
+    unreliable: "the inputs contradict each other, so no upside is shown" };
   let h = `<div class="kv">${legs.map(([n, v]) => `<div><span>${n}</span>${v == null ? "–" : fmt(v)}</div>`).join("")}
     <div><span>Base fair value (both views blended)</span>${fmt(r.fair_value_base)}</div>
     <div><span>Confidence</span>${r.fv_confidence ? `<b>${esc(r.fv_confidence)}</b>: ${FVC[r.fv_confidence] || ""}${r.fv_note ? `. ${esc(r.fv_note)}` : ""}` : "no sound basis for a value"}</div>
     <div><span>${r.valuation_status === "reviewed" ? "After the news check" : r.valuation_status === "review_needed" ? "Used until the news is checked" : "Fair value used (no shock to check)"}</span><b>${fmt(r.fair_value)}</b> ${r.valuation_adj_pct != null ? `(${pct(r.valuation_adj_pct, 1)})` : ""}</div></div>`;
-  h += `<p class="muted">Earnings, multiples and the consensus were last refreshed ${r.fundamentals_as_of ? `${when(r.fundamentals_as_of)} ${MK.tz_label}` : "at an unknown time"} (once a day). ` +
-    `The news check reruns whenever material company news, a price shock or a day has passed for the top-ranked stocks; the 10-session target and stop move with the price at every refresh.</p>`;
+  h += `<p class="muted">${screen?.rated ? "For information: fair value is not part of the rank. There is no free record of what companies' numbers looked like in the past, so it can't be tested the way the ranking was. " : ""}` +
+    `Earnings, multiples and the consensus were last refreshed ${r.fundamentals_as_of ? `${when(r.fundamentals_as_of)} ${MK.tz_label}` : "at an unknown time"} (once a day). ` +
+    `The news check reruns whenever material company news or a price shock comes in, and once a day for the top-ranked stocks.</p>`;
   const sh = r.shock;
   if (sh) h += `<p><b>Price shock:</b> ${sh.kind} of ${pct(sh.move_pct, 1)} since ${esc(sh.date)} while the market moved ${pct(sh.market_move_pct, 1)}; ` +
     `${pct(sh.excess_pct, 1)} beyond what its beta explains (${fmt(Math.abs(sh.z), 1)}× its usual daily surprise).</p>`;
@@ -525,21 +650,19 @@ function valuationHtml(r) {
       (v.watch?.length ? `<p class="muted">Would change the view: ${v.watch.map(esc).join("; ")}</p>` : "") +
       `<p class="muted">Checked by ${esc(v.by)} at ${when(v.generated_at)} ${MK.tz_label}, price then ${fmt(v.price_at_review)}.</p>`;
   } else if (r.valuation_status === "review_needed") {
-    h += `<p class="muted">${esc(r.valuation_note)}. With an LLM key set (XAI_API_KEY or ANTHROPIC_API_KEY) the cause is looked up in the news and classified as structural, temporary or noise. Buy signals are held until then.</p>`;
+    h += `<p class="muted">${esc(r.valuation_note)}. With an LLM key set and in credit (XAI_API_KEY or ANTHROPIC_API_KEY) the cause is looked up in the news and classified as structural, temporary or noise. Until then an unexplained fall keeps the stock off the daily picks.</p>`;
   }
   return h;
 }
-const results = (r) => {
+const results = (r, near = 10) => {
   if (!r.earnings_date) return '<span class="muted">–</span>';
-  const n = r.earnings_in_sessions, d = new Date(r.earnings_date + "T12:00:00Z").toLocaleDateString(MK.locale, { day: "numeric", month: "short", timeZone: "UTC" });
-  if (n === null || n === undefined) return `<span class="muted">${esc(d)}</span>`;
-  const label = n === 0 ? "next session" : `in ${n} session${n === 1 ? "" : "s"}`;
-  const sub = `<br><span class="muted" style="font-size:11px">${label}</span>`;
-  return n <= 15 ? `<span title="Results inside the 10–15 session holding window: expect a gap"><span class="dot warn" style="margin-right:6px"></span>${esc(d)}${sub}</span>`
-    : `<span class="muted">${esc(d)}</span>${sub}`;
+  const n = r.earnings_in_sessions, d = dayOf(r.earnings_date), guess = r.earnings_source === "estimate" ? ", estimate" : "";
+  if (n === null || n === undefined) return `<span class="muted">${d}${guess}</span>`;
+  const sub = small((n === 0 ? "next session" : `in ${plural(n, "session")}`) + guess);
+  return n <= near ? `<span title="Results are close: the price can jump either way"><span class="dot warn" style="margin-right:6px"></span>${d}${sub}</span>` : `<span class="muted">${d}</span>${sub}`;
 };
-let segSel = "";
-const SEG_LABEL = { large: "Large cap", mid: "Mid cap", small: "Small cap" };
+/* a likely range in prices, with what it means in percent */
+const moveCell = (r, h) => (num(r[`low_${h}`]) === null ? "–" : `${range(r[`low_${h}`], r[`high_${h}`])}${small(`${pct(r[`dn_${h}`], 0)} to ${pct(100 * (r[`high_${h}`] / r.price - 1), 0)}`)}`);
 function renderSegs() {
   const el = $("scr-seg"), segs = MK.segments || [];
   el.hidden = !segs.length || !screen;
@@ -549,42 +672,58 @@ function renderSegs() {
     `<button class="seg" data-seg="${k}" aria-pressed="${k === segSel}" title="${k ? esc(segs.find((s) => s.segment === k).index) + (segs.find((s) => s.segment === k).source === "nse" ? "" : " (" + esc(segs.find((s) => s.segment === k).source) + ")") : "Every segment"}">${esc(label)} <span class="muted">${n(k)}</span></button>`).join("");
 }
 $("scr-seg").addEventListener("click", (e) => { const b = e.target.closest("button[data-seg]"); if (b) { segSel = b.dataset.seg; renderScreener(); } });
+/* What each label went on to do in the tests, above the list that uses them. */
+function renderLabels() {
+  const L = screen.labels || {}, A = L.all || {}, G = L.largest || {}, buy = A["Buy list"]?.["21"] || {};
+  $("scr-legend").hidden = !screen.rated;
+  if (!screen.rated) return;
+  $("scr-legend-sub").innerHTML = `What such stocks went on to do from 2016 to 2026, after costs, companies that later collapsed or were delisted included. "Against the average" is the lead over the average stock in the same weeks. ` +
+    `<b>The labels shift the odds a little; they don't tell you what one stock will do.</b> Since 2024 the buy list's lead has been smaller (${pct(buy.late_excess_pct, 1)} a month) and could be luck.`;
+  const cell = (o) => (!o ? "<td>–</td><td>–</td>" : `<td>${share(o.up_pct)}</td><td title="t-statistic ${tnum(o.t)}"><span class="${Math.abs(o.t) >= 2 ? cls(o.excess_pct) : ""}">${pct(o.excess_pct, 1)}</span> <span class="muted small">${sure(o.t)}</span></td>`);
+  $("tbl-labels").innerHTML = `<thead><tr><th class="l" rowspan="2">Label</th><th class="l wide" rowspan="2">What it means</th><th colspan="2" class="c">After 1 month</th><th colspan="2" class="c">After 3 months</th><th colspan="2" class="c">The 100 most traded companies, 3 months</th></tr>
+    <tr>${"<th>Made money</th><th>Against the average</th>".repeat(3)}</tr></thead><tbody>` +
+    Object.keys(LABELS).filter((k) => A[k]).map((k) => `<tr><td class="l">${sigTag(k)}<span class="narrow muted small">${esc(LABELS[k][1])}</span></td><td class="l wrap wide" style="min-width:220px">${esc(LABELS[k][1])}</td>${cell(A[k]["21"])}${cell(A[k]["63"])}${cell(G[k]?.["63"])}</tr>`).join("") + "</tbody>";
+}
 function renderScreener(data) {
   if (data) {
     screen = data;
+    for (const r of data.rows) for (const h of [21, 63]) r[`dn_${h}`] = num(r[`low_${h}`]) === null || !r.price ? null : 100 * (r[`low_${h}`] / r.price - 1);
     $("own-syms").innerHTML = data.rows.map((r) => `<option value="${esc(r.symbol)}">${esc(r.name || "")}</option>`).join("");
-    const m = data.model?.["10"];
-    $("scr-sub").innerHTML = `${data.rows.length} ${esc(data.universe_name || "stocks")}, prices in ${esc(MK.currency_symbol)}. Score = value 30% · quality 20% · momentum 20% · ML forecast 30%, with the ML weight scaled by its validated skill${(MK.segments || []).length ? "; each segment is ranked against itself, so a score of 80 means top-fifth among large caps, mid caps or small caps" : ""} ` +
-      `(${m ? `cross-sectional IC ${fmt(m.val_ic, 3)}, edge used ${pp(m.shrink)}` : "not trained"}). A results date inside the holding window is flagged. The columns on the right are other views of the same stock: the 10-session range its options price, and Wall Street's 12-month consensus target and rating (via Yahoo). Updated ${when(data.generated_at, false)} ${MK.tz_label}. Click a row for the full analysis.`;
+    const K = data.ranking;
+    $("scr-sub").innerHTML = (data.rated ? `${data.rows.length} companies (${esc(data.universe_name || "")}). <b>Rank</b> runs from 0 to 100: half momentum (how far a stock has risen over 6 to 12 months, and whether it trades above its 200-day average), half steadiness (that rise for the risk taken, nearness to its 52-week high, low volatility). ` +
+        (K ? `Worked out on the close of ${longDay(K.as_of)} from ${esc(K.source)}, and again after every session. ` : "The ranking is not ready yet. ") + "Value, quality and fair value are shown for information and are not part of the rank. "
+      : `${data.rows.length} ${esc(data.universe_name || "stocks")}. ${usNote()} The number under Rank is only an order to read the list in: the average of value, quality and momentum. `) +
+      `The likely ranges hold 8 cases in 10. The columns on the right are other views of the same stock: the 10-session range its options price, and Wall Street's 12-month target and rating (via Yahoo). Prices in ${esc(MK.currency_symbol)}, updated ${when(data.generated_at, false)} ${MK.tz_label}. Click a row for more.`;
     const fill = (sel, vals) => { const cur = sel.value; sel.innerHTML = sel.options[0].outerHTML + [...new Set(vals)].sort().map((v) => `<option>${esc(v)}</option>`).join(""); sel.value = cur; };
-    fill($("scr-signal"), data.rows.map((r) => r.signal));
+    fill($("scr-signal"), data.rows.map((r) => r.signal)); $("scr-signal").hidden = !data.rated;
     fill($("scr-sector"), data.rows.map((r) => r.sector));
+    renderLabels();
+    if (picks) renderPicks(picks); // both quote the screener's prices and figures
+    renderPortfolio();
   }
   if (!screen) return;
   renderSegs();
-  const q = $("scr-q").value.toLowerCase(), sig = $("scr-signal").value, sec = $("scr-sector").value;
+  const q = $("scr-q").value.toLowerCase(), sig = $("scr-signal").value, sec = $("scr-sector").value, rated = screen.rated;
   let rows = screen.rows.filter((r) => (!q || r.symbol.toLowerCase().includes(q) || String(r.name).toLowerCase().includes(q)) &&
     (!sig || r.signal === sig) && (!sec || r.sector === sec) && (!segSel || r.segment === segSel));
   rows = rows.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; if (x === y) return 0; if (x === null || x === undefined) return 1; if (y === null || y === undefined) return -1; return (x > y ? 1 : -1) * sortDir; });
-  $("tbl-screener").innerHTML = `<thead><tr>${COLS.map(([k, n, a]) => `<th class="sortable ${a || ""}" data-k="${k}">${n}${k === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr></thead><tbody>` +
+  $("tbl-screener").innerHTML = `<thead><tr>${COLS.filter((c) => rated || !c[3]).map(([k, n, a]) => `<th class="sortable ${a || ""}" data-k="${k}">${n}${k === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr></thead><tbody>` +
     rows.map((r) => `<tr tabindex="0" data-sym="${esc(r.symbol)}">
-      <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td class="l wrap">${r.segment ? `<span class="muted" style="font-size:11px">${SEG_LABEL[r.segment] || ""}</span><br>` : ""}${esc(r.sector)}</td>
-      <td>${fmt(r.price)}</td><td><b>${fmt(r.score, 1)}</b></td><td class="l">${sigTag(r.signal, true)}${valTag(r)}</td><td class="l">${results(r)}</td>
-      <td>${fmt(r.score_value, 0)}</td><td>${fmt(r.score_quality, 0)}</td><td>${fmt(r.score_momentum, 0)}</td><td>${fmt(r.score_ml, 0)}</td>
-      <td>${fmt(r.fair_value)}</td><td class="${cls(r.upside_pct)}">${pct(r.upside_pct, 1)}</td><td>${fmt(r.pe, 1)}</td>
-      <td class="${cls(r.pred_ret_10d)}">${pct(100 * (r.pred_ret_10d ?? 0), 2)}</td><td>${pp(r.p_up_10d)}</td>
-      <td>${fmt(r.entry_low)}–${fmt(r.entry_high)}</td><td>${fmt(r.target_10d)}</td><td>${fmt(r.stop_loss)}</td><td>${fmt(r.reward_risk, 2)}</td>
-      <td class="sep cmp">${r.low_10d ? `${fmt(r.low_10d)}–${fmt(r.high_10d)}<br><span class="muted">±${fmt(100 * (r.high_10d / r.low_10d - 1) / 2, 1)}%</span>` : "–"}</td>
-      <td class="cmp" title="${r.opt_iv ? `At-the-money implied vol ${fmt(100 * r.opt_iv, 1)}% a year, ${esc(r.opt_iv_date || "")}` : "No option prices for this stock"}">${r.opt_low_10d ? `${fmt(r.opt_low_10d)}–${fmt(r.opt_high_10d)}<br><span class="muted">±${fmt(1.645 * r.opt_move_10d_pct, 1)}%</span>` : '<span class="muted">–</span>'}</td>
+      <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td><b>${fmt(r.score, 0)}</b></td>
+      ${rated ? `<td class="l">${sigTag(r.signal)}${r.good_results ? `<br>${sigTag("Good results")}` : ""}${r.gate_note ? small(why0(r.gate_note)) : ""}${cautionTags(r)}${valTag(r)}</td>` : ""}<td>${fmt(r.price)}</td>
+      <td class="l wrap">${r.segment ? `<span class="muted small">${SEG_LABEL[r.segment] || ""}</span><br>` : ""}${esc(r.sector)}</td>${rated ? `<td>${r.win_21 == null ? "–" : `${share(r.win_21)} / ${share(r.win_63)}`}</td>` : ""}
+      <td class="cmp">${moveCell(r, 21)}</td><td class="cmp">${moveCell(r, 63)}</td><td class="${cls(r.year_pct)}">${pct(r.year_pct, 0)}</td><td>${pct(r.from_high_pct, 0)}</td><td class="l">${results(r)}</td>
+      <td>${fmt(r.score_momentum, 0)}</td>${rated ? `<td>${fmt(r.score_steady, 0)}</td>` : ""}<td>${fmt(r.score_value, 0)}</td><td>${fmt(r.score_quality, 0)}</td>
+      <td>${fmt(r.fair_value)}${rated ? "" : valTag(r)}</td><td class="${cls(r.upside_pct)}">${r.fv_confidence === "unreliable" ? '<span class="muted" title="Its inputs contradict each other">unreliable</span>' : pct(r.upside_pct, 1)}</td><td>${fmt(r.pe, 1)}</td>
+      <td class="sep cmp">${r.low_10d ? `${range(r.low_10d, r.high_10d)}<br><span class="muted">±${fmt(100 * (r.high_10d / r.low_10d - 1) / 2, 1)}%</span>` : "–"}</td>
+      <td class="cmp" title="${r.opt_iv ? `At-the-money implied vol ${fmt(100 * r.opt_iv, 1)}% a year, ${esc(r.opt_iv_date || "")}` : "No option prices for this stock"}">${r.opt_low_10d ? `${range(r.opt_low_10d, r.opt_high_10d)}<br><span class="muted">±${fmt(1.645 * r.opt_move_10d_pct, 1)}%</span>` : '<span class="muted">–</span>'}</td>
       <td class="cmp" title="${r.street_low ? `Analysts' range ${fmt(r.street_low)}–${fmt(r.street_high)}; a 12-month view` : ""}">${r.street_target ? `${fmt(r.street_target)}<br><span class="${cls(r.street_upside_pct)}" style="font-size:11px">${pct(r.street_upside_pct, 1)}</span>` : '<span class="muted">–</span>'}</td>
       <td class="l cmp">${r.street_label ? `${esc(r.street_label)}<br><span class="muted">${fmt(r.street_n, 0)} analysts</span>` : '<span class="muted">–</span>'}</td></tr>`).join("") + "</tbody>";
 }
 $("tbl-screener").addEventListener("click", (e) => {
   const th = e.target.closest("th[data-k]");
-  if (th) { const k = th.dataset.k; sortDir = k === sortKey ? -sortDir : -1; sortKey = k; renderScreener(); return; }
-  const tr = e.target.closest("tr[data-sym]"); if (tr) openStock(tr.dataset.sym);
+  if (th) { const k = th.dataset.k; sortDir = k === sortKey ? -sortDir : -1; sortKey = k; renderScreener(); }
 });
-$("tbl-screener").addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-sym]"); if (tr && e.key === "Enter") openStock(tr.dataset.sym); });
 ["scr-q", "scr-signal", "scr-sector"].forEach((id) => $(id).addEventListener("input", () => renderScreener()));
 
 /* ---------------- Stock drawer ---------------- */
@@ -622,46 +761,64 @@ function md(text) {
 }
 async function openStock(sym) {
   currentSym = sym;
-  $("drawer").classList.add("open"); $("drawer-bg").classList.add("open");
-  $("d-title").textContent = sym; $("d-sub").textContent = "Training this stock's forecast model… (a few seconds the first time)";
+  $("drawer").classList.add("open"); $("drawer-bg").classList.add("open"); $("drawer").scrollTop = 0;
+  $("d-title").textContent = sym; $("d-sub").textContent = STATIC ? "Loading…" : "Training this stock's forecast model… (a few seconds the first time)";
+  $("d-tiles").innerHTML = ""; $("d-look").hidden = true;
   $("d-report-body").innerHTML = '<span class="muted">Not generated yet.</span>';
-  let d;
+  const id = MK.id;
+  let d = null, cl = null;
   try { d = await api(mq(`/api/stock/${encodeURIComponent(sym)}`)); } catch (e) {
-    $("d-sub").textContent = STATIC && e.status === 404 ? "The published site has detail pages for the screener's top 12 stocks only; run the app yourself for every stock."
-      : `Failed to load: ${e.message}`;
-    return;
+    if (!(STATIC && e.status === 404)) { $("d-sub").textContent = `Failed to load: ${e.message}`; return; }
+    cl = await closesFor(id).catch(() => null); // no page of its own: show what the screener knows
   }
-  if (sym !== currentSym) return; // the user opened another stock meanwhile
-  if (d.error) { $("d-sub").textContent = d.error; return; }
-  const f = d.fundamentals || {}, r = d.screen || {};
-  $("d-title").textContent = `${sym} · ${f.longName || ""}`;
-  $("d-sub").textContent = `${f.sector || r.sector || ""} ${f.industry ? "· " + f.industry : ""} · ${MK.name}, prices in ${MK.currency_symbol} · news sentiment ${d.news_sentiment.score.toFixed(2)} (${d.news_sentiment.n} items)` +
-    (r.earnings_date ? ` · next results ${r.earnings_date}${r.earnings_in_sessions !== null && r.earnings_in_sessions !== undefined ? ` (${r.earnings_in_sessions} sessions)` : ""}` : "");
-  const t = (label, value, meta = "") => `<div class="card tile"><div class="label">${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
-  const fc10 = d.forecast?.["10"], fc15 = d.forecast?.["15"];
-  $("d-tiles").innerHTML =
-    t("Composite score", r.score !== undefined ? fmt(r.score, 1) : "–", r.signal ? sigTag(r.signal) : "") +
-    t("Fair value", fmt(r.fair_value), `${pct(r.upside_pct, 1)} vs price ${fmt(r.price)}${r.valuation_status === "reviewed" ? " · news-checked" : r.valuation_status === "review_needed" ? " · shock not yet checked" : ""}`) +
-    t("10-session forecast", fc10 ? fmt(fc10.q50) : "–", (fc10 ? `This stock's own model: 90% ${fmt(fc10.q05)}–${fmt(fc10.q95)} · P(up) ${pp(fc10.p_up)}${fc10.shrink === 0 ? " · no proven edge" : ""}` : "") +
-      (r.pred_ret_10d !== undefined && r.pred_ret_10d !== null ? `<br>Screener model: ${pct(100 * r.pred_ret_10d, 2)} · P(up) ${pp(r.p_up_10d)}` : "")) +
-    t("Trade plan", r.entry_low ? `${fmt(r.entry_low)}–${fmt(r.entry_high)}` : "–", r.target_10d ? `If long: target ${fmt(r.target_10d)} · stop ${fmt(r.stop_loss)} · R/R ${fmt(r.reward_risk, 2)}<br>Recomputed at every refresh, last ${when(d.screen_generated_at)} ${MK.tz_label}` : "");
+  if (sym !== currentSym || id !== MK.id) return; // the user opened another stock meanwhile
+  if (d?.error) { $("d-sub").textContent = d.error; return; }
+  const f = d?.fundamentals || {}, r = { ...(d?.screen || {}), ...(rowOf(sym) || {}) }, rated = r.win_21 != null;
+  if (r.low_21 && r.price && r.dn_21 === undefined) for (const h of [21, 63]) r[`dn_${h}`] = 100 * (r[`low_${h}`] / r.price - 1);
+  $("d-title").textContent = `${sym}${f.longName || r.name ? ` · ${f.longName || r.name}` : ""}`;
+  $("d-sub").textContent = [r.segment ? SEG_LABEL[r.segment] : "", f.sector || r.sector, f.industry || r.industry, `prices in ${MK.currency_symbol}`,
+    r.earnings_date ? `next results ${dayOf(r.earnings_date)}${r.earnings_source === "estimate" ? " (estimate)" : ""}${r.earnings_in_sessions != null ? `, in ${plural(r.earnings_in_sessions, "session")}` : ""}` : ""].filter(Boolean).join(" · ") +
+    (d ? "" : ". The published site keeps full pages (forecast, fundamentals, scored headlines) for about 40 stocks: the top of each segment, the picks and the model portfolio. For the others this is what the screener knows.");
+  const fc10 = d?.forecast?.["10"], K = screen?.ranking;
+  $("d-tiles").innerHTML = (rated ?
+      statTile("Rank", `${fmt(r.score, 0)} <span class="muted" style="font-size:14px">of 100</span>`, `${sigTag(r.signal)}<br>momentum ${fmt(r.score_momentum, 0)} · steadiness ${fmt(r.score_steady, 0)}${K ? ` · close of ${dayOf(K.as_of)}` : ""}`) +
+      statTile("Made money in the tests", `${share(r.win_21)} / ${share(r.win_63)}`, `after 1 / 3 months, stocks labelled ${esc(r.signal)}; average ${pct(r.avg_21, 1)} / ${pct(r.avg_63, 1)} after costs${r.giant ? "<br>figures for the 100 most traded companies, where only the bottom of the list told anything" : ""}`)
+    : statTile("Label", "Not rated", screen?.rated ? "too short a price history to rank" : "no ranking we tested worked on US stocks") +
+      statTile("In 10 sessions", fc10 ? range(fc10.q05, fc10.q95) : "–", fc10 ? `90% range from this stock's own model · P(up) ${pp(fc10.p_up)}${fc10.shrink === 0 ? ", no proven edge" : ""}` : "")) +
+    statTile("Likely range in 3 months", range(r.low_63, r.high_63), r.low_63 ? `8 cases in 10, from ${fmt(r.price)} (${pct(r.dn_63, 0)} to ${pct(100 * (r.high_63 / r.price - 1), 0)})<br>in 1 month ${range(r.low_21, r.high_21)}` : "") +
+    statTile("Fair value", fmt(r.fair_value), r.fv_confidence === "unreliable" ? "its inputs contradict each other: don't rely on it" : `${pct(r.upside_pct, 1)} against the price of ${fmt(r.price)}${rated ? " · not part of the rank" : ""}${r.valuation_status === "reviewed" ? " · news-checked" : r.valuation_status === "review_needed" ? " · shock not yet checked" : ""}`);
+  const look = [...(rated ? [`<b>What the tested rule does with a stock here:</b> ${esc(ruleText(r))}`] : []), ...(r.good_results ? ["<b>The market has just liked its results.</b> Such stocks were bought at the next open and sold 63 sessions later in the tests; 63% made money, 6% on average."] : []),
+    ...(r.cautions || []).map((c) => `<b>Look twice:</b> ${c.link ? `<a href="${esc(c.link)}" target="_blank" rel="noopener noreferrer">${esc(c.text)}</a>` : esc(c.text)}.`)];
+  $("d-look").hidden = !look.length; $("d-look").innerHTML = look.map((t) => `<p>${t}</p>`).join("");
   if (!stockChart) { stockChart = makeChart($("chart-stock"), { timeVisible: false }); bindReadout(stockChart, $("ro-stock")); }
-  const cand = d.history.map((b) => ({ time: localDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
-  const lastDate = cand[cand.length - 1]?.time;
-  const path = sessionPath(d.forecast || {}, cand[cand.length - 1]?.close, lastDate, d.next_sessions);
-  setForecast(stockChart, cand, path, "d");
-  stockChart.chart.timeScale().setVisibleLogicalRange({ from: cand.length - 110, to: cand.length + path.length + 2 });
+  $("d-legend").hidden = !d;
+  $("d-chart-title").textContent = d ? "Price and the likely range for 15 sessions" : "Closing prices, the last six months";
+  if (d) {
+    const cand = d.history.map((b) => ({ time: localDate(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
+    const lastDate = cand[cand.length - 1]?.time;
+    const path = sessionPath(d.forecast || {}, cand[cand.length - 1]?.close, lastDate, d.next_sessions);
+    setForecast(stockChart, cand, path, "d");
+    stockChart.chart.timeScale().setVisibleLogicalRange({ from: cand.length - 110, to: cand.length + path.length + 2 });
+  } else {
+    const c = cl?.closes?.[sym] || [];
+    setForecast(stockChart, [], [], "d");
+    stockChart.median.setData(c.map((v, i) => ({ time: cl.dates[i], value: v })).filter((x) => x.value != null));
+    stockChart.chart.timeScale().fitContent();
+  }
+  const evs = d ? d.events : cl?.events?.[sym];
+  $("d-events").innerHTML = events(evs, 14) || '<div class="empty">Nothing in the last month: no exchange filing and no headline that names the company.</div>';
   const mcap = (x) => MK.id === "IN" ? `₹${fmt(x / 1e7, 0)} cr` : x >= 1e12 ? `$${fmt(x / 1e12, 2)}T` : `$${fmt(x / 1e9, 1)}B`;
-  const F = [["Market cap", f.marketCap, mcap], ["P/E (TTM)", f.trailingPE, (x) => fmt(x, 1)], ["Forward P/E", f.forwardPE, (x) => fmt(x, 1)],
-    ["Price / book", f.priceToBook, (x) => fmt(x, 2)], ["EV / EBITDA", f.enterpriseToEbitda, (x) => fmt(x, 1)], ["ROE", f.returnOnEquity, pp], ["Net margin", f.profitMargins, pp],
-    ["Operating margin", f.operatingMargins, pp], ["Debt / equity", f.debtToEquity, (x) => fmt(x, 0)], ["Revenue growth", f.revenueGrowth, pp], ["Earnings growth", f.earningsGrowth, pp],
-    ["Dividend yield", f.dividendYield, (x) => fmt(x, 2) + "%"], ["Beta", f.beta, (x) => fmt(x, 2)], ["Analyst target", f.targetMeanPrice, (x) => fmt(x)],
-    ["Analysts", f.numberOfAnalystOpinions, (x) => fmt(x, 0)], ["52-week range", f.fiftyTwoWeekLow, () => `${fmt(f.fiftyTwoWeekLow)}–${fmt(f.fiftyTwoWeekHigh)}`]];
+  const F = [["Market cap", f.marketCap, mcap], ["P/E (TTM)", f.trailingPE ?? r.pe, (x) => fmt(x, 1)], ["Forward P/E", f.forwardPE ?? r.fwd_pe, (x) => fmt(x, 1)],
+    ["Price / book", f.priceToBook ?? r.pb, (x) => fmt(x, 2)], ["EV / EBITDA", f.enterpriseToEbitda, (x) => fmt(x, 1)], ["ROE", f.returnOnEquity ?? r.roe, pp], ["Net margin", f.profitMargins ?? r.margin, pp],
+    ["Operating margin", f.operatingMargins, pp], ["Debt / equity", f.debtToEquity ?? r.de, (x) => fmt(x, 0)], ["Revenue growth", f.revenueGrowth ?? r.rev_growth, pp], ["Earnings growth", f.earningsGrowth ?? r.eps_growth, pp],
+    ["Dividend yield", f.dividendYield ?? r.div_yield, (x) => fmt(x, 2) + "%"], ["Beta", f.beta ?? r.beta, (x) => fmt(x, 2)], ["Analyst target", f.targetMeanPrice ?? r.street_target, (x) => fmt(x)],
+    ["Analysts", f.numberOfAnalystOpinions ?? r.n_analysts, (x) => fmt(x, 0)], ["52-week range", f.fiftyTwoWeekLow, () => `${fmt(f.fiftyTwoWeekLow)}–${fmt(f.fiftyTwoWeekHigh)}`]];
   $("d-val").innerHTML = valuationHtml(r) || '<span class="muted">Not in the screener universe.</span>';
   $("d-fund").innerHTML = F.filter(([, v]) => v !== undefined && v !== null).map(([n, v, g]) => `<div><span>${n}</span>${g(v)}</div>`).join("") +
-    (d.summary ? `<div style="grid-column:1/-1"><span>Business</span>${esc(d.summary.slice(0, 600))}</div>` : "");
-  if (d.report) $("d-report-body").innerHTML = md(d.report.text) + `<p class="muted">Written by ${esc(d.report.by)}, ${when(d.report.generated_at)} ${MK.tz_label}</p>`;
-  $("d-news").innerHTML = newsList(d.news) || '<div class="empty">No recent headlines matched this stock.</div>';
+    (d?.summary ? `<div style="grid-column:1/-1"><span>Business</span>${esc(d.summary.slice(0, 600))}</div>` : "");
+  $("d-report-card").hidden = !d || (STATIC && !d.report); $("d-news-card").hidden = !d;
+  if (d?.report) $("d-report-body").innerHTML = md(d.report.text) + `<p class="muted">Written by ${esc(d.report.by)}, ${when(d.report.generated_at)} ${MK.tz_label}</p>`;
+  $("d-news").innerHTML = d ? newsList(d.news) || '<div class="empty">No recent headlines matched this stock.</div>' : "";
 }
 function closeDrawer() { $("drawer").classList.remove("open"); $("drawer-bg").classList.remove("open"); }
 $("d-close").onclick = closeDrawer; $("drawer-bg").onclick = closeDrawer;
@@ -692,7 +849,55 @@ function renderAlerts(a, channels) {
     (a || []).map((x) => `<tr><td>${when(x.created, true, meta(x.market))} ${esc(meta(x.market).tz_label)}</td><td class="l">${esc(x.market ? meta(x.market).name : "–")}</td><td class="l">${esc(x.kind)}</td>
       <td class="l" style="white-space:normal"><b>${esc(x.title)}</b><br><span class="muted">${esc(x.body)}</span></td><td class="l">${esc(x.delivered)}</td></tr>`).join("") + "</tbody>";
 }
-let sbtChart = null;
+let evidence = null, bench = null;
+/* The study behind the labels, next to what the labels have done since they went live. */
+function renderEvidence(e) {
+  if (e) evidence = e;
+  const ev = evidence;
+  if (!ev) return;
+  const rated = !!ev.labels;
+  $("ev-tried").hidden = !rated;
+  $("ev-title").textContent = rated ? "What each label went on to do" : "Why US stocks have no buy label";
+  if (!rated) {
+    const u = ev.us || {}, rows = [["21/2013-19", "1 month, 2013–19"], ["21/2020-26", "1 month, 2020–26"], ["63/2013-19", "3 months, 2013–19"], ["63/2020-26", "3 months, 2020–26"]].filter(([k]) => u[k]);
+    $("ev-sub").textContent = usNote();
+    $("tbl-ev").innerHTML = rows.length ? `<thead><tr><th class="l">Held for</th><th>Top 10 against the average of the list</th><th>t</th></tr></thead><tbody>` +
+      rows.map(([k, n]) => `<tr><td class="l">${n}</td><td class="${cls(u[k].top_10_excess_pct)}">${pct(u[k].top_10_excess_pct, 2)}</td><td>${tnum(u[k].t)}</td></tr>`).join("") + "</tbody>" : "";
+    $("ev-note").innerHTML = '<p class="muted">The test used today\'s list of 86 companies, which are survivors, and that flatters any rule. It still found nothing.</p>';
+    return;
+  }
+  const live = bench?.equities?.labels || {}, P = ["2016-19", "2020-23", "2024-26"], L = Object.keys(LABELS);
+  const n = (o) => (o ? `<td>${share(o["profitable %"])}</td><td class="${cls(o["avg net %"])}">${pct(o["avg net %"], 1)}</td><td><span class="${Math.abs(o.t) >= 2 ? cls(o["excess %"]) : ""}">${pct(o["excess %"], 1)}</span> <span class="muted small">t ${tnum(o.t)}</span></td>` : "<td>–</td><td>–</td><td>–</td>");
+  const now = (l) => { const o = live["21"]?.labels?.[l]; return o ? `<td>${share(o.up_pct)}</td><td class="${cls(o.excess_pct)}">${pct(o.excess_pct, 1)}</td>` : '<td class="muted">–</td><td class="muted">–</td>'; };
+  const of = (set, l, h) => (l === "Good results" ? (set === "labels" ? ev.results?.up?.[h] : null) : ev[set]?.[h]?.[l]);
+  const line = (set, l) => { const a = of(set, l, "21"), b = of(set, l, "63"); return !a ? "" : `<tr><td class="l">${sigTag(l)}</td>${n(a.all)}${n(b?.all)}${P.map((k) => `<td class="${cls(b?.[k]?.["excess %"])}">${pct(b?.[k]?.["excess %"], 1)}</td>`).join("")}${set === "labels" ? now(l) : "<td></td><td></td>"}</tr>`; };
+  $("ev-sub").innerHTML = `${fmt(ev.companies, 0)} companies from NSE's own daily files, ${ev.from} to ${dayOf(ev.to, { month: "long", year: "numeric" })}, those that later collapsed or were delisted included; bought at the next open, ${fmt(ev.cost_pct, 2)}% costs. ` +
+    `"Against the average" is the lead over the average stock in the same weeks, and t says how sure it is: under 2 can be luck.`;
+  $("tbl-ev").innerHTML = `<thead><tr><th class="l" rowspan="2">Label</th><th colspan="3" class="c">After 1 month (21 sessions)</th><th colspan="3" class="c">After 3 months (63 sessions)</th><th colspan="3" class="c">3 months, against the average, by period</th><th colspan="2" class="c">Live, after 1 month</th></tr>
+    <tr>${"<th>Made money</th><th>Average</th><th>Against the average</th>".repeat(2)}${P.map((k) => `<th>${k.replace("-", "–")}</th>`).join("")}<th>Made money</th><th>Against the average</th></tr></thead><tbody>` +
+    `<tr class="group"><td colspan="12">Every company in the test</td></tr>${L.map((l) => line("labels", l)).join("")}` +
+    `<tr class="group"><td colspan="12">The 100 most traded companies only: the big banks, Reliance, TCS and the like</td></tr>${L.map((l) => line("largest", l)).join("")}</tbody>`;
+  $("ev-note").innerHTML = `<p><b>What it can and can't do.</b> The bottom of the list is the surest part: it lagged in all three periods. The top led clearly until 2023; since 2024 its lead has been smaller, and could be luck. Among the 100 most traded companies the top of the list did no better than the average, so a buy label on a large bank or a Nifty heavyweight says little.</p>` +
+    (live["21"] ? `<p class="muted">Live figures: ${plural(live["21"].days, "day")} of labels that are a month old. Neighbouring days overlap, so they count for far fewer independent tests.</p>` : `<p class="muted">The live columns fill once the first labels are a month old. They are measured exactly as in the test.</p>`);
+  const D = ev.dips || {}, W = ev.waiting || {}, G = ev.book?.largest_only || {}, N5 = ev.book?.periods?.["Nifty 500"] || {}, up = ev.results?.up?.["63"]?.all || {}, down = ev.results?.down?.["63"]?.all || {}, US = ev.us || {};
+  const y = (o) => P.map((k) => fmt(o[k]?.a_year_pct, 0)).join(", ");
+  const tried = [
+    ["A target and a stop a few percent away, out after 10 sessions", "crit", "Dropped", "This app's own plan until December. Over 13 years it made between −0.2% and +0.1% a trade after costs, whichever stocks it was used on: gains were cut at about 3.5% while losses ran to about 4%."],
+    ["Waiting for a lower price before buying", "crit", "Not used", `An order one typical day's range below the price earned ${pct(W.limit_avg_pct, 1)} a signal over a month; buying at the next open earned ${pct(W.open_avg_pct, 1)}. The best stocks tend not to come back.`],
+    ["Buying dips in strong stocks", "warn", "For timing only", `${share(D.won_pct)} of trades won, but only ${pct(D.avg_net_pct, 2)} on average. See Swing trades.`],
+    ["Buy and sell levels fitted to each stock's past year", "crit", "Dropped", "The first Swing trades tab. It showed 58–59% winners; on years it had not seen, 31–37% won."],
+    ["Stop-losses on the portfolio", "off", "Not used", "A wide stop (four typical days' range) changed nothing that matters. A tighter one (two and a half) traded far more and made less in two periods of three. The weekly review sells instead."],
+    ["Staying out while the market is weak", "off", "Not used", "The average stock did as well in the month after a weak market as after a strong one: +0.8% against +1.1% in 2013–23, +2.2% against 0.0% in 2024–26."],
+    ["Models that learn from past prices", "off", "Not used", "Linear models and boosted trees, mixed into the score, made less than the plain ranking in two periods of three. An earlier version looked brilliant until we found it had been given a hint of the future; its results were thrown away."],
+    ["Only the 100 most traded companies", "off", "No edge", `The same rule made ${y(G)}% a year in the three periods, the Nifty 500 ${y(N5)}%.`],
+    ["Avoiding stocks whose results the market disliked", "good", "Used", `They lagged the average stock by ${fmt(Math.abs(down["excess %"]), 1)}% over the next three months (t ${tnum(down.t)}). A stock on the buy list waits until its next results.`],
+    ["Buying stocks whose results the market liked", "good", "Used", `They led it by ${fmt(up["excess %"], 1)}% (t ${tnum(up.t)}); ${share(up["profitable %"])} made money over three months.`],
+    ["Fair value far above the price", "off", "Not testable", "There is no free record of what each company's figures looked like at the time. So it is shown for information and not counted in the rank."],
+    ["The same ranking on 86 large US companies", "crit", "No edge", `The top 10 lagged the list by ${fmt(Math.abs(US["21/2013-19"]?.top_10_excess_pct), 1)}% to ${fmt(Math.abs(US["21/2020-26"]?.top_10_excess_pct), 1)}% a month. US stocks get no buy label.`],
+  ];
+  $("tbl-tried").innerHTML = `<thead><tr><th class="l">Idea</th><th class="l">Verdict</th><th class="l">What the data showed</th></tr></thead><tbody>` +
+    tried.map(([a, k, v, t]) => `<tr><td class="l wrap" style="min-width:200px"><b>${a}</b></td><td class="l">${dotTag([k, v])}</td><td class="l wrap" style="min-width:320px">${t}</td></tr>`).join("") + "</tbody>";
+}
 function renderBacktests(bt, track) {
   const res = bt?.index?.results;
   if (res) {
@@ -706,48 +911,32 @@ function renderBacktests(bt, track) {
   } else {
     $("tbl-bt").innerHTML = `<tbody><tr><td class="empty">${esc(bt?.status || "Backtests are running in the background…")}</td></tr></tbody>`;
   }
-  const s = bt?.screener;
-  if (s && !s.error) {
-    $("sbt-sub").textContent = `${s.start} → ${s.end}: strategy CAGR ${pct(100 * s.strategy_cagr, 1)} vs universe ${pct(100 * s.benchmark_cagr, 1)}; ` +
-      `Sharpe ${fmt(s.strategy_sharpe, 2)} vs ${fmt(s.benchmark_sharpe, 2)}; beat the universe in ${pp(s.win_rate_vs_benchmark)} of periods; ` +
-      `max drawdown ${pct(100 * s.max_drawdown, 1)}; ${(100 * s.cost_round_trip).toFixed(2)}% round-trip cost. ${s.note}`;
-    if (!sbtChart) {
-      const c = LC.createChart($("chart-sbt"), { autoSize: true, layout: { background: { type: "solid", color: C.surface }, textColor: C.text },
-        grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } }, rightPriceScale: { borderColor: C.axis }, timeScale: { borderColor: C.axis } });
-      sbtChart = { chart: c, a: c.addLineSeries({ color: C.s1, lineWidth: 2, priceLineVisible: false }), b: c.addLineSeries({ color: C.s2, lineWidth: 2, priceLineVisible: false }) };
-      c.subscribeCrosshairMove((p) => { const x = p.seriesData?.get(sbtChart.a), y = p.seriesData?.get(sbtChart.b);
-        $("ro-sbt").textContent = x && y ? `${p.time}: strategy ${fmt(x.value, 3)} · universe ${fmt(y.value, 3)}` : ""; });
-    }
-    sbtChart.a.setData(s.equity_curve.map((e) => ({ time: e.date, value: e.strategy })));
-    sbtChart.b.setData(s.equity_curve.map((e) => ({ time: e.date, value: e.benchmark })));
-    fitOnce(sbtChart, $("chart-sbt"));
-    const fs = s.factor_sleeves;
-    $("tbl-factors").innerHTML = fs && fs.rules ? `<thead><tr><th class="l">Rule (top ${fs.names} names, held ${fs.holding_days} sessions, since ${esc(fs.start)})</th>
-      <th>CAGR</th><th>Sharpe</th><th>Max drawdown</th><th>Beat the universe</th><th>Turnover</th></tr></thead><tbody>` +
+  const s = bt?.screener, fs = s?.factor_sleeves;
+  $("factors-more").textContent = MK.rated ? " The ranking's own test, on every company there was, is at the top of this page." : "";
+  $("tbl-factors").innerHTML = fs?.rules ? `<thead><tr><th class="l">Rule (top ${fs.names} names, held ${fs.holding_days} sessions, since ${esc(fs.start)})</th>
+      <th>CAGR</th><th>Sharpe</th><th>Max drawdown</th><th>Beat the list</th><th>Turnover</th></tr></thead><tbody>` +
       Object.entries(fs.rules).map(([k, v]) => `<tr><td class="l">${esc(k)}</td><td class="${cls(v.cagr)}">${pct(100 * v.cagr, 1)}</td><td>${fmt(v.sharpe, 2)}</td>
         <td>${pct(100 * v.max_drawdown, 1)}</td><td>${v.win_rate_vs_benchmark == null ? "–" : pp(v.win_rate_vs_benchmark)}</td>
-        <td>${v.turnover == null ? "–" : pp(v.turnover)}</td></tr>`).join("") + "</tbody>" : "";
-  }
+        <td>${v.turnover == null ? "–" : pp(v.turnover)}</td></tr>`).join("") + "</tbody>" : emptyRow("Worked out once a day with the backtests.");
   const tr = Object.entries(track || {});
   $("tbl-track").innerHTML = tr.length ? `<thead><tr><th>Horizon</th><th>Scored forecasts</th><th>Direction hit rate</th><th>Inside 50% band</th><th>Inside 90% band</th><th>Mean abs. error</th></tr></thead><tbody>` +
     tr.map(([h, g]) => `<tr><td>${esc(h)}</td><td>${g.n}</td><td>${pp(g.direction_hit_rate)}</td><td>${pp(g.band50_coverage)}</td><td>${pp(g.band90_coverage)}</td><td>${fmt(g.mean_abs_error_pct, 2)}%</td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="empty">No forecasts have matured yet. Leave the app running.</td></tr></tbody>';
 }
 
+const WAY_OUT = { rank: "fell out of the top 30%", time: "time was up", target: "target", stop: "stop", withdrawn: "withdrawn" };
 function renderSignals(sig) {
-  const sm = sig?.summary || {};
-  $("sig-sum").textContent = sm.closed ? `${sm.closed} closed, ${sm.open} open. Win rate ${pp(sm.win_rate)}, average ${pct(100 * sm.avg_return, 2)} per trade` +
-    (sm.avg_excess_vs_index != null ? `, ${pct(100 * sm.avg_excess_vs_index, 2)} vs the index (beat it ${pp(sm.beat_index_rate)} of the time)` : "") +
-    `; ${pp(sm.hit_target)} reached the target, ${pp(sm.stopped_out)} were stopped out.`
-    : `${sm.open || 0} open; none closed yet. Trades close at their target, stop or after 10 sessions.`;
-  const rows = [...(sig?.open || []).map((r) => ({ ...r, state: "open" })), ...(sig?.closed || [])];
-  $("tbl-signals").innerHTML = rows.length ? `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th>Opened</th><th>Entry</th><th>Target</th><th>Stop</th>
-    <th>Closed</th><th>Exit</th><th class="l">Outcome</th><th>Return</th><th>vs index</th></tr></thead><tbody>` +
-    rows.slice(0, 60).map((r) => `<tr><td class="l">${esc(r.symbol)}</td><td class="l">${esc(r.signal)}</td><td>${esc(r.entry_date)}</td>
-      <td>${money(r.entry, 2)}</td><td>${money(r.target, 2)}</td><td>${money(r.stop, 2)}</td><td>${esc(r.exit_date || (r.state === "open" ? `due ${r.due_date}` : ""))}</td>
-      <td>${money(r.exit, 2)}</td><td class="l">${esc(r.outcome || "open")}</td><td class="${cls(r.ret)}">${r.ret != null ? pct(100 * r.ret, 2) : "–"}</td>
-      <td class="${cls(r.excess)}">${r.excess != null ? pct(100 * r.excess, 2) : "–"}</td></tr>`).join("") + "</tbody>"
-    : '<tbody><tr><td class="empty">No buy signals yet. They are recorded each time the screener runs.</td></tr></tbody>';
+  const sm = sig?.summary || {}, old = sig?.old || {}, ranked = (r) => r.signal === "Buy list" || r.signal === "Good results";
+  $("sig-sum").textContent = (MK.rated ? `Every stock that joins the buy list is bought on paper at the next open and sold when a weekly review finds it under rank 70; one whose results the market liked is sold after 63 sessions. After costs, no real orders. ` +
+      (sm.closed ? `${recordText(sm)}; ${sm.open} open. ` : `${sm.open || 0} open, none closed yet. `) : "US stocks get no signals any more: no ranking we tested worked on them. ") +
+    (old.closed || old.open ? `Before that, signals came with a target, a stop and a limit of 10 sessions: ${old.closed ? recordText(old) : "none closed"}${old.open ? `; ${old.open} still open, followed to their end` : ""}.` : "");
+  const all = [...(sig?.open || []).map((r) => ({ ...r, state: "open" })), ...(sig?.closed || [])];
+  const row = (r) => `${openRow(r)}<td class="l"><b>${esc(r.symbol)}</b></td><td class="l">${esc(String(r.signal).replace(/ candidate$/, ""))}</td><td class="l">${dayOf(r.entry_date)}</td><td>${money(r.entry, 2)}</td>
+      <td class="l">${r.exit_date ? dayOf(r.exit_date) : r.due_date ? `<span class="muted">by ${dayOf(r.due_date)}</span>` : '<span class="muted">open</span>'}</td><td>${money(r.exit, 2)}</td><td class="l">${esc(r.outcome ? WAY_OUT[r.outcome] || r.outcome : "open")}</td>
+      <td class="${cls(r.ret)}">${r.ret != null ? pct(100 * r.ret, 1) : "–"}</td><td class="${cls(r.excess)}">${r.excess != null ? pct(100 * r.excess, 1) : "–"}</td></tr>`;
+  const block = (title, rows) => (rows.length ? `<tr class="group"><td colspan="9">${title}</td></tr>${rows.slice(0, 60).map(row).join("")}` : "");
+  $("tbl-signals").innerHTML = all.length ? `<thead><tr><th class="l">Stock</th><th class="l">Signal</th><th class="l">Bought</th><th>At</th><th class="l">Sold</th><th>At</th><th class="l">Why</th><th>Return</th><th>Against the index</th></tr></thead><tbody>` +
+    block("By the ranking", all.filter(ranked)) + block("Before the ranking: target, stop, 10 sessions", all.filter((r) => !ranked(r))) + "</tbody>" : emptyRow("No signals yet.");
 }
 
 function renderOptionTrades(ot) {
@@ -830,14 +1019,15 @@ function applyMarket(m) {
   $("spot-label").textContent = m.index_name;
   $("h-intraday").textContent = `Intraday: last 3 sessions and the next ${m.bars_per_session} five-minute bars`;
   $("cues-sub").textContent = m.cues_blurb || "";
-  $("scr-title").textContent = `Equity screener, ${m.universe_name}: best risk-reward for the next 10–15 sessions`;
+  $("scr-title").textContent = m.rated ? "The ranking, stock by stock" : `Stock screener, ${m.universe_name}`;
+  for (const id of ["tab-portfolio", "tab-swing"]) $(id).hidden = !m.rated;
   $("news-title").textContent = `${m.name} market news`;
   $("bt-title").textContent = `${m.index_name} walk-forward backtests`;
   $("flows").hidden = m.id !== "IN";
-  if (!m.has_options && document.querySelector('.tab.active')?.dataset.view === "options") $("tab-index").click();
-  screen = null; followup = null; closesOf = {}; segSel = "";
+  if (document.querySelector(".tab.active")?.hidden) $("tab-index").click();
+  screen = null; followup = null; picks = null; pf = null; evidence = null; bench = null; closesOf = {}; segSel = "";
   $("own-out").innerHTML = ""; ["scr-q", "scr-signal", "scr-sector"].forEach((id) => { $(id).value = ""; });
-  for (const ch of [charts.intraday, charts.daily, sbtChart, stockChart]) if (ch) ch.fitted = false;
+  for (const ch of [charts.intraday, charts.daily, stockChart]) if (ch) ch.fitted = false;
   renderSwitch();
 }
 $("mkt-switch").addEventListener("click", (e) => {
@@ -865,11 +1055,13 @@ async function loadAll(force = false) {
       api(mq("/api/option-trades")).then((ot) => { renderOptionTrades(ot); renderOptionBacktest(ot.backtest); }).catch(() => {});
     }
     renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
-    api(mq("/api/benchmarks")).then((b) => { if (id === MK.id) renderCompare(b); }).catch(() => {});
+    const later = (path, show) => api(mq(path)).then((x) => { if (id === MK.id) show(x); }).catch((e) => console.warn(path, e.message));
+    later("/api/benchmarks", (b) => { bench = b; renderCompare(b); renderEvidence(); });
     api("/api/costs").then(renderCosts).catch(() => {});
-    api(mq("/api/swing")).then((s) => { if (id === MK.id) renderSwing(s); }).catch(() => {});
-    api(mq("/api/picks")).then((p) => { if (id === MK.id) renderPicks(p); }).catch(() => {});
-    api(mq("/api/followup")).then((f) => { if (id === MK.id) { followup = f; renderFollowup(f); } }).catch(() => {});
+    later("/api/evidence", renderEvidence);
+    later("/api/picks", renderPicks);
+    later("/api/followup", (f) => { followup = f; renderFollowup(f); });
+    if (MK.rated) { later("/api/portfolio", renderPortfolio); later("/api/swing", renderSwing); }
     try { const scr = await api(mq("/api/screener")); if (id === MK.id) renderScreener(scr); }
     catch (e) { $("scr-sub").textContent = "Screener is still computing…"; $("tbl-screener").innerHTML = ""; }
   } catch (e) {

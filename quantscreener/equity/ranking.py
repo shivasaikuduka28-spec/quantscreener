@@ -108,8 +108,9 @@ def odds(name: str | None, giant: bool = False, h: int = 21) -> dict | None:
     if not a:
         return None
     late = x.get("2024-26") or {}
-    return {"sessions": h, "cases": a["trades"], "up_pct": round(a["profitable %"], 1), "avg_pct": round(a["avg net %"], 1), "worst_tenth_pct": round(a["worst tenth %"], 1),
-            "best_tenth_pct": round(a["best tenth %"], 1), "excess_pct": round(a["excess %"], 1), "t": round(a["t"], 1),
+    # as measured: rounding here and again on the page would show 55.49 as 56
+    return {"sessions": h, "cases": a["trades"], "up_pct": a["profitable %"], "avg_pct": a["avg net %"], "worst_tenth_pct": a["worst tenth %"],
+            "best_tenth_pct": a["best tenth %"], "excess_pct": a["excess %"], "t": a["t"],
             "late_up_pct": late.get("profitable %"), "late_excess_pct": late.get("excess %")}
 
 

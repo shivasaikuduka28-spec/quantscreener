@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     # Other running costs to show on the Costs tab, e.g. "VPS:6,Domain:1.2" (USD a month)
     cost_fixed_monthly: str = ""
     valuation_reviews_per_cycle: int = 4  # LLM news checks of shocked stocks and top picks per refresh
-    news_lookups: int = 16           # searches per refresh for the reason of a move nothing stored explains (twice as many while the market is shut; 0 = off)
+    news_lookups: int = 12           # searches per market and refresh for the reason of a move nothing stored explains (Google refuses after about 24 in a row; 0 = off)
 
     # --- Notifications ------------------------------------------------------
     telegram_bot_token: str = ""

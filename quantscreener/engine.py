@@ -180,13 +180,12 @@ class MarketDesk:
     def _look_up(self, now: datetime):
         """Search the news for what moved a stock, a sector or the index when nothing stored says why."""
         rows = (self.screener.last or {}).get("rows", [])
-        n = self.s.news_lookups * (1 if self._active() else 2)
-        if n <= 0 or self.s.synthetic or not rows:
+        if self.s.news_lookups <= 0 or self.s.synthetic or not rows:
             return
         closes = followup.closes_frame({r["symbol"]: self.screener._prices[r["symbol"]] for r in rows if r["symbol"] in self.screener._prices})
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
         t = time.time()
-        got = self.lookup.run(closes, idx, self.screener.universe, followup.groups_of(rows), self._safe(self._followed) or set(), now, n)
+        got = self.lookup.run(closes, idx, self.screener.universe, followup.groups_of(rows), self._safe(self._followed) or set(), now, self.s.news_lookups)
         log.info("%s news searches: %s in %.0fs", self.m.id, got, time.time() - t)
 
     def _models(self, sentiment: float, inputs: dict, data) -> dict:

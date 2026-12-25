@@ -6,7 +6,7 @@ import pytest
 from quantscreener.config import Settings
 from quantscreener.data.base import IST
 from quantscreener.markets import get_markets
-from quantscreener.news.context import Context, about_groups, group_members, own_news, tone
+from quantscreener.news.context import Context, about_groups, group_members, moved, own_news, tone
 from quantscreener.news.engine import impact_weight, lexicon_sentiment
 from quantscreener.storage import Store
 
@@ -220,3 +220,33 @@ def test_a_market_report_of_the_evening_before_does_not_explain_a_day(ctx):
     headline(ctx, "Bank stocks sink 2%", hours=17)
     got = [e["title"] for e in ctx.on_big_days(big, SECTORS)["HDFCBANK"]["2026-12-14"]]
     assert got == ["Bank stocks fall 2% after RBI tightens provisioning", "Bank stocks sink 2%"]              # the cause first; the market report gives way
+
+
+@pytest.mark.parametrize("title,way", [
+    ("Maharashtra farm relief package, pension liabilities hit PSU bank stocks", -1),   # 16 December: the reason, but neither "fall" nor "after"
+    ("Cyber fears, credit worries drag PSB shares lower; PSU Bank index falls", -1),    # 21 December
+    ("RBI hike lifts banks", 1),
+    ("Sensex rises 0.52% as RBI hike lifts banks, Nifty gains", 1),
+    ("Sensex rises as pharma lifts index; banks fall 2%, shares sink", 0),              # both ways
+    ("SBI hits record high", 0),
+])
+def test_which_way_a_headline_says_prices_went(title, way):
+    assert moved(title) == way
+
+
+def test_a_day_s_reason_may_come_first_in_the_headline(ctx):
+    big = {"SBIN": [("2026-12-11", "2026-12-14", -1)]}
+    headline(ctx, "Nifty PSU Bank index slides 3%; BOI, UBI, BOB down up to 5%", hours=21)
+    headline(ctx, "Farm relief package, pension liabilities hit PSU bank stocks", hours=15)
+    headline(ctx, "Anjali Labtech IPO opens today: Why brokerages recommend subscribing", hours=23, symbols=["SBIN"])
+    headline(ctx, "8th Pay Commission: check SBI's fitment factor estimate", hours=22, symbols=["SBIN"])
+    got = [e["title"] for e in ctx.on_big_days(big, SECTORS)["SBIN"]["2026-12-14"]]
+    assert got == ["Farm relief package, pension liabilities hit PSU bank stocks", "Nifty PSU Bank index slides 3%; BOI, UBI, BOB down up to 5%"]
+
+
+def test_a_filing_after_the_close_moves_the_next_session(ctx):
+    """An order NSE received at 19:37 can't have moved that day's price."""
+    filing = lambda at: {"time": at, "subject": "Action(s) taken or orders passed", "text": "", "link": None}
+    ctx.store.put("filings:IN", {"looked": None, "items": {"SBIN": [filing("2026-12-11T19:37:00+05:30"), filing("2026-12-11T14:00:00+05:30")]}})
+    days = ctx.on_big_days({"SBIN": [("2026-12-10", "2026-12-11", -1), ("2026-12-11", "2026-12-14", -1)]}, SECTORS)["SBIN"]
+    assert [e["when"][11:16] for e in days["2026-12-11"]] == ["14:00"] and [e["when"][11:16] for e in days["2026-12-14"]] == ["19:37"]

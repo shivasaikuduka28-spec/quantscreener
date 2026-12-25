@@ -60,11 +60,15 @@ WRAP = re.compile(r"\bsensex\b|\bstock market\b|\bclosing bell\b|\bstocks? to (?
                   r"\b(?:top|biggest|major) (?:gainers?|losers?|movers?)\b|\bgainers? (?:and|&|,) losers?\b|\b(?:buzzing|trending) stocks\b|\bstocks in (?:news|focus)\b|"
                   r"\bmarket (?:wrap|live|highlights|closing)\b|\b(?:share|stock) price (?:highlights|history|live|today|updates?|chart)\b|"
                   r"\bnifty(?: 50)?\b(?! (?:psu|bank|private|it|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare))", re.I)
-ECONOMY = re.compile(r"\b(?:gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
+ECONOMY = re.compile(r"\b(?:ipo|pay commission|gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
 ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
 # a sector's fall is a warning only when the headline says what caused it: the price already tells the rest
 CAUSE = re.compile(r"\b(?:after|as|amid|following|over(?! (?:\d|₹|rs\b))|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
+# "pension liabilities hit PSU bank stocks", "a proposed bill lifts lenders": the cause comes first
+_PRICES = r"\b[^,;:|]{0,40}?\b(?:stocks?|shares?|banks?|lenders?|index|markets?)\b"
+HITS = re.compile(r"\b(?:hits?|drags?|dents?|weighs? on|spooks?|pressures?|batters?|hammers?|rattles?)" + _PRICES, re.I)
+LIFTS = re.compile(r"\b(?:lifts?|boosts?|cheers?|buoys?|props? up)" + _PRICES, re.I)
 # reports on the whole market; "Nifty Bank" and the like are about a sector
 MARKET = {"IN": re.compile(r"\bsensex\b|\bnifty(?: 50)?\b(?! ?(?:psu|bank|private|it\b|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare|mid|small|next|prediction|outlook))", re.I),
           "US": re.compile(r"\bs&p 500\b|\bwall street\b|\bdow\b|\bnasdaq\b|\bu\.?s\.? stocks\b", re.I)}
@@ -129,6 +133,13 @@ def tone(it: dict, group: bool = False) -> int:
     # nothing plain in the words: an AI's reading counts, the word list's doesn't
     s, impact = it.get("sentiment") or 0.0, it.get("impact") or 0.0
     return 0 if it.get("scored_by") in (None, "lexicon") or abs(s) < 0.4 or impact < 0.5 else 1 if s > 0 else -1
+
+
+def moved(title: str) -> int:
+    """Which way a headline says prices went: 1 or -1, or 0 when it doesn't say or says both."""
+    t = PAPER.sub("", title)
+    up, down = bool(MOVED[0].search(t) or LIFTS.search(t)), bool(MOVED[1].search(t) or HITS.search(t))
+    return 0 if up == down else 1 if up else -1
 
 
 def own_news(title: str, financial: bool = False) -> bool:
@@ -241,7 +252,8 @@ class Context:
 
     # ------------------------------------------------------------ both together
     def _gather(self, symbols, sectors: dict[str, str], days: int = 30) -> tuple[dict[str, list[dict]], dict[str, list[list[dict]]], dict[tuple, int]]:
-        """(each stock's own filings and headlines, its groups' clear ones by group, good or bad news by headline)."""
+        """(each stock's own filings and headlines, its groups' headlines that say which way they
+        went, by group, and that way, by headline)."""
         want, members = set(symbols), group_members(sectors) if self.m.id == "IN" else {}
         oldest = (self.m.cal.now() - timedelta(days=days)).isoformat()
         got: dict[str, list[dict]] = {s: [] for s in symbols}
@@ -253,13 +265,14 @@ class Context:
         by_group: dict[str, list[dict]] = {}
         for it in self.recent():
             e = {"when": it["published"], "kind": "news", "title": it["title"], "link": it.get("link"), "source": it.get("source"), "sentiment": it.get("sentiment")}
-            says[(e["when"], e["title"])] = tone(it, group=bool(it["groups"]))
+            clear = tone(it, group=bool(it["groups"]))
+            way = says[(e["when"], e["title"])] = clear or moved(it["title"])
             for s in it.get("symbols") or []:
                 if s in want and self._about(s, it, sectors):
                     got[s].append(e)
-            if it["groups"] and tone(it, group=True) and not TIPS.search(it["title"]):
+            if it["groups"] and way and not TIPS.search(it["title"]):
                 for g in it["groups"]:
-                    by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g})
+                    by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g, "clear": bool(clear)})
         return got, {s: [by_group.get(g, []) for g, who in members.items() if s in who] for s in symbols}, says
 
     def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = 30) -> dict[str, list[dict]]:
@@ -269,7 +282,7 @@ class Context:
         out = {}
         for s in symbols:
             first = (since or {}).get(s)
-            xs = _once(e for e in got[s] + [e for es in sector[s] for e in es[:6]] if not first or e["when"][:10] >= first)
+            xs = _once(e for e in got[s] + [e for es in sector[s] for e in [e for e in es if e["clear"]][:6]] if not first or e["when"][:10] >= first)
             if xs:
                 # filings and sector news must not be crowded out by a stock with many headlines
                 out[s] = xs[:n] if len(xs) <= n else sorted(_mix(xs, n), key=lambda e: e["when"], reverse=True)
@@ -291,12 +304,15 @@ class Context:
 
     def _on(self, e: dict, before: str, day: str) -> bool:
         """Reported between the close of the session before and the end of that day. A report on the
-        market counts from the day's open: the evening before, it is about that evening's close."""
-        start = f"{day}T{self.m.cal.open:%H:%M}" if e["kind"] != "filing" and WRAP.search(e["title"]) else f"{before}T{self.m.cal.close:%H:%M}"
-        return start < e["when"][:16] and e["when"][:10] <= day
+        market counts from the day's open: the evening before, it is about that evening's close. What
+        a company files after the close moves the next session, not this one."""
+        opens, closes, at = f"{self.m.cal.open:%H:%M}", f"{self.m.cal.close:%H:%M}", e["when"][:16]
+        if e["kind"] == "filing":
+            return f"{before}T{closes}" < at <= f"{day}T{closes}"
+        return (f"{day}T{opens}" if WRAP.search(e["title"]) else f"{before}T{closes}") < at and at[:10] <= day
 
     @staticmethod
-    def _explains(e: dict, tone_: int) -> int:
+    def _explains(e: dict, way: int) -> int:
         """How much a report says about why: a cause before a mere move, the company's own news and
         its sector's before a market report that mentions the sector."""
         if e["kind"] == "filing":
@@ -304,7 +320,8 @@ class Context:
         if WRAP.search(e["title"]):
             return 0
         t = PAPER.sub("", e["title"])
-        return (2 if tone_ else 0) + (2 if CAUSE.search(t) and tone_ else 0) + bool(DRIVER.search(t)) + (e["kind"] == "news")
+        cause = CAUSE.search(t) or HITS.search(t) or LIFTS.search(t)
+        return (2 if way else 0) + (2 if way and cause else 0) + bool(DRIVER.search(t)) + (e["kind"] == "news")
 
     def market_days(self, days: list[tuple[str, str, int]]) -> dict[str, dict]:
         """{day: the headline that best says why the whole market moved that day}. One that names a
@@ -316,8 +333,7 @@ class Context:
                 at, t = it["published"][11:16], PAPER.sub("", it["title"])
                 if it["published"][:10] != b or at < opens or not MARKET[self.m.id].search(t) or GUESS.search(t) or not (DRIVER.search(t) or WHY.search(t)):
                     continue
-                up, down = (bool(w.search(t)) for w in MOVED)
-                if up == down or (1 if up else -1) != way:
+                if moved(t) != way:
                     continue
                 late = at >= closes
                 rank = (bool(DRIVER.search(t)), late)

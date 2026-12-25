@@ -352,7 +352,9 @@ def main():
     bands = {"90-100": (.9, 1.01), "70-90": (.7, .9), "30-70": (.3, .7), "10-30": (.1, .3), "0-10": (0, .1)}
     rows = []
     proof["labels"], proof["largest"] = {}, {}
-    for scope, member, sc in (("all 300", inU, E), ("100 most traded", big, Ebig)):
+    # a label is a place among all 300, also for a giant: "largest" is what it meant for the 100 most traded
+    into = {"all 300": "labels", "100 most traded, by the same labels": "largest"}
+    for scope, member, sc in (("all 300", inU, E), ("100 most traded, by the same labels", big, E), ("100 most traded, ranked among themselves", big, Ebig)):
         for h in (10, 21, 63):
             groups = {b: (sc > lo) & (sc <= hi) for b, (lo, hi) in bands.items()}
             groups |= {"Buy list": (sc > rk.BUY) & ~waits, "Wait": (sc > rk.BUY) & waits, "Hold": (sc > rk.KEEP) & (sc <= rk.BUY),
@@ -365,8 +367,8 @@ def main():
                         continue
                     r = outcome(raw[h], ex[h], k, h, vol)
                     rows.append({"stocks": scope, "hold": h, "score": b, "period": label, **{n: v for n, v in r.items() if n != "z"}})
-                    if h != 10 and b not in bands:
-                        at_ = proof["labels" if scope == "all 300" else "largest"].setdefault(str(h), {}).setdefault(b, {})
+                    if scope in into and b not in bands:
+                        at_ = proof[into[scope]].setdefault(str(h), {}).setdefault(b, {})
                         at_["all" if label == "2016-26" else label] = {n: (v if n == "z" else round(v, 2)) for n, v in r.items() if scope == "all 300" or n != "z"}
     show("What each part of the list went on to do", pd.DataFrame(rows), 1, "Chosen score, out of sample. Excess = minus the average stock, before costs. t from weekly averages.")
 

@@ -90,6 +90,7 @@ def test_the_ranking_s_signals_follow_the_weekly_rule(m):
     rev = {"2026-12-11": {"as_of": "2026-12-11", "for": "2026-12-14", "ranks": {"BANK0": 61.0}}}
     x, a = one(rev, signal="Neutral", score=61.0)
     assert x["action"] == "exit" and "sell at the open on 14 December" in x["text"] and a[0][0].endswith(":rank") and "top 30%" in a[0][2]
+    told = a[0][0]
     assert one({"2026-12-04": {**rev["2026-12-11"], "for": "2026-12-07"}}, signal="Hold", score=84.0)[0]["action"] == "hold"  # decided before it was bought
     # a 1:2 split since: the entry is read from today's price history
     half = {k: (v / 2 if k == "BANK0" else v) for k, v in prices.items()}
@@ -98,7 +99,10 @@ def test_the_ranking_s_signals_follow_the_weekly_rule(m):
     x, a = one(s=sig(ix, signal="Good results", stop=None, target=None, due_date="2027-03-05"), signal="Neutral", score=40.0)
     assert x["action"] == "hold" and "5 March" in x["text"]
     x, a = one(s={**s, "outcome": "rank", "exit_date": "2026-12-14", "exit": 950.0, "index_exit": 24800.0})
-    assert x["action"] == "closed" and "top 30%" in x["text"]
+    assert x["action"] == "closed" and "top 30%" in x["text"] and not a
+    # reviewed only on the morning it is sold: the first refresh after the open still says so, under the same key
+    x, a = one(s={**s, "outcome": "rank", "exit_date": now.date().isoformat(), "exit": 950.0, "index_exit": 24800.0})
+    assert a[0][0] == told and "sold at today's open" in a[0][2] and "950.00" in a[0][3]
 
 
 def test_missing_data_does_not_break_the_page(m):

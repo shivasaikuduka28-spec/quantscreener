@@ -630,7 +630,7 @@ class MarketDesk:
         if self.screener.last:
             cands += rules.review_alerts(self.screener.last, self.s, self.m, now)
         cands += rules.outage_alerts(self.llm.outages(), self.m, now)
-        if self.cal.is_trading_day(now.date()) and now.time() >= self.cal.open:
+        if self.cal.is_trading_day(now.date()) and (active or now.time() >= self.cal.open):  # before the open too: that is when to sell
             cands += followup.alerts(self.state.get("followup"), self.m, now)
         cands += rules.brief_alerts(self.state, self.screener.last, news, self.s, self.m, now)
         since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()

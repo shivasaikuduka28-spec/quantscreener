@@ -203,6 +203,9 @@ def alerts(report: dict | None, m, now: datetime) -> list[tuple]:
             title = f"{name} {x['symbol']}: {'stop hit, sell' if at_stop else 'out of the top 30%, sell' if x.get('ranked') else 'reason gone, sell'}"
             out.append((f"{m.id}:exit:{x['id']}:{'stop' if at_stop else 'rank' if x.get('ranked') else 'gone'}", "exit", title, f"Now {_money(x['price'], cur)}{ret}. {x['text']}{split}",
                         "high", {"symbol": x["symbol"], "market": m.id, "view": "followup"}))
+        elif x["action"] == "closed" and x["exit_date"] == today and x["status"] == "rank":  # same key as above: said once, here only if there was no time before
+            out.append((f"{m.id}:exit:{x['id']}:rank", "exit", f"{name} {x['symbol']}: out of the top 30%, sold at today's open",
+                        f"Out at {_money(x['exit'], cur)}{ret}. {x['text']}{split}", "high", {"symbol": x["symbol"], "market": m.id, "view": "followup"}))
         elif x["action"] == "closed" and x["exit_date"] == today and x["status"] in ("target", "time", "withdrawn"):
             what = {"target": "target reached", "time": "time limit reached, close it", "withdrawn": "no longer a buy, close it"}[x["status"]]
             out.append((f"{m.id}:exit:{x['id']}:{x['status']}", "exit", f"{name} {x['symbol']}: {what}",

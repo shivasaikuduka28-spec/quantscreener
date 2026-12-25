@@ -1,9 +1,9 @@
 # Runs the app against live market data on a GitHub-hosted runner (a US data
 # centre with open internet) and publishes the results as a check run named
 # "Live data report" on the commit. Start it from the Actions tab ("Run
-# workflow") or push to the development branch. NSE's website usually blocks
-# data-centre addresses, so the NSE rows are expected to fail here; everything
-# else should pass.
+# workflow") or push to the development branch. NSE's website answers GitHub's
+# runners (unlike many other data centres), so every row should pass; Kalshi
+# has no events to show around US holidays.
 name: Live data check
 
 on:

@@ -201,7 +201,7 @@ class Lookup:
                 out.append({**row, "id": hashlib.sha1(k.encode()).hexdigest()[:16]})
         return out[:KEEP]
 
-    def run(self, closes: pd.DataFrame, index: pd.Series, sectors: dict[str, str], kinds: dict[str, str], followed, now: datetime, n: int = 12) -> dict:
+    def run(self, closes: pd.DataFrame, index: pd.Series, sectors: dict[str, str], kinds: dict[str, str], followed, now: datetime, n: int = 16) -> dict:
         """Search for the `n` most useful of them and store what is found (network I/O)."""
         want = self.wanted(closes, index, sectors, kinds, followed, now)
         some = [x for x in want if x.what in WORDS.get(self.m.id, {})][:max(n // 3, 1)]

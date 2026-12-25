@@ -25,7 +25,7 @@ from quantscreener.engine import Engine  # noqa: E402
 from quantscreener.features import daily_features  # noqa: E402
 from quantscreener.models.backtest import walk_forward  # noqa: E402
 from quantscreener.models.forecaster import SHRINK_GRID, _make_models  # noqa: E402
-from gap import gaps, walk_forward_gap  # noqa: E402
+from quantscreener.models.gap import gaps, walk_forward_gap  # noqa: E402
 
 PERIODS = (("all", "1900-01-01", "2100-01-01"), ("to 2022", "1900-01-01", "2022-12-31"), ("2023-26", "2023-01-01", "2100-01-01"))
 COST = 0.0004  # both sides
@@ -91,7 +91,7 @@ def main():
         f = daily_features(idx, vix, cues, svc.cutoffs(idx.index))
         v = svc._align_daily(vix, idx.index)
         t0 = time.time()
-        fr = {h: walk_forward(f, c, v, h, svc.daily_bpy, 20, min_train=500, step=63, vol_model=svc.s.daily_vol_model, open_=o)["_frame"] for h in (1, 2, 3, 5)}
+        fr = {h: walk_forward(f, c, v, h, svc.daily_bpy, 20, min_train=500, step=63, vol_model=svc.s.daily_vol_model)["_frame"] for h in (1, 2, 3, 5)}
         print(f"{mid} forecasts {time.time() - t0:.0f}s", file=sys.stderr, flush=True)
         one = fr[1]["pred_ret"].rename("one")
         g = gaps(o, c).rename("gap")

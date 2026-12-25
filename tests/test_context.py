@@ -154,6 +154,16 @@ def test_one_story_in_several_papers_is_told_once(ctx):
     ("Angel One Promoter Eyes Rs 1,000-1,400 Crore Stake Sale To Fund Personal Commitments: Sources", True),
     ("Vedanta Aluminium ₹3,400 cr buyback: shares fall 3% from day's high; offer price, record date", True),
     ("Axis Bank launches offer for sale of its Max Life stake", True),
+    ("Top gainers and losers, Dec 24: TechM drops 4%, HUL falls 3%, AEL, Grasim shares rise 1%; check list - Upstox", False),  # was "bad news" for Grasim
+    ("Stocks in focus today: TCS, Infosys, Axis Bank and more", False),
+    ("Grasim stock in focus after board clears fund raising", True),
 ])
 def test_adverts_and_brokers_lists_are_not_company_news(title, ours):
     assert own_news(title) is ours
+
+
+def test_a_headline_about_several_companies_must_say_the_same_of_each():
+    t = lambda title, *symbols: tone({"title": title, "symbols": list(symbols)})
+    assert t("TechM drops 4%, HUL falls 3%, Grasim shares rise 1%", "TECHM", "HINDUNILVR", "GRASIM") == 0
+    assert t("Gold financiers under pressure: Muthoot Finance, Manappuram, IIFL fall up to 35% in 2026", "MUTHOOTFIN", "MANAPPURAM", "IIFL") == -1
+    assert t("Tata Steel falls 4% as profit rises less than hoped", "TATASTEEL") == -1  # one company: what it did is said first

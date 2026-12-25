@@ -52,9 +52,13 @@ RELIEF = re.compile(r"clean chit|quash|sets? aside|relief|dismiss|settles?\b|acq
 UP = re.compile(r"\b(?:surges?|soars?|rall(?:y|ies|ied)|jumps?|zooms?|rebounds?|recovers?|bounces? back|(?:rises?|gains?|climbs?|advances?|up(?! to\b))\b[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
 DOWN = re.compile(r"\b(?:plunges?|crash(?:es|ed)?|tumbles?|slumps?|tanks?|sinks?|nosedives?|hammered|sell-?off|heavy selling|(?:falls?|fell|drops?|slides?|slips?|declines?|sheds?|loses?|down)\b"
                   r"[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
+EITHER_WAY = (re.compile(r"\b(?:ris(?:es?|ing)|rose|gain(?:s|ed)?|climbs?|advances?|up(?! to\b)|surges?|soars?|rall(?:y|ies)|jumps?|zooms?)\b", re.I),
+              re.compile(r"\b(?:falls?|fell|drops?|slides?|slips?|declines?|sheds?|loses?|down|sinks?|tumbles?|slumps?|plunges?|crash(?:es)?|tanks?)\b", re.I))
 # a stock named in a market report or a broker's list, and a bank's economists on the economy, are not news about the company
 WRAP = re.compile(r"\bsensex\b|\bstock market\b|\bclosing bell\b|\bstocks? to (?:buy|watch|avoid)\b|\b(?:stock|share) (?:picks?|ideas?|recommendations?)\b|"
                   r"\btop picks?\b|\bpicks \d+\b|\b(?:among|these|top|best) \d+ (?:[\w-]+ ){0,3}stocks\b|\b52-week\b|\bdow\b|\bwall street\b|"
+                  r"\b(?:top|biggest|major) (?:gainers?|losers?|movers?)\b|\bgainers? (?:and|&|,) losers?\b|\b(?:buzzing|trending) stocks\b|\bstocks in (?:news|focus)\b|"
+                  r"\bmarket (?:wrap|live|highlights|closing)\b|"
                   r"\bnifty(?: 50)?\b(?! (?:psu|bank|private|it|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare))", re.I)
 ECONOMY = re.compile(r"\b(?:gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
@@ -103,6 +107,8 @@ def tone(it: dict, group: bool = False) -> int:
     if BAD.search(t) and not group:
         return -1
     said = re.split(r"\b(?:after|as|amid|despite)\b", t, maxsplit=1, flags=re.I)[0]  # "recovers after falling 5%"
+    if len(it.get("symbols") or []) > 1 and all(w.search(said) for w in EITHER_WAY):
+        return 0  # several companies moving different ways: the headline doesn't say which did what
     up, down = UP.search(said), DOWN.search(said)
     if bool(up) != bool(down):
         return 1 if up else -1

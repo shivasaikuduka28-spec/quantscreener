@@ -145,7 +145,8 @@ def daily_features(df: pd.DataFrame, vix: pd.Series | None = None, cues: dict[st
         # the US session that ends before India opens, but not the Nikkei
         # session that closes two hours into it. Live, a cue session still in
         # progress counts with its latest price.
-        lv = np.log(_levels_asof(s, at))
+        lv = _levels_asof(s, at)
+        lv = np.log(np.where(lv > 0, lv, np.nan))  # crude oil traded below zero in April 2020
         f[key] = np.r_[np.nan, np.diff(lv)] if len(lv) else lv
     return f.replace([np.inf, -np.inf], np.nan)
 

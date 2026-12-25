@@ -108,6 +108,10 @@ def _command(args):
                 print(f"  {r['name']:<20} {r['date']}  median {r['median']:>10,.1f} ({r['median_change_pct']:+.2f}%)  "
                       f"50%: {r['low50']:,.0f}-{r['high50']:,.0f}  90%: {r['low90']:,.0f}-{r['high90']:,.0f}  "
                       f"P(up) {100 * r['p_up']:.0f}%")
+            if fc.get("open"):
+                o = fc["open"]
+                print(f"  Likely open          {o['date']}  {o['level']:>17,.1f} ({o['gap_pct']:+.2f}%)  50%: {o['low50']:,.0f}-{o['high50']:,.0f}  "
+                      f"left after the open {o['left_pct']:+.2f}%")
             path = (fc.get("daily") or {}).get("path") or []
             if path:
                 base = fc.get("spot") or fc["daily"]["base_close"]

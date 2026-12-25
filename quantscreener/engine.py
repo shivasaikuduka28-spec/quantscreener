@@ -417,7 +417,7 @@ class MarketDesk:
                 p = intr[k]
                 target = datetime.fromtimestamp(p["t"], self.cal.tz).isoformat()
                 pu = fc["intraday"]["horizons"].get(str(k + 1), {}).get("p_up", 0.5)
-                self.store.log_prediction(made, target, sym, f"intraday_{k + 1}bars", spot, p, pu)
+                self.store.log_prediction(made, target, sym, f"intraday_{k + 1}bars", fc["intraday"].get("from") or spot, p, pu)
 
     def _log_signals(self):
         """Paper-trade the ranking's signals as they were tested: a stock that is on

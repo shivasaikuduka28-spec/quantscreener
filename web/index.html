@@ -86,7 +86,7 @@
       </div>
       <div class="card">
         <h2>Model skill (held-out validation)</h2>
-        <p class="sub">"Edge used" is how much of the model's directional view survives validation. 0% means no proven edge, so the forecast is a calibrated range, not a call.</p>
+        <p class="sub">"Edge used" is how much of the model's directional view survives validation. 0% means no proven edge, so the forecast is a calibrated range, not a call. The edge for the next session is the opening gap, foreseen from overseas markets: the opening price has it too, so nobody can trade it. Sessions after it add only width.</p>
         <div class="table-wrap"><table id="tbl-skill"></table></div>
       </div>
     </div>
@@ -338,7 +338,7 @@
       <h2 id="bt-title">Nifty 50 walk-forward backtests</h2>
       <p class="sub">Every forecast comes from a model trained only on earlier data. Compare the direction columns with 50% and the range with 90%.</p>
       <div class="table-wrap"><table id="tbl-bt"></table></div>
-      <p class="sub mt">A daily forecast counts from the last close but knows how overseas markets have moved since, and the opening price knows it too. Part of every right call is that opening gap, which is gone before anyone can trade it. <b>Right from the open on</b> and <b>Trading it</b> count only what came after the open, less costs.</p>
+      <p class="sub mt">A daily forecast counts from the last close but knows how overseas markets have moved since, and the opening price knows it too. Part of every right call is that opening gap, which is gone before anyone can trade it. <b>Right from the open on</b> and <b>Trading it</b> count only what came after the open, less costs.<span id="bt-open"></span></p>
     </div>
     <div class="card mt">
       <h2>Index forecasts: live track record</h2>

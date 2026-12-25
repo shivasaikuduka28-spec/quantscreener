@@ -17,7 +17,8 @@ from scipy.stats import norm
 from ..data.base import Calendar, to_tz
 from ..features import cue_known_at, daily_features, intraday_features
 from .backtest import walk_forward, walk_forward_to_close
-from .forecaster import QUANTILES, MultiHorizonForecaster
+from .gap import WORTH, GapModel, gaps, score, walk_forward_gap
+from .forecaster import QUANTILES, MultiHorizonForecaster, add_returns, later_days
 
 log = logging.getLogger(__name__)
 
@@ -42,18 +43,6 @@ def future_bar_times(last: pd.Timestamp, n: int, cal: Calendar) -> list[pd.Times
     return out[:n]
 
 
-def _combine(a: dict[float, float], b: dict[float, float]) -> dict[float, float]:
-    """Sum of two independent log-return distributions given as quantiles; the
-    medians add and each side's half-width adds in quadrature."""
-    med = a[0.5] + b[0.5]
-    out = {0.5: med}
-    for q in QUANTILES:
-        if q == 0.5:
-            continue
-        out[q] = med + math.copysign(math.hypot(a[q] - a[0.5], b[q] - b[0.5]), q - 0.5)
-    return out
-
-
 def _p_up_from_q(q: dict[float, float]) -> float:
     med = q[0.5]
     hw = (q[0.95] - q[0.05]) / (2 * Z90) or 1e-9
@@ -72,6 +61,7 @@ class IndexService:
         self.intraday_bpy = self.session_bars * market.days_per_year
         self.intraday_model: MultiHorizonForecaster | None = None
         self.daily_model: MultiHorizonForecaster | None = None
+        self.gap_model: GapModel | None = None
         self.trained_at: dict[str, float] = {}
         self.backtests: dict = {}
         self._lock = threading.Lock()
@@ -137,6 +127,7 @@ class IndexService:
                     vix_al = self._align_daily(vix, idx.index)
                     self.daily_model = MultiHorizonForecaster(DAILY_H, self.daily_bpy, 20,
                                                               vol_model=self.s.daily_vol_model).fit(f, idx["close"], vix_al)
+                    self.gap_model = GapModel().fit(f, gaps(idx["open"], idx["close"]))
                     self.trained_at["daily"] = now
                     log.info("%s daily model trained on %d rows", self.m.id, len(idx))
             if force or now - self.trained_at.get("intraday", 0) > 1800:
@@ -178,7 +169,7 @@ class IndexService:
                      "session_bars": self.session_bars}
 
         bars, vix = inputs.get("intraday") or self._intraday_inputs()
-        spot = float(bars["close"].iloc[-1]) if len(bars) else None
+        spot = last = float(bars["close"].iloc[-1]) if len(bars) else None
         out["spot"] = spot
         out["last_bar"] = bars.index[-1].isoformat() if len(bars) else None
 
@@ -195,11 +186,12 @@ class IndexService:
             paths = self.intraday_model.path(f, bars["close"], v, n, news_shift / 2)
             times = future_bar_times(bars.index[-1], n, self.cal)
             out["intraday"] = {
+                "from": last,
                 "history": [{"t": int(ts.timestamp()), "o": r.open, "h": r.high, "l": r.low, "c": r.close}
                             for ts, r in bars.tail(n * 3).iterrows()],
-                "path": [{"t": int(ts.timestamp()), **{f"q{int(q*100):02d}": float(spot * np.exp(paths[q][i])) for q in QUANTILES}}
+                "path": [{"t": int(ts.timestamp()), **{f"q{int(q*100):02d}": float(last * np.exp(paths[q][i])) for q in QUANTILES}}
                          for i, ts in enumerate(times)],
-                "horizons": {str(h): self._fmt(d, spot) for h, d in intraday_fc.items()},
+                "horizons": {str(h): self._fmt(d, last) for h, d in intraday_fc.items()},
                 "skill": self.intraday_model.skill_summary(),
             }
 
@@ -213,6 +205,10 @@ class IndexService:
             base_close = float(complete["close"].iloc[-1])
             base_date = complete.index[-1].date()
             open_today = out["market_open"]
+            if not open_today and (not len(bars) or bars.index[-1].date() <= base_date):
+                # shut: count from the official close (on NSE the average of the last half hour), as every
+                # quoted change does; the last 5-minute bar can be a tenth of a percent away from it
+                out["spot"] = spot = base_close
             days = self.cal.next_trading_days(base_date, 10)
             daily_points = []
             today_q = None
@@ -223,15 +219,9 @@ class IndexService:
                            for q in QUANTILES}
             # P(up) is quoted against the live spot (what a trader compares with now)
             to_spot = math.log((spot or base_close) / base_close)
+            first = today_q or self._ret_q_at(dfc, 1)
             for k, d in enumerate(days, start=1):
-                if today_q is not None:
-                    if k == 1:
-                        q = today_q
-                    else:
-                        inc = self._increment(dfc, 1, k)
-                        q = _combine(today_q, inc)
-                else:
-                    q = self._ret_q_at(dfc, k)
+                q = first if k == 1 else add_returns(first, later_days(self._ret_q_at(dfc, 1, "flat_q"), self._ret_q_at(dfc, k, "flat_q")))
                 daily_points.append({
                     "date": d.isoformat(),
                     "t": int(self.cal.session_close(d).timestamp()),
@@ -247,30 +237,35 @@ class IndexService:
                 "skill": self.daily_model.skill_summary(),
             }
             out["headline"] = self._headline(daily_points, open_today, spot or base_close)
+            if not open_today:
+                out["open"] = self._likely_open(f, base_close, days[0], daily_points[0])
         return out
 
-    def _ret_q_at(self, dfc: dict, k: int) -> dict[float, float]:
+    def _likely_open(self, f: pd.DataFrame, base_close: float, day, point: dict) -> dict | None:
+        """Where the next session is likely to open: the part of the forecast that
+        will be in the price before anyone can trade."""
+        m = self.gap_model
+        g = m.predict(f.tail(1)) if m is not None and m.beta is not None and m.explained >= WORTH else None
+        if g is None:
+            return None
+        g = float(g[0])
+        return {"date": day.isoformat(), "level": base_close * math.exp(g), "gap_pct": 100 * (math.exp(g) - 1),
+                "low50": base_close * math.exp(g + m.q[0]), "high50": base_close * math.exp(g + m.q[1]),
+                "left_pct": 100 * (point["q50"] / (base_close * math.exp(g)) - 1)}
+
+    @staticmethod
+    def _ret_q_at(dfc: dict, k: int, key: str = "ret_q") -> dict[float, float]:
+        """Return quantiles k sessions ahead; key "flat_q": the same with no view on direction."""
         if k in dfc:
-            return dict(dfc[k]["ret_q"])
+            return dict(dfc[k][key])
         hs = sorted(dfc)
         lo = max([h for h in hs if h <= k], default=hs[0])
         hi = min([h for h in hs if h >= k], default=hs[-1])
         if lo == hi:
             scale = math.sqrt(k / lo)
-            return {q: v * scale for q, v in dfc[lo]["ret_q"].items()}
+            return {q: v * scale for q, v in dfc[lo][key].items()}
         w = (math.sqrt(k) - math.sqrt(lo)) / (math.sqrt(hi) - math.sqrt(lo))
-        return {q: (1 - w) * dfc[lo]["ret_q"][q] + w * dfc[hi]["ret_q"][q] for q in QUANTILES}
-
-    def _increment(self, dfc: dict, a: int, b: int) -> dict[float, float]:
-        """Distribution of the return from day a to day b (b > a)."""
-        qa, qb = self._ret_q_at(dfc, a), self._ret_q_at(dfc, b)
-        med = qb[0.5] - qa[0.5]
-        out = {0.5: med}
-        for q in QUANTILES:
-            if q != 0.5:
-                wa, wb = qa[q] - qa[0.5], qb[q] - qb[0.5]
-                out[q] = med + math.copysign(math.sqrt(max(wb * wb - wa * wa, 0.25 * wb * wb)), q - 0.5)
-        return out
+        return {q: (1 - w) * dfc[lo][key][q] + w * dfc[hi][key][q] for q in QUANTILES}
 
     @staticmethod
     def _fmt(d: dict, spot: float) -> dict:
@@ -298,11 +293,11 @@ class IndexService:
     # ---------------- backtests ----------------
     def run_backtests(self, inputs: dict | None = None) -> dict:
         inputs = inputs or {}
-        res = {}
+        res, f_daily = {}, None
         idx, vix, cues = inputs.get("daily") or self._daily_inputs()
         idx = self._complete_daily(idx)
         if len(idx) > 600:
-            f = daily_features(idx, vix, cues, self.cutoffs(idx.index))
+            f = f_daily = daily_features(idx, vix, cues, self.cutoffs(idx.index))
             v = self._align_daily(vix, idx.index)
             for h in (1, 2, 5):
                 r = walk_forward(f, idx["close"], v, h, self.daily_bpy, 20, min_train=500, step=63,
@@ -323,5 +318,6 @@ class IndexService:
             r.pop("_frame", None)
             res["intraday_to_close"] = r
         self.backtests = {"generated_at": self.cal.now().isoformat(), "market": self.m.id,
-                          "index_name": self.m.index_name, "results": res}
+                          "index_name": self.m.index_name, "results": res,
+                          "open": score(walk_forward_gap(f_daily, idx["open"], idx["close"])) if f_daily is not None else None}
         return self.backtests

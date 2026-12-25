@@ -45,6 +45,28 @@ MIN_WINDOWS = 60  # non-overlapping validation windows wanted for tail quantiles
 SHRINK_PRIOR = 100  # direction calls are trusted in proportion n / (n + this), n = validation windows
 
 
+def add_returns(a: dict, b: dict) -> dict:
+    """Sum of two independent log-return distributions given as quantiles (numbers
+    or arrays): the medians add and each side's half-width adds in quadrature."""
+    med = a[0.5] + b[0.5]
+    return {q: med if q == 0.5 else med + np.copysign(np.hypot(a[q] - a[0.5], b[q] - b[0.5]), q - 0.5) for q in QUANTILES}
+
+
+def later_days(near: dict, far: dict) -> dict:
+    """What the sessions between two horizons add, from both horizons' quantiles
+    with no view on direction. Only the next session's view has shown any skill
+    (the opening gap), so later sessions carry it on. Forecasts of their own were
+    each damped by a different amount, and the difference between two of them
+    leaned against the gap for no reason (research/path.py)."""
+    med = far[0.5] - near[0.5]
+    out = {0.5: med}
+    for q in QUANTILES:
+        if q != 0.5:
+            a, b = near[q] - near[0.5], far[q] - far[0.5]
+            out[q] = med + np.copysign(np.sqrt(np.maximum(b * b - a * a, 0.25 * b * b)), q - 0.5)
+    return out
+
+
 def conformal_quantiles(resid: np.ndarray, n_eff: float) -> dict[float, float]:
     """Residual quantiles with split-conformal's finite-sample correction: the
     upper (1-p) quantile is taken at level (1-p)(1 + 1/n), so the band covers
@@ -444,6 +466,11 @@ class MultiHorizonForecaster:
     def vol_name(self) -> str:
         return getattr(self.vol, "active", getattr(self.vol, "name", "ewma"))
 
+    def flat(self, close: pd.Series, vix: pd.Series | None, h: int) -> dict[float, pd.Series]:
+        """Quantiles of the h-step return at every bar with no view on direction."""
+        sh = self.sigma_h(close, vix, h)
+        return {q: self.fits[h].resid_q[q] * sh for q in QUANTILES}
+
     # ------------------------------------------------------------------
     def predict_last(self, feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None = None,
                      drift_adjust_sigma: float = 0.0) -> dict[int, dict]:
@@ -465,6 +492,7 @@ class MultiHorizonForecaster:
                 "p_up": float(np.clip(p_up, 0.01, 0.99)),
                 "q": {q: float(spot * np.exp(v * sh)) for q, v in qs.items()},
                 "ret_q": {q: float(v * sh) for q, v in qs.items()},
+                "flat_q": {q: float(fit.resid_q[q] * sh) for q in QUANTILES},  # the same with no view on direction
                 "metrics": fit.metrics,
                 "vol_model": self.vol_name,
             }

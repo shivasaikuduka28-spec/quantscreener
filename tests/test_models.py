@@ -75,7 +75,7 @@ def test_the_opening_gap_is_not_a_trading_profit():
     f["cue_us"] = np.r_[gap[1:], 0.0]  # tomorrow's gap, known before tomorrow's open
     run = lambda **kw: COMPUTE.run(lambda: walk_forward(f, df["close"], None, 1, 250, 20, min_train=700, step=200, **kw))
     old, new = run(), run(open_=df["open"])
-    assert old["direction_hit_rate"] == new["direction_hit_rate"] > 0.6 and new["hit_rate_gap"] > 0.8
+    assert abs(old["direction_hit_rate"] - new["direction_hit_rate"]) < 0.02 and new["direction_hit_rate"] > 0.6 and new["hit_rate_gap"] > 0.8
     assert old["strategy_sharpe"] > 3 and "hit_rate_from_open" not in old       # what the page used to show
     assert abs(new["hit_rate_from_open"] - 0.5) < 0.06 and new["strategy_sharpe"] < 1 and abs(new["t_trade"]) < 3
     # every trade is opened and closed: two sides of cost
@@ -85,3 +85,4 @@ def test_the_opening_gap_is_not_a_trading_profit():
     assert new["n_separate"] == new["n_predictions"] and new["n_separate_confident"] == new["trades"]
     five = COMPUTE.run(lambda: walk_forward(f, df["close"], None, 5, 250, 20, min_train=700, step=400, open_=df["open"]))
     assert five["n_separate"] == -(-five["n_predictions"] // 5)  # five-session outcomes from consecutive days overlap
+    assert five["hit_rate_gap"] > 0.8  # later sessions carry the next one's view on

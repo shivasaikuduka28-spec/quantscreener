@@ -113,12 +113,14 @@ def noise(like: np.ndarray, seed: int) -> np.ndarray:
     return pct_rank(np.where(np.isfinite(like), x, np.nan))
 
 
-def book(score, at, px, group, n=bk.NAMES, cap=bk.MAX_PER_INDUSTRY, exit_rank=bk.SELL_UNDER, stop_atr=None, atr=None, block=None, drop=None):
+def book(score, at, px, group, n=bk.NAMES, cap=bk.MAX_PER_INDUSTRY, exit_rank=bk.SELL_UNDER, stop_atr=None, atr=None, block=None, drop=None, buy_at=None):
     """A real portfolio, marked every day. `score` holds ranks at the review
     days `at`. Buys the best at the next open, NAV / n each; sells at the next
     open once the rank is under `exit_rank` (or the stock left the universe),
-    or at its stop, or after a day marked in `drop`. book.decide is the live app's."""
+    or at its stop, or after a day marked in `drop`. book.decide is the live app's.
+    `buy_at`: prices to buy at instead of that day's open."""
     O, H, L, C = px
+    B = O if buy_at is None else buy_at
     T = len(C)
     review = {int(t): i for i, t in enumerate(at)}
     first = next(int(t) for i, t in enumerate(at) if np.isfinite(score[i]).any())
@@ -135,12 +137,12 @@ def book(score, at, px, group, n=bk.NAMES, cap=bk.MAX_PER_INDUSTRY, exit_rank=bk
                 out(j, O[t, j] if np.isfinite(O[t, j]) else C[t, j], "rank")
                 sells.remove(j)
         for j in buys:
-            if len(pos) >= n or j in pos or not np.isfinite(O[t, j]):
+            if len(pos) >= n or j in pos or not np.isfinite(B[t, j]):
                 continue
             money = min(nav[t - 1] / n, cash)
             if money < 0.2 * nav[t - 1] / n:
                 break
-            pos[j] = {"sh": money / (O[t, j] * (1 + SIDE)), "px": O[t, j], "t": t, "seen": t, "stop": O[t, j] - stop_atr * atr[t - 1, j] if stop_atr else -np.inf}
+            pos[j] = {"sh": money / (B[t, j] * (1 + SIDE)), "px": B[t, j], "t": t, "seen": t, "stop": B[t, j] - stop_atr * atr[t - 1, j] if stop_atr else -np.inf}
             cash -= money
         buys = []
         for j in list(pos):

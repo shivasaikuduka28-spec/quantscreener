@@ -117,7 +117,19 @@ def portfolio_alerts(orders: dict | None, m, now: datetime | None = None) -> lis
              "\n".join(lines), "default", {"market": m.id, "view": "portfolio"})]
 
 
+def _likely_open(fc: dict, day: str) -> str:
+    """How much of the next session's move is likely to be in the opening price, and what is left after it."""
+    o = fc.get("open")
+    if not o or o["date"] != day:
+        return ""
+    return f" Likely open {o['level']:,.0f} ({_pct(o['gap_pct'], 2)}), so {_pct(o['left_pct'], 2)} of it is left for a trade made at the open."
+
+
 def index_alerts(fc: dict, s, m=None) -> list[tuple]:
+    """A large move expected from the price now. None while the market is shut: what is
+    forecast then is nearly all opening gap, which nobody can trade; the morning brief says it."""
+    if not fc.get("market_open"):
+        return []
     mid, name = (m.id, m.index_name) if m is not None else ("IN", "Nifty")
     out = []
     for row in (fc.get("headline") or {}).get("rows", [])[:2]:
@@ -204,7 +216,7 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
     # before the open part of the move is a gap that will be in the opening price
     since = "" if today and cal.is_open(now) else " from the last close, opening gap included"
     lines = [f"Close: median {r['median']:,.0f} ({_pct(r['median_change_pct'], 2)}), 90% range "
-             f"{r['low90']:,.0f}-{r['high90']:,.0f}. P(up) {100 * r['p_up']:.0f}%{since}."]
+             f"{r['low90']:,.0f}-{r['high90']:,.0f}. P(up) {100 * r['p_up']:.0f}%{since}." + (_likely_open(fc, r["date"]) if since else "")]
     cues = state.get("cues") or []
     # overseas markets, rates, currencies and commodities: what moved while this market was shut
     overseas = [c for c in cues if c.get("name") in m.global_cues and c.get("change_pct") is not None]

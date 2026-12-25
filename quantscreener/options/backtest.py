@@ -83,9 +83,11 @@ def backtest_days(svc, days: int, inputs=None) -> list[date]:
 
 
 def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArchive | None = None,
-        log_fn=None, inputs=None) -> dict:
+        log_fn=None, inputs=None, view: bool = True, keep: int = 60) -> dict:
     """svc: the India IndexService (data, calendar, settings); inputs: its
-    daily inputs if already fetched."""
+    daily inputs if already fetched; view: False compares only the width of the
+    forecast's range, centred on the forward; keep: the desk's last trades to
+    list, 0 for all of them."""
     cal, s = svc.cal, svc.s
     archive = archive or BhavcopyArchive(cache_dir or s.cache_dir)
     idx, vix, cues = inputs or svc._daily_inputs()
@@ -135,7 +137,8 @@ def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArc
         lot = chain.get("lot_size") or s.nifty_lot_size
         t_years = (cal.session_close(E) - cal.session_close(T)).total_seconds() / (365 * 86400)
         carry = math.exp(s.risk_free_rate * t_years)
-        q = {k: chain["spot"] * math.exp(x) * carry for k, x in fc[r][h].items()}
+        lean = 0.0 if view else fc[r][h][0.5]
+        q = {k: chain["spot"] * math.exp(x - lean) * carry for k, x in fc[r][h].items()}
         res = rank_strategies(chain, q, lot, t_years)
         strikes = {row["strike"] for row in chain["rows"]}
         valid = [x for x in res["strategies"] if all(leg["strike"] in strikes for leg in x["legs"])]
@@ -189,7 +192,7 @@ def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArc
         "picks": picks(desk),
         "always": {k: _stats([p for p, _, _ in v], [r for _, r, _ in v], span, [e for _, _, e in v])
                    for k, v in base.items()},
-        "trades": desk[-60:],
+        "trades": desk[-keep:],
     }
     return out
 

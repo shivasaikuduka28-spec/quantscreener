@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from quantscreener.engine import Engine  # noqa: E402
 from quantscreener.features import daily_features  # noqa: E402
 from quantscreener.models.backtest import walk_forward  # noqa: E402
-from gap import gaps, score, walk_forward_gap  # noqa: E402
+from quantscreener.models.gap import gaps, score, walk_forward_gap  # noqa: E402
 
 PERIODS = (("2019-22", "2019-01-01", "2022-12-31"), ("2023-26", "2023-01-01", "2026-12-31"))
 

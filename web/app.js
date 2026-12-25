@@ -151,7 +151,7 @@ function prose(text) {
 const evShort = (e) => { const w = String(e.when).split(" "); return `${String(e.name).replace(/ \(.*\)$/, "")} (${w[0]} ${w[w.length - 1]})`; };
 const evTag = (e) => `<span class="tag ev" title="${esc(e.name)}, ${esc(e.when)} ${esc(MK.tz_label)}"><span class="dot warn"></span>${esc(evShort(e))}</span>`;
 
-function tile(el, row, evs = []) {
+function tile(el, row, evs = [], open = null) {
   if (!row) { el.innerHTML = ""; return; }
   // every event that lands before this close is inside the outcome, but not inside the bands
   const before = evs.filter((e) => e.session <= row.date);
@@ -160,6 +160,7 @@ function tile(el, row, evs = []) {
     <div class="value">${fmt(row.median, 0)} <span class="${cls(row.median_change_pct)}" style="font-size:14px">${pct(row.median_change_pct)}</span></div>
     <div class="meta">50%: ${fmt(row.low50, 0)}–${fmt(row.high50, 0)} · 90%: ${fmt(row.low90, 0)}–${fmt(row.high90, 0)}</div>
     <div class="prob"><span>P(up) ${pp(row.p_up)}</span><span class="meter" role="img" aria-label="Probability up ${pp(row.p_up)}"><span style="width:${100 * row.p_up}%"></span></span></div>` +
+    (open && open.date === row.date ? `<div class="meta" title="Estimated from what overseas markets did since the last close. Whoever buys at the open pays the opening price, so only the rest of the move can be earned.">Likely open ${fmt(open.level, 0)} <span class="${cls(open.gap_pct)}">${pct(open.gap_pct)}</span> (50%: ${fmt(open.low50, 0)}–${fmt(open.high50, 0)}) · left after the open <b class="${cls(open.left_pct)}">${pct(open.left_pct)}</b></div>` : "") +
     (before.length ? `<div class="meta ev-line" title="Scheduled events before this close. The bands do not include them; option prices do."><span class="dot warn"></span>Before this close: ${esc(before.map(evShort).join(", "))}</div>` : "");
 }
 
@@ -168,10 +169,10 @@ function renderIndex(fc, cues, flows, news) {
   const spotCue = (cues || []).find((c) => c.symbol === MK.index_symbol);
   $("spot").textContent = fmt(fc.spot, 1);
   $("spot-delta").textContent = spotCue ? pct(spotCue.change_pct) : ""; $("spot-delta").className = `delta ${cls(spotCue?.change_pct)}`;
-  $("spot-meta").textContent = `Last bar ${when(fc.last_bar)} ${MK.tz_label}`;
+  $("spot-meta").textContent = fc.market_open || !fc.daily ? `Last bar ${when(fc.last_bar)} ${MK.tz_label}` : `Official close, ${dayOf(fc.daily.base_date, { weekday: "short", day: "numeric", month: "short" })}`;
   const rows = fc.headline?.rows || [];
   const evs = fc.events || [];
-  ["h0", "h1", "h2"].forEach((id, i) => tile($(id), rows[i], evs));
+  ["h0", "h1", "h2"].forEach((id, i) => tile($(id), rows[i], evs, i ? null : fc.open));
 
   if (fc.intraday) {
     const cand = fc.intraday.history.map((b) => ({ time: shift(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
@@ -190,12 +191,11 @@ function renderIndex(fc, cues, flows, news) {
         <td class="${cls(p.q50 - spot)}">${pct(100 * (p.q50 / spot - 1))}</td><td>${fmt(p.q25, 0)}–${fmt(p.q75, 0)}</td>
         <td>${fmt(p.q05, 0)}–${fmt(p.q95, 0)}</td><td>${pp(p.p_up)}</td></tr>`).join("") + "</tbody>";
   }
-  const sk = [];
-  for (const [name, block] of [["Intraday (5-min bars)", fc.intraday?.skill], ["Daily (sessions)", fc.daily?.skill]]) {
-    for (const [h, m] of Object.entries(block || {})) sk.push({ name, h, ...m });
-  }
-  $("tbl-skill").innerHTML = `<thead><tr><th>Model</th><th>Horizon</th><th>Edge used</th><th>Val. hit rate</th><th>Val. IC</th><th>Error vs no-change</th></tr></thead><tbody>` +
-    sk.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.h)}</td><td>${pp(r.shrink)}</td><td>${r.shrink > 0 ? pp(r.val_hit_rate) : "–"}</td>
+  // only the next session has a view of its own; later ones carry it on
+  const sk = [...Object.entries(fc.intraday?.skill || {}).map(([h, m]) => ({ name: testName(`intraday_h${h}bars`), ...m })),
+    ...(fc.daily?.skill?.[1] ? [{ name: "Next session's close, from the last one", ...fc.daily.skill[1] }] : [])];
+  $("tbl-skill").innerHTML = `<thead><tr><th class="l">Forecast of</th><th>Edge used</th><th>Direction right</th><th title="Rank correlation of the forecast with what happened">Correlation</th><th title="Under 100%: better than forecasting no change">Error against no change</th></tr></thead><tbody>` +
+    sk.map((r) => `<tr><td class="l">${esc(r.name)}</td><td>${pp(r.shrink)}</td><td>${r.shrink > 0 ? pp(r.val_hit_rate) : "–"}</td>
       <td>${fmt(r.val_ic, 3)}</td><td>${pp(r.val_mse_vs_zero)}</td></tr>`).join("") + "</tbody>";
 
   $("tbl-cues").innerHTML = `<thead><tr><th>Market</th><th>Last</th><th>Change</th></tr></thead><tbody>` + (cues || []).map((c) =>
@@ -958,6 +958,8 @@ function renderBacktests(bt, track) {
   } else {
     $("tbl-bt").innerHTML = `<tbody><tr><td class="empty">${esc(bt?.status || "Backtests are running in the background…")}</td></tr></tbody>`;
   }
+  const op = bt?.index?.open;
+  $("bt-open").textContent = op ? ` The open itself can partly be foreseen: over ${fmt(op.n, 0)} sessions the side of the gap was right ${pp(op.side_right)} of the time (${pp(op.side_right_big)} when a large one was expected), with a usual miss of ${fmt(op.typical_miss_pct, 2)}%. Nobody can buy at the last close to collect it.` : "";
   const s = bt?.screener, fs = s?.factor_sleeves;
   $("factors-more").textContent = MK.rated ? " The ranking's own test, on every company there was, is at the top of this page." : "";
   $("tbl-factors").innerHTML = fs?.rules ? `<thead><tr><th class="l">Rule (top ${fs.names} names, held ${fs.holding_days} sessions, since ${esc(fs.start)})</th>

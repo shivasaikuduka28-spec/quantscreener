@@ -18,6 +18,7 @@ WINDOW = 750     # sessions it learns from: three years, so it follows how the m
 LEAST = 250
 CLIP = 4.0       # standard deviations: one crash must not set the slope
 PENALTY = 0.02   # of the number of rows, on standardised moves
+WORTH = 0.15     # share of the gaps' variation it must explain to be shown
 
 
 def gaps(open_: pd.Series, close: pd.Series) -> pd.Series:
@@ -43,6 +44,7 @@ class GapModel:
         self.beta = np.linalg.solve(Z.T @ Z + PENALTY * len(t) * np.eye(Z.shape[1]), Z.T @ (t - self.mean))
         err = y.to_numpy(float) - self.mean - Z @ self.beta
         self.q = (float(np.quantile(err, .25)), float(np.quantile(err, .75)))
+        self.explained = float(1 - (err ** 2).sum() / (y ** 2).sum())
         return self
 
     def _z(self, X: pd.DataFrame) -> np.ndarray:

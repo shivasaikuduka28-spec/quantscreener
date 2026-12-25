@@ -9,40 +9,48 @@ import pandas as pd
 from ..compute import COMPUTE
 from scipy.stats import norm
 
-from .forecaster import MultiHorizonForecaster
+from .forecaster import QUANTILES, MultiHorizonForecaster, add_returns, later_days
 
 
 def walk_forward(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, horizon: int,
                  bars_per_year: float, halflife: int, min_train: int, step: int,
                  cost_bps: float = 2.0, p_threshold: float = 0.55, vol_model: str = "ewma",
                  open_: pd.Series | None = None) -> dict:
-    """`open_`: the bars' opens, for forecasts that use what is known up to the
-    next bar's open (the daily ones: the US session ends in between). Such a
-    forecast counts from the last close, but can only be traded from that open,
-    so the trading result is measured from there."""
+    """`open_`: the bars' opens, for the daily forecasts. They use what is known
+    up to the next bar's open (the US session ends in between), so they count
+    from the last close but can only be traded from that open: the trading
+    result is measured from there. And they are built as the app shows them: the
+    next session's view, carried on to later ones."""
     preds = []
     n = len(close)
     start = min_train
+    hs = [horizon] if open_ is None else sorted({1, horizon})
     while start < n - horizon:
         COMPUTE.service()  # one fold at a time: urgent work can run in between
         end = min(start + step, n - horizon)
         tr_close = close.iloc[: start - horizon]  # purge: targets must be known at `start`
-        m = MultiHorizonForecaster([horizon], bars_per_year, halflife, val_frac=0.25, vol_model=vol_model)
+        m = MultiHorizonForecaster(hs, bars_per_year, halflife, val_frac=0.25, vol_model=vol_model)
         m.fit(feats.loc[tr_close.index], tr_close, vix)
-        if horizon not in m.fits:
+        if any(h not in m.fits for h in hs):
             start = end
             continue
-        fit = m.fits[horizon]
+        fit = m.fits[hs[0]]
         X = feats.iloc[start:end][m.feature_names].to_numpy(dtype=float)
         mu = fit.alpha * fit.raw_predict(X)
-        sh = m.sigma_h(close.iloc[:end], vix, horizon).iloc[start:end].to_numpy()
-        p_up = 1 - np.searchsorted(fit.resid, -mu) / len(fit.resid)
-        lo = mu + fit.resid_q[0.05]
-        hi = mu + fit.resid_q[0.95]
         realised = np.log(close.shift(-horizon) / close).iloc[start:end].to_numpy()
-        row = {"pred_ret": mu * sh, "p_up": p_up, "lo90": lo * sh, "hi90": hi * sh, "realised": realised}
-        if open_ is not None:
-            row["from_open"] = np.log(close.shift(-horizon) / open_.shift(-1)).iloc[start:end].to_numpy()
+        if open_ is None:
+            sh = m.sigma_h(close.iloc[:end], vix, horizon).iloc[start:end].to_numpy()
+            row = {"pred_ret": mu * sh, "p_up": 1 - np.searchsorted(fit.resid, -mu) / len(fit.resid),
+                   "lo90": (mu + fit.resid_q[0.05]) * sh, "hi90": (mu + fit.resid_q[0.95]) * sh, "realised": realised}
+        else:
+            flat = {h: {q: x.iloc[start:end].to_numpy() for q, x in m.flat(close.iloc[:end], vix, h).items()} for h in hs}
+            view = mu * m.sigma_h(close.iloc[:end], vix, 1).iloc[start:end].to_numpy()
+            z = {q: x + view for q, x in flat[1].items()}
+            if horizon > 1:
+                z = add_returns(z, later_days(flat[1], flat[horizon]))
+            row = {"pred_ret": z[0.5], "p_up": norm.cdf(z[0.5] * 2 * norm.ppf(0.95) / (z[0.95] - z[0.05])),
+                   "lo90": z[0.05], "hi90": z[0.95], "realised": realised,
+                   "from_open": np.log(close.shift(-horizon) / open_.shift(-1)).iloc[start:end].to_numpy()}
         preds.append(pd.DataFrame(row, index=close.index[start:end]))
         start = end
     if not preds:
@@ -179,7 +187,6 @@ def walk_forward_quantiles(feats: pd.DataFrame, close: pd.Series, vix: pd.Series
     each horizon. A model is trained on what was known at the close of the first
     row of each block (targets that end later are unknown, so they drop out)
     and serves the next `refit_every` rows. Returns {row: {h: {q: log-return}}}."""
-    from .forecaster import QUANTILES
     rows = sorted(r for r in rows if r >= min_train)
     out: dict[int, dict[int, dict[float, float]]] = {}
     for i in range(0, len(rows), refit_every):

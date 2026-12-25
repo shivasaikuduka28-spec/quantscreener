@@ -192,7 +192,7 @@ def alerts(report: dict | None, m, now: datetime) -> list[tuple]:
     name = {"IN": "India", "US": "US"}.get(m.id, m.id)
     today = now.date().isoformat()
     for x in (report or {}).get("signals", []):
-        ret = "" if x["return_pct"] is None else f" ({x['return_pct']:+.1f}% since the {x['entry_date']} signal)"
+        ret = "" if x["return_pct"] is None else f" ({x['return_pct']:+.1f}% since the signal of {_day(x['entry_date'])})"
         split = ""
         if x["market_pct"] is not None and x["own_pct"] is not None:
             split = f" Of that, the market was {x['market_pct']:+.1f}%"

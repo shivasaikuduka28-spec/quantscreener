@@ -60,6 +60,13 @@ jobs:
           key: nse-history-${{ github.run_id }}
           restore-keys: nse-history-
 
+      - name: Restore NSE's option files
+        uses: actions/cache@v4
+        with:
+          path: run/cache/bhavcopy
+          key: bhavcopy-${{ github.run_id }}
+          restore-keys: bhavcopy-
+
       - name: Run the study
         id: study
         continue-on-error: true

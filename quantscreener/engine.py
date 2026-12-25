@@ -229,6 +229,8 @@ class MarketDesk:
                     log.info("%s options backtest: %s", self.m.id, res["error"])
                 else:
                     self.store.put(f"options_backtest:{self.m.id}", res)
+                    if (self.state.get("options") or {}).get("desk"):  # ranked before this rerun: quote the new record
+                        self.state["options"]["desk"]["backtest"] = self._options_record()
             except Exception:
                 log.error("%s options backtest failed:\n%s", self.m.id, traceback.format_exc())
 
@@ -345,6 +347,15 @@ class MarketDesk:
     def benchmark_report(self) -> dict:
         return {**self.benchmarks.report(), "equities": self.equity_benchmarks()}
 
+    def _options_record(self) -> dict | None:
+        """The options desk's backtest, in the numbers its tab and the alerts quote."""
+        bt = self._safe(self.store.get, f"options_backtest:{self.m.id}")
+        if not bt or bt.get("error"):
+            return None
+        d, ev = bt.get("desk") or {}, bt.get("expected_vs_realised") or {}
+        return {"trades": d.get("trades"), "return_on_risk": d.get("return_on_risk"), "t_stat": d.get("t_stat"), "avg_expected": ev.get("avg_expected"),
+                "avg_realised": ev.get("avg_realised"), "start": bt.get("start"), "end": bt.get("end")}
+
     def _options(self, fc: dict) -> dict | None:
         """Nifty weekly options ranked under the forecast (India only)."""
         chain = self._safe(self.p.option_chain, "NIFTY")
@@ -387,13 +398,8 @@ class MarketDesk:
                        # option prices include these events; the forecast's range does not
                        "events": [events.describe(e, self.cal.tz)
                                   for e in events.events_between(now, self.cal.session_close(exp), self.m.id)]}
-        bt = self._safe(self.store.get, f"options_backtest:{self.m.id}")
-        if bt and not bt.get("error"):
-            d, ev = bt.get("desk") or {}, bt.get("expected_vs_realised") or {}
-            res["desk"]["backtest"] = {"trades": d.get("trades"), "return_on_risk": d.get("return_on_risk"),
-                                       "t_stat": d.get("t_stat"), "avg_expected": ev.get("avg_expected"),
-                                       "avg_realised": ev.get("avg_realised"), "start": bt.get("start"),
-                                       "end": bt.get("end")}
+        if record := self._options_record():
+            res["desk"]["backtest"] = record
         res["chain"] = [r for r in chain["rows"] if abs(r["strike"] - chain["spot"]) <= 800]
         return res
 

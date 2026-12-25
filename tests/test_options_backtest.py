@@ -189,3 +189,24 @@ def test_chain_for_drops_untraded_strikes_and_reads_the_lot():
     ch = chain_for(df, e)
     assert ch["lot_size"] == 65 and len(ch["rows"]) == df[df["expiry"] == e]["strike"].nunique() - 1
     assert all(r["ce_ltp"] > 0 and r["pe_ltp"] > 0 for r in ch["rows"])
+
+
+def test_a_new_record_reaches_the_tab_in_the_refresh_that_made_it(monkeypatch, tmp_path):
+    """The tab is ranked before the backtests are rerun; it must not go on quoting the old record."""
+    from quantscreener.engine import Engine
+    d = Engine(settings=Settings(_env_file=None, db_path=str(tmp_path / "o.db"), cache_dir=str(tmp_path)), markets="IN").desks["IN"]
+    new = {"desk": {"trades": 215, "t_stat": 0.8, "return_on_risk": 0.053}, "expected_vs_realised": {"avg_expected": 833.0, "avg_realised": 436.0},
+           "start": "2024-07-08", "end": "2026-12-21"}
+    monkeypatch.setattr(d, "s", Settings(_env_file=None, data_mode="live", cache_dir=str(tmp_path)))
+    monkeypatch.setattr(d.index, "inputs", lambda: {"daily": None})
+    monkeypatch.setattr(d.screener, "load", lambda: None)
+    monkeypatch.setattr(d, "_backtest_models", lambda *a: {})
+    monkeypatch.setattr(obt, "backtest_days", lambda *a: [])
+    monkeypatch.setattr(obt, "run", lambda *a, **k: new)
+    d.state["options"] = {"desk": {"active": True, "backtest": {"trades": 103, "t_stat": 1.6}}}
+    d._backtests()
+    assert d.state["options"]["desk"] == {"active": True, "backtest": {"trades": 215, "t_stat": 0.8, "return_on_risk": 0.053, "avg_expected": 833.0,
+                                                                       "avg_realised": 436.0, "start": "2024-07-08", "end": "2026-12-21"}}
+    monkeypatch.setattr(obt, "run", lambda *a, **k: {"error": "NSE's files are out of reach"})  # a failed rerun leaves the last record
+    d._backtests()
+    assert d.state["options"]["desk"]["backtest"]["trades"] == 215

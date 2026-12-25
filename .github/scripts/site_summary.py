@@ -32,14 +32,17 @@ def lines(site: Path) -> list[str]:
         labels = ", ".join(f"{k} {v}" for k, v in Counter(r.get("signal") for r in rows).most_common())
         out.append(f"  stocks: {len(rows)}" + (f", ranked on {rk.get('as_of')} ({rk.get('behind')} sessions behind; {(sc.get('ranking') or {}).get('source')}): {labels}" if rk else ""))
         L = pk.get("latest") or {}
-        if L:
+        if pk.get("rated") and not L:
+            out.append("  picks: no list yet")
+        elif L:
             out.append(f"  picks for {L.get('date')} ({L.get('rule')}, written {str(L.get('made_at'))[:16]}): {names(L.get('picks'))}; followed: {len(pk.get('positions') or [])}")
         if pf.get("rated"):
             o = pf.get("orders") or {}
             out.append(f"  portfolio: {len(pf.get('holdings') or [])} held, {pct((pf.get('stats') or {}).get('return_pct'))} since {(pf.get('stats') or {}).get('since')}; orders for {o.get('for')}: sell {names(o.get('sell'))}; buy {names(o.get('buy'))}")
         if opt.get("strategies"):
             bt, top = (opt.get("desk") or {}).get("backtest") or {}, opt["strategies"][0]
-            out.append(f"  options {opt['summary'].get('expiry')}: {top['name']} first, EV {top['expected_pnl_per_lot']:,.0f}; {opt.get('vol_view')}; backtest {bt.get('start')} to {bt.get('end')}: {bt.get('trades')} trades, t {bt.get('t_stat')}")
+            out.append(f"  options {opt['summary'].get('expiry')}: {top['name']} first, EV {top['expected_pnl_per_lot']:,.0f}; {opt.get('vol_view')}; "
+                       + (f"backtest {bt['start']} to {bt['end']}: {bt['trades']} trades, t {bt['t_stat']:.1f}" if bt.get("trades") else "no backtest yet"))
         elif opt:
             out.append(f"  options: {opt.get('error')}")
         for t in (get(f"option-trades-{m}").get("closed") or [])[:4]:

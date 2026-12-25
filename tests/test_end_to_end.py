@@ -1,7 +1,9 @@
 """Full pipeline against the synthetic markets: one engine cycle per market
 (India and US), then every API route."""
+import importlib.util
 from collections import Counter
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -116,6 +118,24 @@ def test_news_alerts_status(client):
     assert isinstance(client.get("/api/alerts").json(), list)
     assert client.post("/api/alerts/test").json()["delivered"] == ["browser"]
     assert client.get("/").status_code == 200
+
+
+def test_a_refresh_says_in_its_log_what_it_published(client, tmp_path):
+    from quantscreener.snapshot import file_for
+    spec = importlib.util.spec_from_file_location("site_summary", Path(__file__).parent.parent / ".github/scripts/site_summary.py")
+    site_summary = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(site_summary)
+    (tmp_path / "api").mkdir()
+    per_market = ("status", "forecast", "screener", "picks", "portfolio", "options", "option-trades", "news")
+    for p in ["/api/markets", "/api/alerts", *(f"/api/{x}?market={m}" for m in ("IN", "US") for x in per_market)]:
+        r = client.get(p)
+        if r.status_code == 200:
+            (tmp_path / file_for(p)).write_bytes(r.content)
+    out = site_summary.lines(tmp_path)
+    for start in ("IN: updated 20", "US: updated 20", "  stocks: ", "  picks", "  portfolio: 0 held", "  options ", "  news: ", "alerts: "):
+        assert any(x.startswith(start) for x in out), (start, out)
+    assert "ranked on" in "\n".join(out) and not any("None" in x for x in out if x.startswith(("IN:", "US:", "  picks", "  stocks", "  options")))
+    assert site_summary.lines(tmp_path / "nothing") == ["alerts: 0"]  # nothing was published: said, not crashed on
 
 
 def test_portfolio_and_evidence(client):

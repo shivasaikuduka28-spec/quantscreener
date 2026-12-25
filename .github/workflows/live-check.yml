@@ -28,6 +28,7 @@ jobs:
       DATA_MODE: live
       DB_PATH: ${{ github.workspace }}/run/quantscreener.db
       CACHE_DIR: ${{ github.workspace }}/run/cache
+      NSE_HISTORY_DIR: ${{ github.workspace }}/run/nse_live
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +37,13 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements.txt && mkdir -p out run
+
+      - name: Restore NSE's price files
+        uses: actions/cache@v4
+        with:
+          path: run/nse_live
+          key: nse-live-${{ github.run_id }}
+          restore-keys: nse-live-
 
       - name: Check every data source
         continue-on-error: true

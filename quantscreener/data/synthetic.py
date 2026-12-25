@@ -33,7 +33,7 @@ INDEX_PARAMS = {
     # symbol: (beta to the country factor, idiosyncratic daily vol, price level)
     NIFTY_INDEX: (1.0, 0.0, 24000.0), BANKNIFTY_INDEX: (1.25, 0.004, 51000.0),
     SP500_INDEX: (1.0, 0.0, 6850.0), "^IXIC": (1.2, 0.003, 23500.0), "^DJI": (0.9, 0.0025, 48000.0),
-    "^RUT": (1.15, 0.005, 2450.0), "^BSESN": (0.98, 0.0015, 80000.0), "^NDX": (1.25, 0.004, 25500.0),
+    "^RUT": (1.15, 0.005, 2450.0), "^BSESN": (0.98, 0.0015, 80000.0), "^CRSLDX": (1.03, 0.002, 23000.0), "^NDX": (1.25, 0.004, 25500.0),
 }
 VIX_LIKE = {"^VXN": 1.25, "^VIX1D": 0.9}  # other US volatility indices: scaled copies of the VIX
 FACTOR = {  # GARCH(1,1) country factor: drift, starting daily vol

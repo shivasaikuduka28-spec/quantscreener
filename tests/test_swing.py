@@ -1,60 +1,29 @@
+"""Dips in strong stocks: listed by the rule that was tested, with what it was worth."""
 import numpy as np
 import pandas as pd
+import pytest
 
 from quantscreener.equity import swing
 
 
-def _swinging(n=320, amp=0.06, period=12, seed=0):
-    """A stock oscillating around a gentle uptrend."""
-    rng = np.random.default_rng(seed)
-    t = np.arange(n)
-    c = 100 * np.exp(0.0005 * t) * (1 + amp * np.sin(2 * np.pi * t / period)) * np.exp(rng.normal(0, 0.003, n))
-    o = np.r_[c[0], c[:-1]]
-    hi, lo = np.maximum(o, c) * 1.006, np.minimum(o, c) * 0.994
-    idx = pd.bdate_range("2025-01-01", periods=n)
-    return pd.DataFrame({"open": o, "high": hi, "low": lo, "close": c}, index=idx)
+def _row(sym, score=95.0, rsi2=5.0, price=90.0, **kw):
+    return {"symbol": sym, "score": score, "rsi2": rsi2, "price": price, "signal": "Buy list", **kw}
 
 
-def _trending(n=320):
-    c = 100 * np.exp(0.004 * np.arange(n))
-    idx = pd.bdate_range("2025-01-01", periods=n)
-    return pd.DataFrame({"open": c / 1.002, "high": c * 1.003, "low": c / 1.004, "close": c}, index=idx)
+def test_only_strong_stocks_in_a_dip_are_listed():
+    ix = pd.bdate_range("2026-12-01", "2026-12-24").tz_localize("Asia/Kolkata")
+    px = pd.DataFrame({"close": np.linspace(110, 93, len(ix))}, index=ix)
+    prices = {"DIP": px, "LATE": px}
+    screen = {"rated": True, "generated_at": "x", "ranking": {"as_of": "2026-12-23"},
+              "rows": [_row("DIP", 88), _row("CALM", rsi2=40.0), _row("WEAK", 75), _row("LATE", 91), _row("NONE", rsi2=None)]}
+    out = swing.build(screen, prices)
+    assert [x["symbol"] for x in out["setups"]] == ["LATE", "DIP"] and out["considered"] == 4
+    want = float(px["close"].iloc[-11:-1].mean())  # the ten closes up to the ranking's day, not the running one
+    assert out["setups"][0]["exit_above"] == pytest.approx(want, abs=.01)
+    assert out["setups"][0]["to_exit_pct"] == pytest.approx(100 * (want / 90 - 1), abs=.01)
+    assert out["tested"]["won_pct"] > 60 and out["tested"]["avg_net_pct"] < 1  # wins often, earns little: said on the page
 
 
-def test_replay_finds_the_swings_and_a_straight_line_has_none():
-    h = swing.replay(_swinging())
-    assert h["trades"] >= 8 and h["win_rate"] > 0.7 and h["avg_return_pct"] > 1
-    assert swing.replay(_trending())["trades"] == 0
-
-
-def test_a_gap_through_the_stop_is_not_a_trade_and_a_crash_is_a_stop():
-    df = _swinging(n=80)
-    ch = swing.channel(df)
-    i = len(df) - 5
-    crash = df.copy()
-    lvl = ch["stop"].iloc[i - 1]
-    crash.iloc[i, :] = [lvl * 0.9, lvl * 0.92, lvl * 0.88, lvl * 0.9]
-    tail = swing.replay(crash.iloc[: i + 1], lookback=3)
-    assert tail["trades"] == 0  # opened below the stop: skipped
-
-
-def test_touch_probability():
-    assert swing.touch_probability(100, 101, 0.02) == 1.0
-    near, far = swing.touch_probability(100, 99, 0.02), swing.touch_probability(100, 90, 0.02)
-    assert 0.5 < near < 1 and far < 0.05
-
-
-def _row(sym, **kw):
-    base = {"symbol": sym, "signal": "Buy candidate", "score": 70, "p_up_10d": 0.6, "upside_pct": 15,
-            "sma200_dist": 0.05, "earnings_in_sessions": None, "valuation_flag": None, "target_10d": None}
-    return {**base, **kw}
-
-
-def test_build_lists_only_strong_signals_that_swing():
-    prices = {"SWING": _swinging(), "LINE": _trending(), "WEAK": _swinging(seed=1), "SOON": _swinging(seed=2)}
-    rows = [_row("SWING"), _row("LINE"), _row("WEAK", signal="Hold / watch"), _row("SOON", earnings_in_sessions=4)]
-    out = swing.build({"rows": rows, "generated_at": "x"}, prices, cost=0.0025)
-    assert out["considered"] == 2
-    (x,) = out["setups"]
-    assert x["symbol"] == "SWING" and x["stop"] < x["buy_at"] < x["sell_at"]
-    assert x["swing_pct"] >= swing.MIN_SWING_PCT and x["history"]["trades"] >= swing.MIN_TRADES
+def test_nothing_is_listed_where_nothing_was_tested():
+    assert swing.build({"rated": False, "rows": [_row("NKE")]}, {})["setups"] == []
+    assert swing.build(None, None)["setups"] == []

@@ -67,8 +67,22 @@ def summarize(path: str, body: bytes) -> str:
                     f"view {d.get('vol_view')} | best: {top.get('name')} EV {top.get('expected_pnl_per_lot')}")
         if path.startswith("/api/screener"):
             rows = d["rows"]
-            top = ", ".join(f"{r['symbol']} {r['score']:.0f} {r['signal']}" for r in rows[:5])
-            return f"{len(rows)} stocks | top: {top}"
+            top = ", ".join(f"{r['symbol']} {r['score'] or 0:.0f} {r['signal']}" for r in rows[:5])
+            return f"{len(rows)} stocks, ranking {(d.get('ranking') or {}).get('as_of')} from {(d.get('ranking') or {}).get('source')} | top: {top}"
+        if path.startswith("/api/portfolio"):
+            o = d.get("orders") or {}
+            return f"rated {d.get('rated')}; {len(d.get('holdings') or [])} holdings, {len(o.get('buy') or [])} to buy on {o.get('for')}, {len(o.get('sell') or [])} to sell; tested {((d.get('tested') or {}).get('book') or {}).get('a_year_pct')}% a year"
+        if path.startswith("/api/evidence"):
+            return f"{d.get('from')} to {d.get('to')}, {d.get('companies')} companies, parts: {', '.join(k for k, v in d.items() if isinstance(v, (dict, list)))}"
+        if path.startswith("/api/picks"):
+            x = d.get("latest") or {}
+            return f"latest list {x.get('date')}: {', '.join(p['symbol'] for p in x.get('picks') or []) or '-'}; stats {json.dumps(d.get('stats'))[:200]}"
+        if path.startswith("/api/swing"):
+            return f"{len(d.get('setups') or [])} dips among {d.get('considered')} strong stocks: {', '.join(x['symbol'] for x in d.get('setups') or [])[:200]}"
+        if path.startswith("/api/followup"):
+            return f"{len(d.get('signals') or [])} signals followed; record {json.dumps(d.get('record'))[:200]}; before the ranking {json.dumps(d.get('old_record'))[:200]}"
+        if path.startswith("/api/closes"):
+            return f"{len(d.get('closes') or {})} stocks x {len(d.get('dates') or [])} closes, events for {len(d.get('events') or {})} stocks, {len(body) / 1e6:.1f} MB"
         if path.startswith("/api/news"):
             items = d.get("items") or []
             return f"{len(items)} headlines; sentiment {d.get('sentiment')} | " + " / ".join(
@@ -129,7 +143,8 @@ def main() -> int:
         for m in ready:
             paths += [f"/api/status?market={m}", f"/api/forecast?market={m}", f"/api/screener?market={m}",
                       f"/api/news?market={m}", f"/api/market?market={m}", f"/api/signals?market={m}",
-                      f"/api/backtests?market={m}"]
+                      f"/api/backtests?market={m}", f"/api/portfolio?market={m}",
+                      f"/api/evidence?market={m}", f"/api/picks?market={m}", f"/api/swing?market={m}", f"/api/followup?market={m}", f"/api/closes?market={m}"]
             if m == "IN":
                 paths += ["/api/options?market=IN", "/api/stock/RELIANCE.NS"]
             if m == "US":

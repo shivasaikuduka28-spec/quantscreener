@@ -15,6 +15,7 @@ import math
 import threading
 import time
 import traceback
+from pathlib import Path
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
 
@@ -28,19 +29,22 @@ from .data import get_provider
 from .data import events
 from .data.base import to_tz
 from .benchmarks import IndexBenchmarks
+from .book import Book, log_review, sold_on
 from .equity.review import ValuationReviewer
 from .equity import swing
+from .equity.ranking import RESULTS_HOLD, Ranker
 from .equity.screener import Screener
 from .features import daily_features
 from .llm.client import LLM
 from .markets import Market, get_markets
 from .models.forecaster import MultiHorizonForecaster
 from .models.index import IndexService
+from .news.context import Context
 from .news.engine import NewsEngine
 from .notify.channels import Notifier
 from .options.strategies import COST_PER_LEG, rank_strategies
 from .picks import DailyPicks
-from .storage import Store
+from .storage import RANKED, Store
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +69,17 @@ class MarketDesk:
         self.benchmarks = IndexBenchmarks(self)
         self.picks = DailyPicks(store, m)
         self.screener.implied_source = self._stock_implied_vols
+        self.context = Context(self.news, store, m, provider)
+        self.screener.news_source = lambda syms, sectors: self._safe(self.context.bad_news, syms, sectors)
+        # the tested ranking and the paper portfolio run on it: India only (no rule passed the test for the US list)
+        nse_files = (settings.nse_history_dir or Path(settings.cache_dir or "data/cache") / "nse_history") if provider.name != "synthetic" else None
+        self.ranker = Ranker(store, m, nse_files) if m.id == "IN" else None
+        self.book = Book(store, m) if self.ranker else None
+        if self.ranker:
+            self.screener.rank_source = self.ranker.last
+        self._reviews: dict = {}   # the weekly reviews everything bought on the ranking is sold by
+        self._exchange: dict = {}  # results dates and surveillance list
+        self.screener.events_source = lambda: self._exchange
         self.state: dict = {"status": "starting", "market": m.id}
         self._stock_cache: dict[str, tuple[float, dict]] = {}
         self._last = {"screener": 0.0, "backtest": 0.0, "cycle": 0.0}
@@ -101,6 +116,13 @@ class MarketDesk:
             inputs = self.index.inputs()
             screen = time.time() - self._last["screener"] > self.s.screener_refresh_seconds or self.screener.last is None
             data = self.screener.load() if screen else None
+            ranking = None
+            if data:
+                self._exchange = (self._safe(self.p.company_events) if hasattr(self.p, "company_events") else None) or self._exchange
+                self._safe(self.context.refresh, now)
+                if self.ranker:
+                    ranking = self._safe(self.ranker.refresh, data[0], now)
+                    self._reviews = self._safe(log_review, self.store, self.m, ranking, now) or self._reviews
             # other forecasts' inputs, fetched before the screener builds its rows
             eod_iv = (self._safe(self._eod_ivs) or {}) if self.m.id == "IN" else {}
             if self.m.id == "US":
@@ -115,13 +137,13 @@ class MarketDesk:
                 n = self._safe(self.reviewer.run, self.screener.last, self.screener.shocks, now,
                                self.s.valuation_reviews_per_cycle)
                 if n:
-                    COMPUTE.run(self.screener.reapply_reviews, priority=self.priority)
-            # swing setups: strong-signal stocks with a dip to buy and a rebound to sell
-            if self.screener.last and getattr(self.screener, "_prices", None):
-                self.state["swing"] = self._safe(lambda: COMPUTE.run(swing.build, self.screener.last, self.screener._prices,
-                                                                     self.screener.cost, priority=self.priority))
+                    COMPUTE.run(self.screener.reapply, priority=self.priority)
+            if self.ranker and self.screener.last:
+                self.state["swing"] = self._safe(swing.build, self.screener.last, self.screener._prices)  # dips in strong stocks
+            if self.book and data:
+                self._safe(self._run_book, ranking, data[0], now)
             # today's picks, written once before the open (after the news check above)
-            new_picks = self._safe(self.picks.freeze, self.screener.last, fc, now, self._active(), self._year)
+            new_picks = self._safe(self.picks.freeze, self.screener.last, fc, now, self._active(), self._bars, self._reviews)
             opt = self._options(fc) if self.m.has_options else None
             self.state["benchmarks"] = self._safe(self.benchmarks.build, fc, eod_iv)
             if screen:
@@ -131,7 +153,7 @@ class MarketDesk:
             self._log_predictions(fc)
             self._score_predictions()
             if screen:
-                self._safe(self._log_signals, fc)
+                self._safe(self._log_signals)
             self._safe(self._score_signals)
             self.state["followup"] = self._safe(self._follow_up)
             if self.m.has_options:
@@ -154,8 +176,26 @@ class MarketDesk:
         self.index.train(inputs=inputs)
         fc = self.index.forecast(sentiment, inputs=inputs)
         if data is not None:
-            self.screener.run({**fc["daily"], "spot": fc.get("spot")} if fc.get("daily") else None, data=data)
+            self.screener.run(data=data)
         return fc
+
+    def screen_now(self) -> dict:
+        """The screener on fresh data outside a refresh (command line)."""
+        data = self.screener.load()
+        if self.ranker:
+            self.ranker.refresh(data[0], self.cal.now())
+        return self.screener.run(data=data)
+
+    def _run_book(self, ranking: dict | None, prices: dict, now: datetime):
+        """The model portfolio: fill what is due, mark it, hold the weekly review."""
+        idx = {name: to_tz(self.p.history(sym, "1d", "1y"), self.cal.tz)["close"] for name, sym in (("Nifty 50", "^NSEI"), ("Nifty 500", "^CRSLDX"))}
+        self.book.step(ranking, prices, self.screener.universe, now, idx, self._bars)
+        self.state["portfolio"] = self.book.report((self.screener.last or {}).get("rows"), now)
+
+    def _bars(self, sym: str) -> pd.DataFrame:
+        """A stock's daily bars: the screener's, or fetched for one that has left the list."""
+        df = self.screener._prices.get(sym)
+        return df if df is not None else to_tz(self.p.history(self.m.ysym(sym), "1d", "2y"), self.cal.tz)
 
     def maybe_backtest(self):
         """Daily walk-forward backtests (the engine only asks once every market
@@ -269,20 +309,30 @@ class MarketDesk:
             self.store.put(key, {d: v for d, v in snaps.items() if d >= cutoff})
 
     def equity_benchmarks(self) -> dict:
-        from .benchmarks import equity_scorecard
+        from .benchmarks import equity_scorecard, label_scorecard
         snaps = self.store.get(f"eqbench:{self.m.id}") or {}
-        prices = getattr(self.screener, "_prices", None) or {}
-        return {"market": self.m.id, **equity_scorecard(snaps, prices),
+        prices = self.screener._prices
+        return {"market": self.m.id, **equity_scorecard(snaps, prices), "labels": label_scorecard(snaps, prices) if self.ranker else {},
                 "snapshots_logged": len(snaps), "first_snapshot": min(snaps) if snaps else None}
 
     def swing_setups(self) -> dict:
-        return {"market": self.m.id, "currency": self.m.currency, **(self.state.get("swing") or {"setups": [], "considered": 0, "rules": {}})}
+        return {"market": self.m.id, "currency": self.m.currency, "rated": self.ranker is not None,
+                **(self.state.get("swing") or {"setups": [], "considered": 0, "rules": {}})}
 
     def daily_picks(self) -> dict:
-        return self.picks.report(self._year, self.cal.now())
+        return {"rated": self.ranker is not None, **self.picks.report(self._bars, self.cal.now(), self._reviews)}
 
-    def _year(self, sym: str) -> pd.DataFrame:
-        return to_tz(self.p.history(self.m.ysym(sym), "1d", "1y"), self.cal.tz)
+    def portfolio(self) -> dict:
+        """The paper portfolio next to what the same rule did in the tests."""
+        from .equity import ranking as rk
+        ev = rk.evidence() if self.book else {}
+        live = (self.state.get("portfolio") or self.book.report((self.screener.last or {}).get("rows"), self.cal.now())) if self.book else {}
+        return {"market": self.m.id, "rated": self.book is not None, **live, "tested": {k: ev.get(k) for k in ("from", "to", "companies", "book", "certainty", "how_many", "largest")} if ev else None}
+
+    def evidence(self) -> dict:
+        """The study behind the labels (India), as published with the app."""
+        from .equity import ranking as rk
+        return {"market": self.m.id, **(rk.evidence() if self.ranker else {})}
 
     def benchmark_report(self) -> dict:
         return {**self.benchmarks.report(), "equities": self.equity_benchmarks()}
@@ -358,37 +408,68 @@ class MarketDesk:
                 pu = fc["intraday"]["horizons"].get(str(k + 1), {}).get("p_up", 0.5)
                 self.store.log_prediction(made, target, sym, f"intraday_{k + 1}bars", spot, p, pu)
 
-    BUY_SIGNALS = ("Strong buy candidate", "Buy candidate")
-    SIGNAL_SESSIONS = 10  # the screener's holding window
+    def _log_signals(self):
+        """Paper-trade the ranking's signals as they were tested: a stock that is on
+        the buy list (or whose results the market has just liked) at one close is
+        bought at the next open. Written down once that session has opened."""
+        scr, now = self.screener.last or {}, self.cal.now()
+        rec, today = scr.get("ranking"), now.date()
+        if not rec or not self.cal.is_trading_day(today) or now < datetime.combine(today, self.cal.open, self.cal.tz):
+            return
+        if not (self.cal.previous_trading_day(self.cal.previous_trading_day(today)).isoformat() <= rec["as_of"] < today.isoformat()):
+            return  # after the close it is already tomorrow's ranking; an old one isn't today's signal
+        idx = self._open_on(self._bars(self.m.index_symbol), today)
+        for r in scr["rows"]:
+            kind = "Good results" if r.get("good_results") else r["signal"] if r["signal"] == "Buy list" else None
+            entry = self._open_on(self.screener._prices.get(r["symbol"]), today) if kind and idx else None
+            if entry:
+                due = self.cal.next_trading_days(date.fromisoformat(rec["as_of"]), RESULTS_HOLD)[-1].isoformat() if kind == "Good results" else None
+                self.store.open_signal(self.m.id, r["symbol"], kind, r.get("score") or 0, now.isoformat(), today.isoformat(), entry, None, None, due,
+                                       self.m.index_symbol, idx, self.screener.cost)
 
-    def _log_signals(self, fc: dict):
-        """Paper-trade every buy signal: enter at the signal's price, exit at its
-        target or stop, or after 10 sessions. Scored later by _score_signals."""
-        rows = (self.screener.last or {}).get("rows", [])
-        now = self.cal.now()
-        today = now.date()
-        due = self.cal.next_trading_days(today, self.SIGNAL_SESSIONS)[-1].isoformat()
-        idx_price = fc.get("spot")
-        for r in rows:
-            if r.get("signal") not in self.BUY_SIGNALS or not r.get("price") or not idx_price:
-                continue
-            tgt, stop = r.get("target_10d"), r.get("stop_loss")
-            self.store.open_signal(self.m.id, r["symbol"], r["signal"], r.get("score") or 0, now.isoformat(),
-                                   today.isoformat(), r["price"], tgt if tgt and tgt == tgt else None,
-                                   stop if stop and stop == stop else None, due, self.m.index_symbol, idx_price,
-                                   self.screener.cost)
+    @staticmethod
+    def _open_on(df: pd.DataFrame | None, d: date) -> float | None:
+        o = [] if df is None or df.empty else df["open"][[ts.date() == d for ts in df.index]]
+        return float(o.iloc[-1]) if len(o) and o.iloc[-1] > 0 else None
+
+    def _close_ranked(self, r: dict, idx: pd.DataFrame, now: datetime) -> bool:
+        """End a signal of the ranking when its rule says so: at the open after the
+        weekly review that dropped it, or (results) at the close of its last session."""
+        df = self._bars(r["symbol"])
+        entry = self._open_on(df, date.fromisoformat(r["entry_date"])) or r["entry"]  # on today's price basis
+        if r["due_date"]:
+            due = date.fromisoformat(r["due_date"])
+            if now < self.cal.session_close(due) + timedelta(minutes=30):
+                return False
+            c = df["close"][[ts.date() <= due for ts in df.index]].dropna()
+            i = idx["close"][[ts.date() <= due for ts in idx.index]].dropna()
+            out = (due, float(c.iloc[-1]), float(i.iloc[-1]), "time") if len(c) and len(i) else None
+        else:
+            s = sold_on(self._reviews, r["symbol"], date.fromisoformat(r["entry_date"]))
+            later = df[[ts.date() >= s[0] for ts in df.index]] if s and s[0] <= now.date() else df[:0]
+            if later.empty:  # kept, or not trading yet
+                return False
+            d = later.index[0].date()
+            out = (d, float(later["open"].iloc[0]), self._open_on(idx, d), "rank")
+        if out and out[1] > 0:
+            self.store.close_signal(r["id"], out[0].isoformat(), out[1], out[2], out[3], entry=entry)
+        return bool(out)
 
     def _score_signals(self):
-        """Close paper trades whose target, stop or time limit was reached. Days
+        """Close paper trades that are over. The ranking's by its weekly rule; those
+        from before it once their target, stop or time limit was reached. Days
         are checked from the session after entry; if a day touched both the stop
         and the target, the stop is assumed (the conservative reading)."""
         open_ = self.store.open_signals(self.m.id)
         if not open_:
             return
         today = self.cal.now().date()
-        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)
+        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "2y"), self.cal.tz)
         idx_close = {d: float(c) for d, c in zip(idx.index.date, idx["close"])}
         for r in open_:
+            if r["signal"] in RANKED:
+                self._safe(self._close_ranked, r, idx, self.cal.now())
+                continue
             h = to_tz(self.p.history(self.m.ysym(r["symbol"]), "1d", "1y"), self.cal.tz)
             if h.empty:
                 continue
@@ -416,18 +497,26 @@ class MarketDesk:
         """Where every open and recently closed signal stands (see followup.py)."""
         now = self.cal.now()
         since = (now.date() - timedelta(days=followup.KEEP_DAYS)).isoformat()
-        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
-        return followup.build(self.store.signals_since(self.m.id, since), self.screener.last, getattr(self.screener, "_prices", None) or {},
-                              idx, self.cal, now, self.m.currency_symbol)
+        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "2y"), self.cal.tz)["close"]
+        signals = self.store.signals_since(self.m.id, since)
+        rep = followup.build(signals, self.screener.last, self.screener._prices, idx, self.cal, now, self.m.currency_symbol, self._reviews)
+        first = {}
+        for x in rep["signals"]:  # what happened since each was bought
+            first[x["symbol"]] = min(first.get(x["symbol"], "9999"), x["entry_date"])
+        ev = self._safe(lambda: self.context.events(list(first), self.screener.universe, first, n=3)) or {}
+        for x in rep["signals"]:
+            x["events"] = ev.get(x["symbol"], [])
+        return rep
 
     def follow_up(self) -> dict:
-        return {"market": self.m.id, **(self.state.get("followup") or {"signals": []}),
-                "record": self.store.signal_record(self.m.id)["summary"]}
+        rec = self.store.signal_record(self.m.id)
+        return {"market": self.m.id, "rated": self.ranker is not None, **(self.state.get("followup") or {"signals": []}), "record": rec["summary"], "old_record": rec["old"]}
 
     def closes(self) -> dict:
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
-        return {"market": self.m.id, "index_name": self.m.index_name,
-                **followup.closes_payload(getattr(self.screener, "_prices", None) or {}, idx, (self.screener.last or {}).get("rows", []))}
+        rows = (self.screener.last or {}).get("rows", [])
+        return {"market": self.m.id, "index_name": self.m.index_name, **followup.closes_payload(self.screener._prices, idx, rows),
+                "events": self._safe(lambda: self.context.events([r["symbol"] for r in rows], self.screener.universe, n=3)) or {}}
 
     # options desk: paper-trade the top pick, settle at expiry
     OPTION_ENTRY_AFTER = dtime(10, 0)  # skip the noisy first 45 minutes of the session
@@ -525,16 +614,15 @@ class MarketDesk:
         active = self._active()
         if active:  # price-based alerts only around live trading, so prices are fresh
             cands += rules.index_alerts(fc, self.s, self.m)
-            if self.screener.last:
-                cands += rules.stock_alerts(self.screener.last, self.s, self.m)
         if self.m.has_options and self.cal.is_open():
             cands += rules.options_alerts(opt, self.s, self.m)
         cands += rules.news_alerts(news, self.s, self.m)
-        if self.cal.is_open():
-            cands += rules.swing_alerts(self.state.get("swing"), self.m, self.cal.now())
-        if self.screener.last:
-            cands += rules.review_alerts(self.screener.last, self.s, self.m, self.cal.now())
         now = self.cal.now()
+        orders = (self.state.get("portfolio") or {}).get("orders")
+        if orders and orders.get("pending") is not None and orders["for"] >= now.date().isoformat() and not orders.get("done"):
+            cands += rules.portfolio_alerts(orders, self.m, now)
+        if self.screener.last:
+            cands += rules.review_alerts(self.screener.last, self.s, self.m, now)
         cands += rules.outage_alerts(self.llm.outages(), self.m, now)
         if self.cal.is_trading_day(now.date()) and now.time() >= self.cal.open:
             cands += followup.alerts(self.state.get("followup"), self.m, now)
@@ -542,9 +630,8 @@ class MarketDesk:
         since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
         day_start = datetime.combine(now.date(), dtime(0, 0), self.cal.tz).isoformat()
         for key, kind, title, body, prio, payload in cands:
-            once_a_day = kind in ("brief", "system") or key.split(":")[1:2] in (["picks"], ["swing"])
-            # one brief, list or swing push a day; an exit is said once
-            if self.store.recent_alert(key, "" if kind == "exit" else day_start if once_a_day else since):
+            # an exit and a week's portfolio trades are said once; one brief and one list a day
+            if self.store.recent_alert(key, "" if kind in ("exit", "portfolio") else day_start if kind in ("brief", "system", "picks") else since):
                 continue
             body = body + "\n— model output, not investment advice."
             delivered = self.notifier.send(title, body, prio, tags=[kind, self.m.id.lower()], payload=payload)
@@ -571,6 +658,7 @@ class MarketDesk:
             log.info("stock forecast %s failed: %s", sym, e)
             fc = {}
         news = [it for it in self.news.snapshot(500)["items"] if sym in (it.get("symbols") or [])][:20]
+        events = (self._safe(lambda: self.context.events([sym], self.screener.universe, n=14)) or {}).get(sym, [])
         out = {
             "symbol": sym, "market": self.m.id, "currency": self.m.currency,
             "fundamentals": {k: v for k, v in fund.items() if k != "longBusinessSummary"},
@@ -579,7 +667,7 @@ class MarketDesk:
             "next_sessions": [x.isoformat() for x in self.cal.next_trading_days(hist.index[-1].date(), 15)],
             "history": [{"t": int(ts.timestamp()), "o": r.open, "h": r.high, "l": r.low, "c": r.close, "v": r.volume}
                         for ts, r in hist.tail(400).iterrows()],
-            "news": news, "news_sentiment": self.news.symbol_sentiment(sym),
+            "news": news, "events": events, "news_sentiment": self.news.symbol_sentiment(sym),
             "report": self.store.get(f"report:{self.m.id}:{sym}"),
         }
         self._stock_cache[sym] = (time.time(), out)
@@ -601,17 +689,20 @@ class MarketDesk:
         d = self.stock_detail(sym)
         if "error" in d:
             return d
-        sys_prompt = (f"You are {self.m.analyst_role}. Write a crisp, evidence-based report for a swing trader with a "
-                      "10-15 trading day horizon and a long-term investor. Prices are in "
+        sys_prompt = (f"You are {self.m.analyst_role}. Write a crisp, evidence-based report for a retail investor who holds for "
+                      "one to several months. Prices are in "
                       f"{self.m.currency}. Use the data provided; if you search the web, cite sources. Be explicit about "
-                      "uncertainty and never promise returns. Sections: Verdict (Buy/Accumulate/Hold/Reduce/Avoid + "
-                      "conviction 1-5), Thesis, Valuation (vs sector and history), Earnings quality & balance sheet, "
-                      "Catalysts (next 2-4 weeks, including the next results date), Risks, Technical setup, Trade plan "
-                      "(entry zone, target, stop, position sizing note), What would change my mind.")
+                      "uncertainty and never promise returns. `screener` holds the stock's place in a tested ranking (score, 0-100), its "
+                      "label and what stocks with that label did over 21 and 63 sessions after costs (win_*, avg_*, excess_* against the "
+                      "average stock): start from those base rates and say so when your view differs. Do not give a short-term price target "
+                      "or a tight stop: in tests both lost money. Sections: Verdict, Why it ranks where it does, Valuation (vs sector and "
+                      "history), Earnings quality & balance sheet, What has happened lately (news and filings), Catalysts (including the "
+                      "next results date), Risks, Position sizing (how much one stock can lose), What would change my mind.")
         payload = {
             "symbol": sym, "market": self.m.name, "currency": self.m.currency, "fundamentals": d["fundamentals"],
             "screener": d["screen"], "model_forecast_by_horizon_days": d["forecast"],
             "recent_headlines": [f"{n['published'][:16]} {n['title']} (sentiment {n['sentiment']:+.2f})" for n in d["news"]],
+            "sector_news_and_exchange_filings": [f"{e['when'][:16]} [{e['source']}] {e['title']}" for e in d.get("events", []) if e["kind"] != "news"],
             f"{self.m.index_name}_outlook": (self.state.get("forecast") or {}).get("headline"),
             "price_last_60d": [round(x["c"], 2) for x in d["history"][-60:]],
         }
@@ -628,7 +719,8 @@ class MarketDesk:
     @staticmethod
     def _rule_report(d: dict, cur: str = "") -> str:
         r, f, fc = d.get("screen") or {}, d["fundamentals"], d.get("forecast") or {}
-        lines = [f"# {d['symbol']}: {r.get('signal', 'n/a')} (score {r.get('score', 'n/a')})", ""]
+        place = "" if r.get("score") is None or r.get("signal") == "Not rated" else f" (rank {r['score']:.0f} of 100)"
+        lines = [f"# {d['symbol']}: {r.get('signal', 'n/a')}{place}", ""]
 
         def pct(x):
             return "n/a" if x is None else f"{100 * x:.1f}%"
@@ -653,10 +745,15 @@ class MarketDesk:
                 x = fc[h]
                 lines.append(f"- {h}d: median {px(x['q50'])} (90% {px(x['q05'])}–{px(x['q95'])}), P(up) {100 * x['p_up']:.0f}%"
                              f"{' — no validated edge, treat as a range only' if x['shrink'] == 0 else ''}")
-        if r:
-            lines += ["## Trade plan",
-                      f"- Entry zone {px(r.get('entry_low'))}–{px(r.get('entry_high'))}, 10-day target "
-                      f"{px(r.get('target_10d'))}, stop {px(r.get('stop_loss'))}, reward/risk {r.get('reward_risk') or 0:.1f}"]
+        if r.get("win_63") is not None:
+            lines += ["## What stocks like this went on to do",
+                      f"- After a month: {r['win_21']:.0f} of 100 were up, {r['avg_21']:+.1f}% on average after costs",
+                      f"- After three months: {r['win_63']:.0f} of 100 were up, {r['avg_63']:+.1f}% on average; {r['excess_63']:+.1f}% against the average stock",
+                      f"- Likely range in three months: {px(r.get('low_63'))} to {px(r.get('high_63'))} (8 times in 10)"]
+        for c in r.get("cautions") or []:
+            lines.append(f"- Look twice: {c['text']}")
+        if d.get("events"):
+            lines += ["## What happened lately", *(f"- {e['when'][:10]}: {e['title']} ({e['source']})" for e in d["events"][:6])]
         lines += ["", "_Set XAI_API_KEY or ANTHROPIC_API_KEY for a full LLM-written analyst report._"]
         return "\n".join(lines)
 

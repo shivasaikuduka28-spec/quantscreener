@@ -96,7 +96,7 @@ def _prices(p):
 def test_ranker_runs_once_a_session(tmp_path, monkeypatch):
     m = india()
     store = Store(str(tmp_path / "t.db"))
-    r = rk.Ranker(store, m, None, live=False)
+    r = rk.Ranker(store, m)
     px = _prices(market())
     # during Thursday's session the last finished one is Wednesday's, and today's forming bar is left out
     now = datetime(2026, 12, 24, 11, 0, tzinfo=IST)
@@ -106,14 +106,14 @@ def test_ranker_runs_once_a_session(tmp_path, monkeypatch):
     r._own = lambda *a: calls.append(a) or None
     assert r.refresh(px, now) == rec and not calls  # nothing new: served from the store
     # after the close there is a new session, and it stands through Christmas and the weekend
-    r2 = rk.Ranker(store, m, None, live=False)
+    r2 = rk.Ranker(store, m)
     late = datetime(2026, 12, 24, 22, 0, tzinfo=IST)
     rec2 = r2.refresh(px, late)
     assert rec2["as_of"] == "2026-12-24"
     assert r2.refresh(px, datetime(2026, 12, 28, 8, 30, tzinfo=IST))["as_of"] == "2026-12-24"
     # a ranking made by another rule is not served
     monkeypatch.setattr(rk, "VERSION", "next year's rule")
-    r3 = rk.Ranker(store, m, None, live=False)
+    r3 = rk.Ranker(store, m)
     assert r3.refresh(px, datetime(2026, 12, 28, 8, 30, tzinfo=IST))["version"] == "next year's rule"
 
 
@@ -123,7 +123,7 @@ def test_ranker_prefers_nse_and_waits_for_its_file(tmp_path):
     m = india()
     store = Store(str(tmp_path / "t.db"))
     px = _prices(market())
-    r = rk.Ranker(store, m, tmp_path, live=True)
+    r = rk.Ranker(store, m, tmp_path)
     r.RETRY = 0
     seen = []
 

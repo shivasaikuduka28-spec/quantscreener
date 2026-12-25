@@ -95,7 +95,7 @@ def _command(args):
     eng = Engine(markets=args.market.upper() if getattr(args, "market", None) and args.cmd != "report" else None)
     if args.cmd == "report":
         d = eng.desk_for_symbol(args.symbol, args.market)
-        d.screener.run()
+        d.screen_now()
         print(d.analyst_report(args.symbol)["text"])
         return
     for mid, d in eng.desks.items():
@@ -123,16 +123,7 @@ def _command(args):
                       f" → {o['vol_view']}")
                 for x in o["strategies"][:3]:
                     print(f"  {x['name']:<26} EV ₹{x['expected_pnl_per_lot']:>8,.0f}/lot  POP {100 * x['prob_profit']:.0f}%")
-            top = (d.screener.last or {}).get("rows", [])[:5]
-            if top:
-                print(f"Top {d.m.universe_name}: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in top))
-            sw = st.get("swing") or {}
-            print(f"Swing setups: {len(sw.get('setups', []))} of {sw.get('considered', 0)} strong-signal stocks")
-            for x in sw.get("setups", [])[:8]:
-                h = x["history"]
-                print(f"  {x['symbol']:<12} {x.get('segment') or '':<6} buy {x['buy_at']:>10,.2f} ({x['to_buy_pct']:+.1f}%, "
-                      f"{100 * x['p_touch_5d']:.0f}% in 5)  sell {x['sell_at']:>10,.2f} (+{x['swing_pct']:.1f}%)  stop {x['stop']:,.2f}  "
-                      f"past year {h['trades']} trades, {100 * h['win_rate']:.0f}% won, avg {h['avg_return_pct']:+.1f}%")
+            print_ranking(d, st)
             evs = fc.get("events") or []
             print("Events ahead: " + ("; ".join(f"{e['name']} {e['when']} (moves the {e['session']} close)" for e in evs)
                                       if evs else "none on file in the next 10 sessions"))
@@ -141,16 +132,53 @@ def _command(args):
             if b:
                 print(f"\nMorning brief as it would read now:\n{b[0][2]}\n{b[0][3]}")
         elif args.cmd == "backtest":
-            print(json.dumps({"market": mid, "index": d.index.run_backtests(), "screener": {
-                k: v for k, v in d.screener.run_backtest().items() if k != "equity_curve"}}, indent=2, default=str))
+            print(json.dumps({"market": mid, "index": d.index.run_backtests(), "screener": d.screener.run_backtest()}, indent=2, default=str))
         elif args.cmd == "screen":
-            res = d.screener.run()
-            print(f"\n{d.m.universe_name} ({mid})")
-            for r in res["rows"][:15]:
+            res = d.screen_now()
+            rec = res["ranking"]
+            print(f"\n{d.m.universe_name} ({mid})" + (f", ranked on the close of {rec['as_of']} from {rec['source']}" if rec else ": not rated, in an untested order"))
+            for r in res["rows"][:20]:
                 earn = f"  results in {r['earnings_in_sessions']}s" if r.get("earnings_in_sessions") is not None else ""
-                print(f"{r['symbol']:<12} {r['score']:>5.1f}  {r['signal']:<22} price {cur}{r['price']:>9,.2f}  "
-                      f"fair {cur}{r['fair_value'] or 0:>9,.2f} ({r['upside_pct'] or 0:+.1f}%)  "
-                      f"10d {100 * (r.get('pred_ret_10d') or 0):+.2f}%{earn}")
+                odds = "" if r.get("win_63") is None else f"  up after 3 months {r['win_63']:.0f} in 100 ({r['avg_63']:+.1f}% avg)"
+                print(f"{r['symbol']:<12} {r['score'] or 0:>5.1f}  {r['signal']:<10} price {cur}{r['price']:>9,.2f}  "
+                      f"fair {cur}{r['fair_value'] or 0:>9,.2f} ({r['upside_pct'] or 0:+.1f}%){odds}{earn}")
+
+
+def print_ranking(d, st: dict):
+    """What the stock side of the app says now (the `once` command)."""
+    scr = d.screener.last or {}
+    rows, rec = scr.get("rows", []), scr.get("ranking")
+    if not rec:
+        print(f"{d.m.universe_name}: not rated (no rule passed the tests); first in an untested order: " + ", ".join(r["symbol"] for r in rows[:5]))
+        return
+    n = {}
+    for r in rows:
+        n[r["signal"]] = n.get(r["signal"], 0) + 1
+    print(f"Ranking on the close of {rec['as_of']} from {rec['source']}: " + ", ".join(f"{k} {v}" for k, v in n.items()))
+    print("  Buy list: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in rows if r["signal"] == "Buy list"))
+    for r in rows:
+        if r["signal"] == "Wait" or r.get("cautions"):
+            print(f"  {r['symbol']} {r['score'] or 0:.0f} {r['signal']}: " + "; ".join([r["gate_note"]] * bool(r.get("gate_note")) + [c["text"] for c in r.get("cautions") or []]))
+    pf = st.get("portfolio") or {}
+    o = pf.get("orders")
+    if o:
+        what = f"for the open of {o['for']}" if o["pending"] else f"done on {o.get('done')}"
+        print(f"Model portfolio, week to {o['week']}, trades {what}: sell " + (", ".join(x["symbol"] for x in o["sell"]) or "nothing") +
+              "; buy " + (", ".join(f"{x['symbol']} {x['rank']:.0f} ({x['group']})" for x in o["buy"]) or "nothing"))
+        for x in o["passed_over"][:6]:
+            print(f"  passed over {x['symbol']} {x['rank']:.0f}: {x['why']}")
+    print(f"  {len(pf.get('holdings') or [])} holdings; next review after the close of {pf.get('next_review')}")
+    print("  Every stock: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in rows if r["score"] is not None))
+    results = [f"{r['symbol']} {r['results']['day']} ({r['results']['move']:+.1f})" for r in rows if r.get("results") and r["results"].get("sessions_ago", 99) <= 5]
+    print(f"  Results of the last week and the market's verdict (in usual two-day moves): {', '.join(results) or 'none'}")
+    ex, fl = d._exchange or {}, d.context.filings()
+    print(f"  From NSE: {len(ex.get('results') or {})} results dates, {len(ex.get('surveillance') or {})} stocks on a surveillance list; "
+          f"company filings for {len(fl.get('items') or {})} stocks, last read {fl.get('looked')}")
+    for sym, evs in list((d.context.events([r["symbol"] for r in rows], d.screener.universe, n=2) or {}).items())[:12]:
+        print(f"    {sym}: " + " | ".join(f"{e['when'][:16]} [{e['source']}] {e['title'][:110]}" for e in evs))
+    dips = st.get("swing") or {}
+    print(f"Dips in strong stocks: {len(dips.get('setups', []))} of {dips.get('considered', 0)}: " +
+          ", ".join(f"{x['symbol']} (rank {x['score']:.0f}, RSI2 {x['rsi2']:.0f})" for x in dips.get("setups", [])[:10]))
 
 
 if __name__ == "__main__":

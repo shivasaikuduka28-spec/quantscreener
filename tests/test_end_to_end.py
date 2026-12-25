@@ -1,5 +1,6 @@
 """Full pipeline against the synthetic markets: one engine cycle per market
 (India and US), then every API route."""
+from collections import Counter
 from datetime import date, datetime
 
 import pytest
@@ -80,8 +81,14 @@ def test_screener_and_stock(client, mid, n):
     s = client.get(f"/api/screener?market={mid}").json()
     assert s["market"] == mid and len(s["rows"]) >= n
     top = s["rows"][0]
-    assert top["score"] >= s["rows"][-1]["score"]
-    assert top["stop_loss"] < top["price"] <= top["entry_high"] + 1e-6
+    ranked = [r["score"] for r in s["rows"] if r["score"] is not None]
+    assert ranked == sorted(ranked, reverse=True) and len(ranked) >= n
+    assert top["low_21"] < top["mid_21"] < top["high_21"] and top["low_63"] < top["low_21"] and "target_10d" not in top
+    if mid == "IN":  # labels come with what they were worth in the tests
+        assert s["rated"] and s["ranking"]["as_of"] and top["signal"] in ("Buy list", "Wait") and top["win_63"] > 50
+        assert {r["signal"] for r in s["rows"]} >= {"Buy list", "Hold", "Neutral", "Avoid"} and s["labels"]["all"]["Avoid"]["63"]["excess_pct"] < 0
+    else:  # no rule passed the tests for US stocks, so none is recommended
+        assert not s["rated"] and {r["signal"] for r in s["rows"]} == {"Not rated"} and top["win_63"] is None
     assert any(r.get("earnings_date") for r in s["rows"])
     d = client.get(f"/api/stock/{top['symbol']}").json()  # market detected from the symbol
     assert d["market"] == mid and d["forecast"]["10"]["q05"] < d["forecast"]["10"]["q95"]
@@ -101,14 +108,27 @@ def test_news_alerts_status(client):
         st = client.get(f"/api/status?market={mid}").json()
         assert st["status"] == "ok" and st["data_mode"] == "synthetic" and st["market"] == mid
         assert isinstance(client.get(f"/api/track-record?market={mid}").json(), dict)
-        sig = client.get(f"/api/signals?market={mid}").json()  # buy signals become paper trades
-        buys = [r for r in client.get(f"/api/screener?market={mid}").json()["rows"] if "buy" in r["signal"].lower()]
-        assert sig["summary"]["open"] == len(sig["open"]) >= len(buys)
-        assert {r["symbol"] for r in buys} <= {o["symbol"] for o in sig["open"]}
-        assert all(o["market"] == mid and o["entry"] > 0 for o in sig["open"])
+        sig = client.get(f"/api/signals?market={mid}").json()  # buy signals become paper trades, at the session's open
+        assert sig["summary"]["open"] == len(sig["open"]) and all(o["market"] == mid and o["entry"] > 0 for o in sig["open"])
+        assert {o["symbol"] for o in sig["open"]} <= {r["symbol"] for r in client.get(f"/api/screener?market={mid}").json()["rows"]}
     assert isinstance(client.get("/api/alerts").json(), list)
     assert client.post("/api/alerts/test").json()["delivered"] == ["browser"]
     assert client.get("/").status_code == 200
+
+
+def test_portfolio_and_evidence(client):
+    p = client.get("/api/portfolio").json()
+    o = p["orders"]
+    assert p["rated"] and 0 < len(o["buy"]) <= 20 and o["for"] > o["week"] and p["tested"]["book"]["a_year_pct"] > 0
+    assert max(Counter(x["group"] for x in o["buy"]).values()) <= 3
+    assert {x["symbol"] for x in o["buy"]} <= {r["symbol"] for r in client.get("/api/screener").json()["rows"]}
+    us = client.get("/api/portfolio?market=US").json()
+    assert us == {"market": "US", "rated": False, "tested": None}
+    e = client.get("/api/evidence").json()
+    assert e["labels"]["63"]["Avoid"]["all"]["excess %"] < 0 and len(e["book"]["curve"]["dates"]) > 100
+    assert client.get("/api/evidence?market=US").json() == {"market": "US"}
+    sw = client.get("/api/swing").json()
+    assert sw["rated"] and sw["tested"]["trades"] > 1000 and all(x["rsi2"] < 10 and x["score"] > 80 for x in sw["setups"])
 
 
 @pytest.mark.parametrize("mid", ["IN", "US"])

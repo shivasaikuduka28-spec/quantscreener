@@ -1,0 +1,252 @@
+"""Why a stock may have moved: its own headlines, its sector's, and what the
+company told the exchange. Works without any AI key.
+
+Two gaps this closes. A headline about "PSU banks" names no stock, so it used
+to reach none of the state-run banks it was about; here it reaches all of them.
+And companies must tell NSE about results, orders, penalties and resignations
+the moment they happen, often before a newspaper does.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timedelta
+
+log = logging.getLogger(__name__)
+
+PSU_BANKS = {"SBIN", "PNB", "BANKBARODA", "CANBK", "UNIONBANK", "INDIANB", "BANKINDIA", "MAHABANK", "IOB", "UCOBANK", "CENTRALBK", "PSB"}
+PRIVATE_BANKS = {"HDFCBANK", "ICICIBANK", "AXISBANK", "KOTAKBANK", "INDUSINDBK", "YESBANK", "FEDERALBNK", "IDFCFIRSTB", "BANDHANBNK", "RBLBANK", "CUB",
+                 "KARURVYSYA", "KTKBANK", "SOUTHBANK", "DCBBANK", "TMB", "J&KBANK", "CSBBANK"}
+SMALL_FINANCE = {"AUBANK", "UJJIVANSFB", "EQUITASBNK", "JSFB", "SURYODAY", "UTKARSHBNK", "ESAFSFB", "CAPITALSFB"}
+OIL_MARKETING = {"IOC", "BPCL", "HINDPETRO"}
+DEFENCE = {"HAL", "BEL", "BDL", "MAZDOCK", "COCHINSHIP", "GRSE", "BEML", "DATAPATTNS", "ZENTEC", "PARAS", "SOLARINDS", "ASTRAMICRO", "MTARTECH"}
+RAIL = {"IRFC", "RVNL", "IRCON", "RITES", "IRCTC", "RAILTEL", "TITAGARH", "TEXRAIL", "JWL", "CONCOR"}
+
+# "Tata Steel shares" is a company: only plural or plainly collective words make a group
+_S = r"(?: stocks| sector| index| companies| firms| majors| makers| exporters| players)"
+# (what the group is called, headlines about it, members by symbol or by NSE's industry name)
+GROUPS_IN = (
+    ("PSU banks", r"\bpsu[- ]banks?\b|\bpublic[- ]sector (?:banks?|lenders?)\b|\bstate[- ](?:run|owned) (?:banks?|lenders?)\b|\bpsbs\b", PSU_BANKS),
+    ("private banks", r"\bprivate(?:[- ]sector)? (?:banks?|lenders?)\b", PRIVATE_BANKS | SMALL_FINANCE),
+    ("banks", r"\bbanking (?:stocks|shares|sector|index)\b|\bbank stocks\b|\bbank nifty\b|\bnifty bank\b", PSU_BANKS | PRIVATE_BANKS | SMALL_FINANCE),
+    ("IT companies", r"\bnifty it\b|\bit(?: shares|" + _S[3:] + r"\b(?! return)|\b(?:software|tech)(?: exporters| services)\b", r"^it$|information technology"),
+    ("drug makers", r"\bpharma(?:ceutical)?" + _S + r"\b|\bnifty pharma\b|\bdrug ?makers?\b|\bpharma tariffs?\b", r"health|pharma"),
+    ("car makers", r"\bauto(?:mobile)?" + _S + r"\b|\bnifty auto\b|\bcar ?makers?\b|\bautomakers?\b", r"auto"),
+    ("metal companies", r"\b(?:metal|steel|aluminium)" + _S + r"\b|\bnifty metal\b|\bsteel ?makers?\b", r"metal"),
+    ("property developers", r"\b(?:realty|real estate)" + _S + r"\b|\bnifty realty\b", r"realty|real estate"),
+    ("consumer goods companies", r"\bfmcg(?: shares|" + _S[3:] + r"\b|\bnifty fmcg\b", r"fmcg|fast moving"),
+    ("oil marketing companies", r"\bomcs?\b|\boil marketing\b|\bfuel retailers?\b", OIL_MARKETING),
+    ("power companies", r"\bpower" + _S + r"\b", r"^power"),
+    ("cement companies", r"\bcement" + _S + r"\b", r"construction materials"),
+    ("telecom companies", r"\btelecom" + _S + r"\b|\btelcos?\b", r"telecom"),
+    ("defence companies", r"\bdefen[cs]e" + _S + r"\b", DEFENCE),
+    ("railway companies", r"\brail(?:way)?" + _S + r"\b", RAIL),
+)
+
+# events that are bad news whatever the price did that day
+BAD = re.compile(r"\b(?:frauds?|scam|probe[ds]?|raid(?:s|ed)?|default(?:s|ed)?|downgrad\w+|bans?|banned|penalt(?:y|ies)|show[- ]cause|insolvency|forensic|whistle-?blower|"
+                 r"resign(?:s|ed|ation)|quits|steps down|recalls?|import alert|form 483|lawsuit|sues|sued|net loss|widens? loss|cuts? (?:guidance|outlook|target)|"
+                 r"profit (?:falls|drops|slumps|plunges|declines|tumbles|sinks)|misses? estimates|below estimates|curbs|sanctions)\b", re.I)
+RELIEF = re.compile(r"clean chit|quash|sets? aside|relief|dismiss|settles?\b|acquit|no (?:evidence|wrongdoing)|\bdenies\b|ex-(?:split|bonus|dividend|demerger)|demerger|stock split", re.I)
+UP = re.compile(r"\b(?:surges?|soars?|rall(?:y|ies|ied)|jumps?|zooms?|rebounds?|recovers?|bounces? back|(?:rises?|gains?|climbs?|advances?|up)\b[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
+DOWN = re.compile(r"\b(?:plunges?|crash(?:es|ed)?|tumbles?|slumps?|tanks?|sinks?|nosedives?|hammered|sell-?off|heavy selling|(?:falls?|fell|drops?|slides?|slips?|declines?|sheds?|loses?|down)\b"
+                  r"[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
+# a stock named in a market report or a broker's list, and a bank's economists on the economy, are not news about the company
+WRAP = re.compile(r"\bsensex\b|\bstock market\b|\bclosing bell\b|\bstocks? to (?:buy|watch|avoid)\b|\b(?:stock|share) (?:picks?|ideas?|recommendations?)\b|"
+                  r"\btop picks?\b|\bpicks \d+\b|\b52-week\b|\bdow\b|\bwall street\b|"
+                  r"\bnifty(?: 50)?\b(?! (?:psu|bank|private|it|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare))", re.I)
+ECONOMY = re.compile(r"\b(?:gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
+COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
+ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
+PAPER = re.compile(r"\s+[-|–] [^-|–]{2,60}$")  # Google News ends a headline with who wrote it
+
+MATERIAL = re.compile(r"press release|outcome of board|financial result|acquisition|disposal|divest|merger|amalgam|arrangement|order|contract|credit rating|resign|cessation|"
+                      r"change in (?:director|management|auditor)|action|litigation|dispute|regulatory|default|fraud|open offer|takeover|fund rais|preferential|qualified|buy ?back|"
+                      r"bonus|split|clarification|news verification|movement in price|spurt|strike|lockout|capacity|commencement|agreement|business update|incident|disruption|update", re.I)
+ROUTINE = re.compile(r"newspaper|trading window|certificate|esop|esos|esps|shareholders? meeting|investor meet|analyst|loss of|duplicate|depositor|record date|book closure|"
+                     r"annual report|compliance|secretarial|voting result|scrutini", re.I)
+FILING_DAYS, KEEP_PER_STOCK, FETCH_EVERY = 45, 8, 20 * 60
+
+
+def group_members(sectors: dict[str, str]) -> dict[str, set[str]]:
+    """{group: its stocks among those followed}, from symbols or NSE's industry names."""
+    out = {}
+    for name, _, who in GROUPS_IN:
+        out[name] = {s for s, sec in sectors.items() if (s in who if isinstance(who, set) else re.search(who, sec or "", re.I))}
+    return out
+
+
+def about_groups(text: str, names: list[str] | tuple = ()) -> list[str]:
+    """Which groups a headline is about, once the companies it names are taken out
+    (a narrower one hides the wider: "PSU banks" is not all banks)."""
+    for n in names:
+        text = re.sub(rf"(?<![a-z]){re.escape(n)}(?![a-z])", "·", text, flags=re.I)
+    hits = [name for name, pat, _ in GROUPS_IN if re.search(pat, text, re.I)]
+    if "PSU banks" in hits or "private banks" in hits:
+        hits = [h for h in hits if h != "banks"]
+    return hits
+
+
+def tone(it: dict, group: bool = False) -> int:
+    """-1 or 1 when a headline is clearly bad or good news for whom it is about, else 0.
+    For a group only its price move (or an AI's reading) says so: a fine on three
+    banks is not bad news for every bank."""
+    t = PAPER.sub("", it["title"])
+    if RELIEF.search(t):
+        return 0
+    if BAD.search(t) and not group:
+        return -1
+    said = re.split(r"\b(?:after|as|amid|despite)\b", t, maxsplit=1, flags=re.I)[0]  # "recovers after falling 5%"
+    up, down = UP.search(said), DOWN.search(said)
+    if bool(up) != bool(down):
+        return 1 if up else -1
+    # nothing plain in the words: an AI's reading counts, the word list's doesn't
+    s, impact = it.get("sentiment") or 0.0, it.get("impact") or 0.0
+    return 0 if it.get("scored_by") in (None, "lexicon") or abs(s) < 0.4 or impact < 0.5 else 1 if s > 0 else -1
+
+
+def own_news(title: str, financial: bool = False) -> bool:
+    """Whether a headline that names a stock is about the company."""
+    t = PAPER.sub("", title)
+    if WRAP.search(t):
+        return False
+    return not financial or bool(BAD.search(t)) or not (ANALYSTS.search(t) or ECONOMY.search(t) and not COMPANY.search(t))
+
+
+class Context:
+    def __init__(self, news, store, m, provider):
+        self.news, self.store, self.m = news, store, m
+        self.fetch = getattr(provider, "filings", None) if m.id == "IN" else None
+        self._recent: list[dict] | None = None
+
+    # ------------------------------------------------------------ exchange filings
+    def refresh(self, now: datetime) -> int:
+        """Read what companies told the exchange since the last look (network I/O)."""
+        self._recent = None
+        if self.fetch is None:
+            return 0
+        key, have = f"filings:{self.m.id}", self.filings()
+        looked = have.get("looked")
+        if looked and (now - datetime.fromisoformat(looked)).total_seconds() < FETCH_EVERY:
+            return 0
+        start = max(datetime.fromisoformat(looked).date(), now.date() - timedelta(days=9)) if looked else now.date() - timedelta(days=9)
+        items, n = have.get("items") or {}, 0
+        while start <= now.date():  # a few days at a time: busy days run to a thousand filings
+            end = min(start + timedelta(days=2), now.date())
+            got = self.fetch(start, end)
+            if got is None:
+                break  # try again next time, from the same day
+            for f in got:
+                if f["symbol"] not in self.m.universe or not self.material(f):
+                    continue
+                mine = items.setdefault(f["symbol"], [])
+                if any(x["time"] == f["time"] and x["subject"] == f["subject"] for x in mine):
+                    continue
+                mine.append({"time": f["time"], "subject": f["subject"], "text": self.short(f["text"]), "link": f.get("link")})
+                n += 1
+            start = end + timedelta(days=1)
+        else:
+            looked = now.isoformat()
+        oldest = (now - timedelta(days=FILING_DAYS)).isoformat()
+        items = {s: sorted((x for x in v if x["time"] >= oldest), key=lambda x: x["time"], reverse=True)[:KEEP_PER_STOCK] for s, v in items.items()}
+        self.store.put(key, {"looked": looked, "items": {s: v for s, v in items.items() if v}})
+        return n
+
+    def filings(self) -> dict:
+        return self.store.get(f"filings:{self.m.id}") or {}
+
+    @staticmethod
+    def material(f: dict) -> bool:
+        subject = f.get("subject") or ""
+        if ROUTINE.search(subject) or not MATERIAL.search(subject):
+            return False
+        # "General updates" are mostly routine: kept when the text says what happened
+        return not re.search(r"^(?:general )?updates?$", subject.strip(), re.I) or bool(BAD.search(f.get("text") or "") or re.search(
+            r"\border|contract|acqui|demand|tax|gst|plant|capacity|launch|approval|usfda|agreement|stake", f.get("text") or "", re.I))
+
+    @staticmethod
+    def short(text: str, n: int = 220) -> str:
+        """The part after NSE's boilerplate ("X Limited has informed the Exchange about ...")."""
+        t = re.sub(r"^.{0,120}?has (?:informed|submitted to|intimated) the exchange(?: about| regarding| that)?[ ,:-]*", "", (text or "").strip(), flags=re.I)
+        t = t[:1].upper() + t[1:]
+        return t if len(t) <= n else t[:n].rsplit(" ", 1)[0] + "…"
+
+    # ------------------------------------------------------------ headlines
+    def recent(self, days: int = 30) -> list[dict]:
+        """Stored headlines of the last weeks, newest first, each with the groups it is about."""
+        if self._recent is None:
+            since = (self.m.cal.now() - timedelta(days=days)).isoformat()
+            rows = sorted(self.store.recent_news(self.m.id, since), key=lambda r: r["published"], reverse=True)
+            names = getattr(self.news, "aliases", None) or {}
+            self._recent = [{**r, "groups": about_groups(r["title"], [n for s in r["symbols"] for n in names.get(s, [])]) if self.m.id == "IN" else []} for r in rows]
+        return self._recent
+
+    @staticmethod
+    def _about(sym: str, it: dict, sectors: dict[str, str]) -> bool:
+        return not it["groups"] and own_news(it["title"], "financ" in (sectors.get(sym) or "").lower())
+
+    def bad_news(self, symbols: list[str], sectors: dict[str, str], days: int = 3) -> dict[str, dict]:
+        """Stocks whose latest clear news is bad: {symbol: {title, date, sector, link}}.
+        Its own latest clear headline decides; without one, its sector's does."""
+        since, members = (self.m.cal.now() - timedelta(days=days)).isoformat(), group_members(sectors) if self.m.id == "IN" else {}
+        own, sector = {}, {}
+        for it in self.recent():
+            if it["published"] < since:
+                break
+            if it["groups"]:
+                sign = tone(it, group=True) if len(it["groups"]) == 1 else 0  # "IT falls, banks rally" says nothing clear about either
+                if sign:
+                    sector.setdefault(it["groups"][0], (sign, it, it["groups"][0]))
+                continue
+            sign = tone(it)
+            for s in (it.get("symbols") or []) if sign else []:
+                if self._about(s, it, sectors):
+                    own.setdefault(s, (sign, it, None))
+        out = {}
+        for s in symbols:
+            said = [own[s]] if s in own else [sector[g] for g, who in members.items() if s in who and g in sector]
+            for sign, it, g in said:
+                if sign < 0:
+                    out[s] = {"title": it["title"], "date": it["published"][:10], "sector": g, "link": it.get("link")}
+                    break
+        return out
+
+    # ------------------------------------------------------------ both together
+    def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = 30) -> dict[str, list[dict]]:
+        """Per stock, newest first: filings, headlines about the company, clear ones about
+        its sector. `since` limits each stock to what came on or after a date."""
+        want, members = set(symbols), group_members(sectors) if self.m.id == "IN" else {}
+        groups_of = {s: [g for g, who in members.items() if s in who] for s in symbols}
+        oldest = (self.m.cal.now() - timedelta(days=days)).isoformat()
+        got: dict[str, list[dict]] = {s: [] for s in symbols}
+        for s, fs in (self.filings().get("items") or {}).items():
+            if s in want:
+                got[s] += [{"when": f["time"], "kind": "filing", "title": f"{f['subject']}: {f['text']}" if f["text"] else f["subject"], "link": f.get("link"), "source": "NSE filing"}
+                           for f in fs if f["time"] >= oldest]
+        by_group: dict[str, list[dict]] = {}
+        for it in self.recent():
+            e = {"when": it["published"], "kind": "news", "title": it["title"], "link": it.get("link"), "source": it.get("source"), "sentiment": it.get("sentiment")}
+            for s in it.get("symbols") or []:
+                if s in want and self._about(s, it, sectors):
+                    got[s].append(e)
+            if it["groups"] and tone(it, group=True):
+                for g in it["groups"]:
+                    by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g})
+        out = {}
+        for s in symbols:
+            named = {e["title"] for e in got[s]}
+            xs = got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])[:6] if e["title"] not in named]
+            first = (since or {}).get(s)
+            xs = sorted((e for e in xs if not first or e["when"][:10] >= first), key=lambda e: e["when"], reverse=True)
+            if xs:
+                # filings and sector news must not be crowded out by a stock with many headlines
+                top = xs[:n] if len(xs) <= n else sorted(_mix(xs, n), key=lambda e: e["when"], reverse=True)
+                out[s] = top
+        return out
+
+
+def _mix(xs: list[dict], n: int) -> list[dict]:
+    """The newest of each kind first, then the newest of the rest."""
+    first = [next((e for e in xs if e["kind"] == k), None) for k in ("filing", "news", "sector")]
+    picked = [e for e in first if e][:n]
+    return picked + [e for e in xs if e not in picked][:n - len(picked)]

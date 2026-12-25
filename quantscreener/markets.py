@@ -14,7 +14,7 @@ from .data.base import NSE, NYSE, Calendar
 from .universe import (BANKNIFTY_INDEX, GLOBAL_CUES, INDIA_VIX, NIFTY50, NIFTY_INDEX, SP500_INDEX,
                        US_CONTEXT, US_CUES, US_LARGE_CAP, US_VIX, get_universe)
 
-INDIA_YAHOO = {NIFTY_INDEX, BANKNIFTY_INDEX, INDIA_VIX, "^BSESN", "^CNXIT", "^NSMIDCP"}
+INDIA_YAHOO = {NIFTY_INDEX, BANKNIFTY_INDEX, INDIA_VIX, "^BSESN", "^CNXIT", "^NSMIDCP", "^CRSLDX"}
 
 
 @dataclass(frozen=True, eq=False)

@@ -1,4 +1,4 @@
-"""What became of each published signal, why, and what the plan says to do now.
+"""What became of each published signal, why, and what the rule says to do now.
 
 A buy signal with no follow-up leaves its reader holding a stock after the
 reason has gone. So every signal stays in view until it is closed and for a
@@ -6,9 +6,10 @@ month and a half afterwards, with:
 
 * the move since the signal split into three parts that add up: the market, the
   stock's industry beyond the market, and the stock itself;
-* one line on what to do, from the plan that was published with the signal
-  (stop, target, time limit) and from what the screener says today;
-* a phone alert, once, when the plan says exit.
+* one line on what to do. Signals of the ranking are kept until a weekly review
+  finds the stock outside the top 30%; earlier ones follow the plan they were
+  published with (target, stop, time limit) next to what the ranking says now;
+* a phone alert, once, when it is time to sell.
 """
 from __future__ import annotations
 
@@ -17,6 +18,10 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
+
+from .book import SELL_UNDER, next_review, sold_on
+from .equity.ranking import _day
+from .storage import RANKED
 
 KEEP_DAYS = 45      # closed signals stay on the page this long
 MIN_PEERS = 4       # an industry average needs this many other stocks
@@ -73,30 +78,73 @@ def _money(x, cur):
     return f"{cur}{x:,.2f}"
 
 
+def _place(row: dict | None) -> str:
+    """"rank 43 of 100 (Neutral)"."""
+    if not row or row.get("score") is None or not row.get("signal"):
+        return ""
+    return f"rank {row['score']:.0f} of 100 ({row['signal']})"
+
+
+def _look_twice(row: dict | None) -> str:
+    c = (row or {}).get("cautions") or []
+    return f" Look twice: {c[0]['text'][0].lower()}{c[0]['text'][1:]}." if c else ""
+
+
+def ranked_action(sig: dict, row: dict | None, reviews: dict | None, cal, now: datetime) -> tuple[str, str]:
+    """A signal of the ranking: (exit | watch | hold | closed, one plain sentence)."""
+    line, sym = round(100 * SELL_UNDER), sig["symbol"]
+    if sig.get("outcome"):
+        why = {"rank": f"a weekly review found it outside the top {100 - line}%", "time": "63 sessions after its results were over"}.get(sig["outcome"], sig["outcome"])
+        return "closed", f"Sold on {_day(sig['exit_date'])}: {why}."
+    if sig.get("due_date"):
+        return "hold", f"Bought on its results; sold at the close on {_day(sig['due_date'])}.{_look_twice(row)}"
+    s = sold_on(reviews, sym, date.fromisoformat(sig["entry_date"]))
+    if s:
+        place = "it is no longer on the list" if s[1] is None else f"it ranks {s[1]:.0f} of 100, under {line}"
+        return "exit", f"The weekly review says sell at the open on {_day(s[0].isoformat())}: {place}."
+    look = _day(next_review(cal, now).isoformat())
+    if not row or row.get("score") is None:
+        return "watch", f"Not ranked today. If that is still so after the close on {look}, the rule sells."
+    if row["score"] < line:
+        return "watch", f"Now {_place(row)}, under {line}. If it is still there after the close on {look}, the rule sells at the next open.{_look_twice(row)}"
+    return "hold", f"Keep: {_place(row)}. It is sold only once a weekly review finds it under {line}; the next one is after the close on {look}.{_look_twice(row)}"
+
+
 def action(sig: dict, row: dict | None, price: float | None, sessions_left: int, cur: str) -> tuple[str, str]:
-    """(exit | watch | hold | closed, one plain sentence)."""
-    now = (row or {}).get("signal")
-    view = f" The screener now says {now}." if now else ""
+    """A signal from before the ranking, by the plan it was published with."""
+    now, place = (row or {}).get("signal"), _place(row)
+    view = f" The ranking now has it at {place}." if place else ""
     how = {"stop": "its stop was hit", "target": "its target was reached", "time": "its time limit ran out",
            "withdrawn": "the screener dropped it"}
     if sig.get("outcome"):
         still = " If you still hold it, the reason for the trade has ended" if sig["outcome"] != "target" else " If you still hold it, the planned gain has been made"
-        return "closed", f"Closed on {sig['exit_date']}: {how.get(sig['outcome'], sig['outcome'])}.{still}.{view}"
+        return "closed", f"Closed on {_day(sig['exit_date'])}: {how.get(sig['outcome'], sig['outcome'])}.{still}.{view}"
     stop = _n(sig.get("stop"))
     if price is not None and stop is not None and price <= stop:
         return "exit", f"At or below its stop of {_money(stop, cur)}. The plan says sell."
     if (row or {}).get("valuation_flag") in BAD_FLAGS or now == "Avoid":
-        why = (row or {}).get("gate_note") or (row or {}).get("valuation_note") or "it now ranks near the bottom of its group"
+        why = f"the ranking has it at {place}, the group that did worst in the tests" if now == "Avoid" else (row or {}).get("valuation_note") or "the news check found lasting damage"
         return "exit", f"The reason to own it has gone: {why}. Don't wait for the stop."
     left = f"{sessions_left} session{'' if sessions_left == 1 else 's'} left after today" if sessions_left else "it closes at the end of today"
     keep = f"Keep the stop at {_money(stop, cur)}" if stop is not None else "Follow the plan"
-    if now and "uy" not in now:
-        return "watch", f"No longer a buy, so don't add to it. {keep}; {left}."
-    return "hold", f"Plan still on. {keep}; {left}."
+    if now in ("Neutral", "Wait", "Hold"):
+        return "watch", f"The ranking has it at {place}, so it would not be bought today: don't add to it. {keep}; {left}.{_look_twice(row)}"
+    return "hold", f"Plan still on. {keep}; {left}.{view}{_look_twice(row)}"
+
+
+def entry_now(sig: dict, df: pd.DataFrame | None) -> float | None:
+    """The entry on today's price basis. The ranking's signals enter at an open, which
+    the price history has adjusted for any split or dividend since; long holdings need that."""
+    if sig.get("signal") in RANKED and not sig.get("outcome") and df is not None and len(df):
+        d = date.fromisoformat(sig["entry_date"])
+        o = df["open"][[ts.date() == d for ts in df.index]]
+        if len(o) and _n(o.iloc[-1]):
+            return float(o.iloc[-1])
+    return _n(sig.get("entry"))
 
 
 def build(signals: list[dict], screen: dict | None, prices: dict[str, pd.DataFrame], index: pd.Series, cal, now: datetime,
-          currency: str = "₹") -> dict:
+          currency: str = "₹", reviews: dict | None = None) -> dict:
     """Every open signal, and those closed in the last KEEP_DAYS days."""
     rows = {r["symbol"]: r for r in (screen or {}).get("rows") or []}
     closes, groups = closes_frame(prices), groups_of(list(rows.values()))
@@ -113,23 +161,24 @@ def build(signals: list[dict], screen: dict | None, prices: dict[str, pd.DataFra
             last = float(closes[sym].dropna().iloc[-1])
         entry_d, end_d = date.fromisoformat(s["entry_date"]), date.fromisoformat(s["exit_date"]) if s.get("exit_date") else today
         px = _n(s.get("exit")) if s.get("outcome") else last
-        total = None if px is None or not s.get("entry") else px / s["entry"] - 1
+        entry, ranked = entry_now(s, (prices or {}).get(sym)), s.get("signal") in RANKED
+        total = None if px is None or not entry else px / entry - 1
         idx_now = _n(s.get("index_exit")) if s.get("outcome") else (float(idx.dropna().iloc[-1]) if idx.notna().any() else None)
         market = None if idx_now is None or not s.get("index_entry") else idx_now / s["index_entry"] - 1
         gm, im = group_move(closes, groups, sym, entry_d, end_d), index_move(idx, entry_d, end_d)
         group = None if gm is None or im is None else gm - im
-        due = date.fromisoformat(s["due_date"]) if s.get("due_date") else today
-        left = 0 if due <= today else sum(1 for d in cal.next_trading_days(today, 90) if d <= due)
-        act, text = action(s, row, last, left, currency)
+        due = date.fromisoformat(s["due_date"]) if s.get("due_date") else None
+        left = None if due is None else 0 if due <= today else sum(1 for d in cal.next_trading_days(today, 90) if d <= due)
+        act, text = ranked_action(s, row, reviews, cal, now) if ranked else action(s, row, last, left or 0, currency)
         pc = lambda x: None if x is None else round(100 * x, 2)
         out.append({
             "id": s.get("id"), "symbol": sym, "name": (row or {}).get("name"), "segment": (row or {}).get("segment"), "group": groups.get(sym),
-            "signal": s.get("signal"), "entry_date": s["entry_date"], "entry": s.get("entry"), "stop": s.get("stop"), "target": s.get("target"),
+            "signal": s.get("signal"), "ranked": ranked, "entry_date": s["entry_date"], "entry": entry, "stop": s.get("stop"), "target": s.get("target"),
             "due_date": s.get("due_date"), "sessions_left": left, "status": s.get("outcome") or "open", "exit_date": s.get("exit_date"),
             "exit": s.get("exit"), "price": last, "return_pct": pc(total), "market_pct": pc(market), "group_pct": pc(group),
             "own_pct": pc(None if total is None or market is None else total - market - (group or 0.0)),
             "since_exit_pct": pc(None if not s.get("exit") or last is None else last / s["exit"] - 1) if s.get("outcome") else None,
-            "now_signal": (row or {}).get("signal"), "action": act, "text": text,
+            "now_signal": (row or {}).get("signal"), "now_rank": (row or {}).get("score"), "action": act, "text": text,
         })
     order = {"exit": 0, "watch": 1, "hold": 2, "closed": 3}
     out.sort(key=lambda x: (order[x["action"]], -(date.fromisoformat(x["exit_date"] or x["entry_date"]).toordinal())))
@@ -151,8 +200,8 @@ def alerts(report: dict | None, m, now: datetime) -> list[tuple]:
             split += f", the stock itself {x['own_pct']:+.1f}%."
         if x["action"] == "exit":
             at_stop = x["stop"] is not None and x["price"] is not None and x["price"] <= x["stop"]
-            title = f"{name} {x['symbol']}: {'stop hit, sell' if at_stop else 'reason gone, sell'}"
-            out.append((f"{m.id}:exit:{x['id']}:{'stop' if at_stop else 'gone'}", "exit", title, f"Now {_money(x['price'], cur)}{ret}. {x['text']}{split}",
+            title = f"{name} {x['symbol']}: {'stop hit, sell' if at_stop else 'out of the top 30%, sell' if x.get('ranked') else 'reason gone, sell'}"
+            out.append((f"{m.id}:exit:{x['id']}:{'stop' if at_stop else 'rank' if x.get('ranked') else 'gone'}", "exit", title, f"Now {_money(x['price'], cur)}{ret}. {x['text']}{split}",
                         "high", {"symbol": x["symbol"], "market": m.id, "view": "followup"}))
         elif x["action"] == "closed" and x["exit_date"] == today and x["status"] in ("target", "time", "withdrawn"):
             what = {"target": "target reached", "time": "time limit reached, close it", "withdrawn": "no longer a buy, close it"}[x["status"]]

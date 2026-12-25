@@ -400,9 +400,44 @@ def street_label(mean: float | None) -> str | None:
 
 def equity_snapshot(rows: list[dict]) -> dict:
     """What each source said about each stock today, for scoring in 10 sessions."""
-    keep = ("price", "pred_ret_10d", "street_upside_pct", "upside_pct", "low_10d", "high_10d",
-            "opt_low_10d", "opt_high_10d")
-    return {r["symbol"]: {k: r.get(k) for k in keep} for r in rows if r.get("price")}
+    keep = ("price", "street_upside_pct", "upside_pct", "low_10d", "high_10d", "opt_low_10d", "opt_high_10d", "signal", "giant")
+    # `rank`: the tested ranking's; the US list has only an untested order, kept apart
+    return {r["symbol"]: {**{k: r.get(k) for k in keep}, ("rank" if r.get("signal") not in (None, "Not rated") else "order"): r.get("score")}
+            for r in rows if r.get("price")}
+
+
+def label_scorecard(snapshots: dict[str, dict], prices: dict[str, pd.DataFrame], hs: tuple = (21, 63), cost_pct: float = 0.25) -> dict:
+    """What each label went on to do since it went live, measured as in the study
+    (from the next open to the close h sessions after the signal, after costs)
+    and next to what the study found. Every day's labels count, so stretches
+    overlap: `days` says how many there are, not how many independent tests."""
+    from .equity import ranking as rk
+    out = {}
+    opens, closes = ({s: x[k].set_axis([ts.date() for ts in x.index]) for s, x in prices.items()} for k in ("open", "close"))
+    for h in hs:
+        got: dict[str, list] = {}
+        days = 0
+        for day, snap in sorted(snapshots.items()):
+            d, rets = date.fromisoformat(day), {}
+            for sym, v in snap.items():
+                o, c = opens.get(sym), closes.get(sym)
+                if o is None or not v.get("signal") or "rank" not in v:
+                    continue
+                after = c[c.index >= d]  # the label was known before this session opened
+                if len(after) >= h and d in o.index and o[d] > 0:
+                    rets[sym] = 100 * (float(after.iloc[h - 1]) / float(o[d]) - 1) - cost_pct
+            if len(rets) < 50:
+                continue
+            days += 1
+            avg = sum(rets.values()) / len(rets)
+            for sym, r in rets.items():
+                got.setdefault(snap[sym]["signal"], []).append((r, r - avg))
+        if days:
+            tested = lambda n: rk.odds(n, False, h) or {}
+            out[str(h)] = {"days": days, "labels": {n: {"n": len(x), "up_pct": round(100 * sum(r > 0 for r, _ in x) / len(x), 1), "avg_pct": round(sum(r for r, _ in x) / len(x), 2),
+                                                        "excess_pct": round(sum(e for _, e in x) / len(x), 2), "tested_up_pct": tested(n).get("up_pct"), "tested_excess_pct": tested(n).get("excess_pct")}
+                                                    for n in rk.LABELS if (x := got.get(n))}}
+    return out
 
 
 def _spearman(a: pd.Series, b: pd.Series) -> float | None:
@@ -416,16 +451,17 @@ def equity_scorecard(snapshots: dict[str, dict], prices: dict[str, pd.DataFrame]
     """Score daily snapshots that are at least `h` sessions old.
 
     Ranking: the Spearman correlation (IC) between each source's view and the
-    stock's return over the next `h` sessions, for our 10-day forecast, the
-    Street's consensus upside and our fair-value upside. Daily snapshots
-    overlap, so the t-statistic counts one independent window per `h` days.
+    stock's return over the next `h` sessions, for our ranking, the Street's
+    consensus upside, our fair-value upside, and the 10-day model the ranking
+    replaced on 28 December 2026 (`before`). Daily snapshots overlap, so the
+    t-statistic counts one independent window per `h` days.
     Ranges: how often the 10-session close landed inside our 90% range and
     the options market's, and their average widths."""
-    ics = {"ours": [], "street": [], "fair_value": []}
+    ics = {"ours": [], "street": [], "fair_value": [], "before": []}
     rng = {"ours": [0, 0, 0.0], "options": [0, 0, 0.0]}
     used = 0
     for day, snap in sorted(snapshots.items()):
-        rets, cols = {}, {"ours": {}, "street": {}, "fair_value": {}}
+        rets, cols = {}, {k: {} for k in ics}
         for sym, v in snap.items():
             df = prices.get(sym)
             if df is None or not v.get("price"):
@@ -435,7 +471,8 @@ def equity_scorecard(snapshots: dict[str, dict], prices: dict[str, pd.DataFrame]
                 continue
             y = float(after.iloc[h - 1])
             rets[sym] = y / v["price"] - 1
-            cols["ours"][sym] = v.get("pred_ret_10d")
+            cols["ours"][sym] = v.get("rank", v.get("order"))
+            cols["before"][sym] = v.get("pred_ret_10d")
             cols["street"][sym] = v.get("street_upside_pct")
             cols["fair_value"][sym] = v.get("upside_pct")
             for src, lo, hi in (("ours", "low_10d", "high_10d"), ("options", "opt_low_10d", "opt_high_10d")):

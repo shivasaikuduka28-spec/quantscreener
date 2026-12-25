@@ -44,27 +44,23 @@ def test_segment_spec_detection():
     assert not nse_indices.is_segment_spec("nifty50") and not nse_indices.is_segment_spec("RELIANCE,TCS")
 
 
-def test_scores_rank_within_each_segment():
+def test_value_and_quality_compare_within_each_segment():
     from quantscreener.equity.screener import Screener
-    from types import SimpleNamespace
     df = pd.DataFrame({"segment": ["large"] * 3 + ["small"] * 3,
                        "upside_pct": [10, 20, 30, 1, 2, 3], "pe": 15.0, "sector_pe": 15.0, "pb": 2.0, "roe": .1,
-                       "margin": .1, "de": 1.0, "eps_growth": .1, "mom_12_1": .1, "rel_60": .1, "sma200_dist": .1,
-                       "pred_ret_10d": 0.0, "rsi": 50.0, "valuation_flag": None}, index=list("ABCDEF"))
-    sc = Screener.__new__(Screener)
-    sc._score(df, 0.0)
+                       "margin": .1, "de": 1.0, "eps_growth": .1}, index=list("ABCDEF"))
+    Screener.__new__(Screener)._context(df)
     # the best small cap scores like the best large cap, though its upside is 10x smaller
     assert df.loc["F", "score_value"] == df.loc["C", "score_value"]
 
 
 def _row(sym, seg, score):
-    return {"symbol": sym, "segment": seg, "signal": "Buy candidate", "score": score, "price": 100, "target_10d": 110,
-            "stop_loss": 95, "reward_risk": 2.0}
+    return {"symbol": sym, "segment": seg, "signal": "Buy list", "score": score, "price": 100}
 
 
 def test_picks_take_up_to_three_per_segment_in_order():
-    rows = [_row(f"L{i}", "large", 90 - i) for i in range(5)] + [_row("S1", "small", 99)] + \
-           [_row(f"M{i}", "mid", 80 - i) for i in range(4)]
+    rows = [_row(f"L{i}", "large", 99 - i) for i in range(5)] + [_row("S1", "small", 99)] + \
+           [_row(f"M{i}", "mid", 95 - i) for i in range(4)]
     assert [p["symbol"] for p in select(rows)] == ["L0", "L1", "L2", "M0", "M1", "M2", "S1"]
     assert select(rows)[-1]["segment"] == "small"
 

@@ -39,9 +39,9 @@ def state(opt=None, day="2026-12-04"):
             "flows": {"fii_net": -1234.6, "dii_net": 2345.6, "date": "03-Dec-2026"}}
 
 
-SCREEN = {"rows": [{"symbol": "TCS", "score": 81.0, "signal": "Strong buy candidate"},
-                   {"symbol": "ITC", "score": 40.0, "signal": "Avoid"},
-                   {"symbol": "INFY", "score": 72.4, "signal": "Buy candidate"}]}
+SCREEN = {"rows": [{"symbol": "TCS", "score": 98.0, "signal": "Buy list"},
+                   {"symbol": "ITC", "score": 95.0, "signal": "Wait"},
+                   {"symbol": "INFY", "score": 92.4, "signal": "Buy list"}]}
 NEWS = {"sentiment": {"score": -0.18, "n": 42}}
 
 
@@ -63,7 +63,7 @@ def test_brief_fires_once_a_day_in_the_hour_before_the_open():
     assert lines[2] == "FII −1,235 cr, DII +2,346 cr (03-Dec-2026)."
     assert lines[3] == "Events for today's session: RBI policy decision 10:00."
     assert lines[4] == "Options, expiry 2026-12-08 (2 sessions away): top pick Bull put spread, EV ₹400/lot, POP 70%."
-    assert lines[5] == "Screener: TCS 81, INFY 72."
+    assert lines[5] == "Top of the ranking: TCS 98, INFY 92."
     assert lines[6] == "News tone negative (−0.18, 42 headlines)."
     # the window: from an hour before the open to 30 minutes after it, on trading days only
     assert brief(datetime(2026, 12, 4, 9, 45, tzinfo=IST))

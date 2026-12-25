@@ -72,17 +72,19 @@ def build(eng, out: str | Path, backtests: bool = False, stocks: int = 12, log_=
     paths = ["/api/markets", "/api/alerts", "/api/costs"]
     for mid, d in eng.desks.items():
         q = f"?market={mid}"
-        paths += [f"/api/{p}{q}" for p in ("status", "forecast", "market", "news", "backtests", "track-record", "benchmarks", "picks", "swing", "followup", "closes",
+        paths += [f"/api/{p}{q}" for p in ("status", "forecast", "market", "news", "backtests", "track-record", "benchmarks", "picks", "portfolio", "evidence", "swing", "followup", "closes",
                                           "signals", "screener")]
         if d.m.has_options:
             paths += [f"/api/options{q}", f"/api/option-trades{q}"]
         rows = (d.screener.last or {}).get("rows", [])
-        # stock pages: the overall top, each segment's top half-dozen and today's picks
+        # full stock pages: the overall top, each segment's top half-dozen, today's picks and
+        # the model portfolio (for the rest the page shows what the screener knows)
         syms = [r["symbol"] for r in rows[:stocks]]
         for seg in ("large", "mid", "small"):
             syms += [r["symbol"] for r in rows if r.get("segment") == seg][:6]
         latest = (d.picks.get(d.picks.days()[0]) or {}) if d.picks.days() else {}
         syms += [p["symbol"] for p in latest.get("picks", [])]
+        syms += [h["symbol"] for h in (d.state.get("portfolio") or {}).get("holdings") or []]
         paths += [f"/api/stock/{s}{q}" for s in dict.fromkeys(syms) if SAFE.match(s)]
     with TestClient(create_app(eng, start_loop=False)) as c:
         for p in paths:

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS option_trades (id INTEGER PRIMARY KEY AUTOINCREMENT, 
     settle REAL, pnl REAL, exit_date TEXT, outcome TEXT);
 CREATE INDEX IF NOT EXISTS option_trades_open ON option_trades(market, outcome);
 """
+RANKED = ("Buy list", "Good results")  # signals of the tested ranking (equity/ranking.py); others are from before it
 # Columns added after the first release; created on old databases at startup.
 MIGRATIONS = {"news": {"market": "TEXT"}, "alerts": {"market": "TEXT"},
               # NULL = our own forecast; otherwise the benchmark it came from (see benchmarks.py)
@@ -175,9 +176,10 @@ class Store:
 
     # paper trades of the screener's buy signals
     def open_signal(self, market: str, symbol: str, signal: str, score: float, opened_at: str, entry_date: str,
-                    entry: float, target: float | None, stop: float | None, due_date: str, index_symbol: str,
+                    entry: float, target: float | None, stop: float | None, due_date: str | None, index_symbol: str,
                     index_entry: float, cost: float) -> bool:
-        """Open a paper position unless one is already open for this stock."""
+        """Open a paper position unless one is already open for this stock. A
+        due date of None: held until the weekly review drops the stock."""
         if self._query("SELECT 1 FROM signals WHERE market=? AND symbol=? AND outcome IS NULL", (market, symbol)):
             return False
         self._exec("INSERT INTO signals (market,symbol,signal,score,opened_at,entry_date,entry,target,stop,due_date,"
@@ -194,30 +196,36 @@ class Store:
         return self._query("SELECT * FROM signals WHERE market=? AND (outcome IS NULL OR exit_date>=?) ORDER BY opened_at",
                            (market, since))
 
-    def close_signal(self, sid: int, exit_date: str, exit_: float, index_exit: float | None, outcome: str):
-        self._exec("UPDATE signals SET exit_date=?, exit=?, index_exit=?, outcome=? WHERE id=?",
-                   (exit_date, exit_, index_exit, outcome, sid))
+    def close_signal(self, sid: int, exit_date: str, exit_: float, index_exit: float | None, outcome: str, entry: float | None = None):
+        """`entry`: the entry on the same price basis as the exit, when a split or a
+        dividend has re-adjusted the history since."""
+        self._exec("UPDATE signals SET exit_date=?, exit=?, index_exit=?, outcome=?, entry=COALESCE(?, entry) WHERE id=?",
+                   (exit_date, exit_, index_exit, outcome, entry, sid))
 
     def signal_record(self, market: str, limit: int = 100) -> dict:
+        """`summary`: signals of the tested ranking. `old`: the ones before it,
+        with a 10-session target and a stop."""
         closed = self._query("SELECT * FROM signals WHERE market=? AND outcome IS NOT NULL "
                              "ORDER BY exit_date DESC, id DESC", (market,))
         for r in closed:
             r["ret"] = r["exit"] / r["entry"] - 1 - (r["cost"] or 0)
             r["index_ret"] = (r["index_exit"] / r["index_entry"] - 1) if r["index_exit"] and r["index_entry"] else None
             r["excess"] = r["ret"] - r["index_ret"] if r["index_ret"] is not None else None
-        n = len(closed)
-        ex = [r["excess"] for r in closed if r["excess"] is not None]
-        summary = {"closed": n, "open": len(self.open_signals(market))}
-        if n:
-            summary.update({
-                "win_rate": sum(r["ret"] > 0 for r in closed) / n,
-                "avg_return": sum(r["ret"] for r in closed) / n,
-                "avg_excess_vs_index": sum(ex) / len(ex) if ex else None,
-                "beat_index_rate": sum(e > 0 for e in ex) / len(ex) if ex else None,
-                "hit_target": sum(r["outcome"] == "target" for r in closed) / n,
-                "stopped_out": sum(r["outcome"] == "stop" for r in closed) / n,
-            })
-        return {"summary": summary, "closed": closed[:limit]}
+            r["rule"] = "ranking" if r["signal"] in RANKED else "target and stop"
+        open_ = self.open_signals(market)
+
+        def summary(ranked: bool) -> dict:
+            mine = [r for r in closed if (r["signal"] in RANKED) == ranked]
+            n, ex = len(mine), [r["excess"] for r in mine if r["excess"] is not None]
+            out = {"closed": n, "open": sum((r["signal"] in RANKED) == ranked for r in open_)}
+            if n:
+                out |= {"win_rate": sum(r["ret"] > 0 for r in mine) / n, "avg_return": sum(r["ret"] for r in mine) / n,
+                        "avg_excess_vs_index": sum(ex) / len(ex) if ex else None,
+                        "beat_index_rate": sum(e > 0 for e in ex) / len(ex) if ex else None}
+                if not ranked:
+                    out |= {"hit_target": sum(r["outcome"] == "target" for r in mine) / n, "stopped_out": sum(r["outcome"] == "stop" for r in mine) / n}
+            return out
+        return {"summary": summary(True), "old": summary(False), "closed": closed[:limit]}
 
     # paper trades of the options desk's top pick
     def open_option_trade(self, market: str, underlying: str, opened_at: str, entry_date: str, expiry: str,

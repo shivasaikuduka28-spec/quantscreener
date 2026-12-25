@@ -209,8 +209,18 @@ def create_app(engine: Engine | None = None, start_loop: bool = True) -> FastAPI
 
     @app.get("/api/swing")
     def swing_setups(market: str | None = None):
-        """Strong-signal stocks with a dip to buy and a rebound to sell, and how that rule did on each."""
+        """Strong stocks after a sharp dip, and what buying such dips was worth in the tests."""
         return J(D(market).swing_setups())
+
+    @app.get("/api/portfolio")
+    def portfolio(market: str | None = None):
+        """The model portfolio: trades for the next open, holdings, its paper record and the tested one."""
+        return J(D(market).portfolio())
+
+    @app.get("/api/evidence")
+    def evidence(market: str | None = None):
+        """What the ranking and its labels did on NSE's files since 2012."""
+        return J(D(market).evidence())
 
     @app.get("/api/picks")
     def picks(market: str | None = None):

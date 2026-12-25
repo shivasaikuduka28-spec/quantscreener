@@ -1,4 +1,4 @@
-"""The classic factor rules the screener's ML ranking is compared with."""
+"""The classic factor rules, refreshed daily on today's list."""
 import numpy as np
 import pandas as pd
 

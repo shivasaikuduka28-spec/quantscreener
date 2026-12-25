@@ -19,9 +19,9 @@ def take(base: str, password: str, out: str) -> list[str]:
         for mid in ("IN", "US"):
             page.goto(f"{base}/?market={mid}", wait_until="networkidle")
             time.sleep(4)  # charts and tables fill in
-            for view, name in (("nifty", "forecast"), ("options", "options"), ("screener", "screener"),
-                               ("news", "news"), ("backtests", "backtests")):
-                if view == "options" and mid != "IN":
+            for view, name in (("nifty", "forecast"), ("options", "options"), ("picks", "picks"), ("portfolio", "portfolio"),
+                               ("followup", "followup"), ("swing", "swing"), ("screener", "screener"), ("news", "news"), ("backtests", "backtests")):
+                if view in ("options", "picks", "portfolio", "swing") and mid != "IN":
                     continue
                 page.click(f'.tab[data-view="{view}"]')
                 time.sleep(3)

@@ -1,0 +1,124 @@
+"""News and exchange filings behind a move, without an AI key."""
+from datetime import datetime, timedelta
+
+import pytest
+
+from quantscreener.config import Settings
+from quantscreener.data.base import IST
+from quantscreener.markets import get_markets
+from quantscreener.news.context import Context, about_groups, group_members, own_news, tone
+from quantscreener.news.engine import impact_weight, lexicon_sentiment
+from quantscreener.storage import Store
+
+SECTORS = {"SBIN": "Financial Services", "PNB": "Financial Services", "HDFCBANK": "Financial Services", "TCS": "Information Technology", "ULTRACEMCO": "Construction Materials"}
+NOW = datetime(2026, 12, 15, 8, 40, tzinfo=IST)
+
+
+@pytest.fixture
+def ctx(tmp_path, monkeypatch):
+    m = get_markets(Settings(synthetic=True, universe="SBIN,PNB,HDFCBANK,TCS,ULTRACEMCO"), "IN")["IN"]
+    monkeypatch.setattr(m.cal, "now", lambda: NOW)
+    calls = []
+
+    class P:
+        feed: list = []
+
+        def filings(self, start, end):
+            calls.append((start, end))
+            return [f for f in self.feed if start.isoformat() <= f["time"][:10] <= end.isoformat()]
+    c = Context(None, Store(str(tmp_path / "c.db")), m, P())
+    c.calls, c.p = calls, c.fetch.__self__
+    return c
+
+
+def headline(ctx, title, hours=5, symbols=(), **kw):
+    it = {"id": title[:40], "title": title, "published": NOW - timedelta(hours=hours), "source": "Test", "link": "http://x", "symbols": list(symbols),
+          "sentiment": lexicon_sentiment(title), "impact": impact_weight(title), "scored_by": "lexicon", **kw}
+    ctx.store.save_news(it, "IN")
+    ctx._recent = None
+
+
+def test_sector_headlines_reach_the_stocks_they_are_about(ctx):
+    """14 December 2026: a ruling hit every state-run bank, and the app picked one of them the next morning."""
+    headline(ctx, "NIFTY PSU Bank falls 3% after SC revises pension norms; Morgan Stanley flags risks", hours=19)
+    bad = ctx.bad_news(list(SECTORS), SECTORS)
+    assert set(bad) == {"SBIN", "PNB"} and bad["SBIN"]["sector"] == "PSU banks" and bad["SBIN"]["date"] == "2026-12-14"
+    ev = ctx.events(list(SECTORS), SECTORS)
+    assert ev["PNB"][0]["kind"] == "sector" and "HDFCBANK" not in ev
+    # a stock's own clear headline outweighs its sector's, and a later turn ends the warning
+    headline(ctx, "PNB shares surge as profit jumps 40%", hours=3, symbols=["PNB"])
+    assert set(ctx.bad_news(list(SECTORS), SECTORS)) == {"SBIN"}
+    headline(ctx, "Nifty PSU Bank surges, rebounds after five-session slide", hours=1)
+    assert ctx.bad_news(list(SECTORS), SECTORS) == {}
+
+
+def test_bad_events_count_even_when_worded_mildly(ctx):
+    headline(ctx, "SEBI bans TCS unit from advisory work", symbols=["TCS"])
+    headline(ctx, "UltraTech Cement shares rise 1%", symbols=["ULTRACEMCO"])
+    assert set(ctx.bad_news(list(SECTORS), SECTORS)) == {"TCS"}
+    headline(ctx, "HDFC Bank hit by fraud probe", hours=24 * 4, symbols=["HDFCBANK"])  # older than three days
+    assert "HDFCBANK" not in ctx.bad_news(list(SECTORS), SECTORS) and ctx.events(["HDFCBANK"], SECTORS)["HDFCBANK"]
+
+
+def test_what_a_headline_means():
+    """Real headlines of December 2026, and a few made up for the awkward cases."""
+    t = lambda x, **kw: tone({"title": x, **kw})
+    assert t("Nifty PSU Bank index slides over 2%, PNB down 4%: What's behind the fall?") == -1
+    assert t("Nifty PSU Bank Recovers After Falling 5% in Five Sessions; SBI, Bank of India, Union Bank Shares Rise - Kotak Neo") == 1
+    assert t("Infosys cuts guidance, shares tank") == -1 and t("Dixon Technologies zooms 8% on Vivo deal") == 1
+    assert t("Fraud case: court gives clean chit to officials") == t("ITC shares crash 12% ex-demerger") == t("UltraTech Cement shares rise 1%") == 0
+    assert t("Company expects a hard year", sentiment=-.6, impact=.9, scored_by="lexicon") == 0  # counting words is not enough
+    assert t("Company expects a hard year", sentiment=-.6, impact=.9, scored_by="grok-4.7") == -1
+    # a bank's economists, market reports and lists of tips are not news about the company
+    for x in ("More EMI Pain Ahead? Axis Bank Expects RBI To Hike Rates By Another 50 Bps - NDTV Profit", "India's GDP growth seen at 8.1% in Q2: SBI report - bfsi.economictimes.indiatimes.com",
+              "Closing Bell: Sensex ends 370 pts higher; Sun Pharma jumps 4%, SBI 2%", "Emkay's top stock picks for 2027: HDFC Bank, Adani Ports, 9 others with up to 37% upside potential"):
+        assert not own_news(x, financial=True)
+    assert own_news("RBI imposes Rs 2 crore penalty on Axis Bank", True) and own_news("SBI shares fall 4% as Supreme Court revises pension norms", True)
+    assert own_news("Weak rupee to lift TCS margins this year", False)
+
+
+def test_groups():
+    assert about_groups("Banking stocks slip as RBI tightens norms") == ["banks"] and about_groups("ITC shares rise") == []
+    assert about_groups("Karnataka Bank shares jump 8%") == about_groups("Tata Steel shares surge") == about_groups("RBI fines three co-operative banks") == []
+    assert about_groups("Adani Power stocks up", ["adani power"]) == [] and about_groups("SBI, PNB: Nifty PSU Bank falls 3%", ["sbi", "pnb"]) == ["PSU banks"]
+    assert tone({"title": "RBI imposes penalty on private banks"}, group=True) == 0 and tone({"title": "IT stocks tumble on visa curbs"}, group=True) == -1
+    assert about_groups("PSU banks slide, bank stocks weak") == ["PSU banks"] and about_groups("IT stocks rally as rupee weakens") == ["IT companies"]
+    g = group_members(SECTORS)
+    assert g["PSU banks"] == {"SBIN", "PNB"} and g["IT companies"] == {"TCS"} and g["cement companies"] == {"ULTRACEMCO"}
+
+
+def filing(sym, day, subject, text="", hour=17):
+    return {"symbol": sym, "time": datetime(2026, 12, day, hour, 5, tzinfo=IST).isoformat(), "subject": subject, "text": text, "link": "http://nse"}
+
+
+def test_filings_are_kept_when_they_matter(ctx):
+    ctx.p.feed = [filing("SBIN", 11, "Analysts/Institutional Investor Meet/Con. Call Updates", "State Bank Of India has informed the Exchange about a meeting"),
+                  filing("SBIN", 12, "Press Release", "State Bank Of India has informed the Exchange regarding a press release titled \"Pension provision\""),
+                  filing("TCS", 14, "Copy of Newspaper Publication"), filing("TCS", 14, "General Updates", "Opened a new office lounge"),
+                  filing("ULTRACEMCO", 14, "General Updates", "GST demand order of Rs 12 crore received"), filing("NOTOURS", 14, "Press Release", "x")]
+    assert ctx.refresh(NOW) == 2 and ctx.calls[0][0].isoformat() == "2026-12-06"
+    ev = ctx.events(list(SECTORS), SECTORS)
+    assert set(ev) == {"SBIN", "ULTRACEMCO"} and ev["SBIN"][0]["title"].startswith('Press Release: A press release titled "Pension')
+    n = len(ctx.calls)
+    assert ctx.refresh(NOW + timedelta(minutes=10)) == 0 and len(ctx.calls) == n  # not every refresh
+    ctx.p.feed.append(filing("TCS", 15, "Bagging/Receiving of orders/contracts", "TCS has informed the Exchange about an order", hour=9))
+    assert ctx.refresh(NOW + timedelta(minutes=40)) == 1 and len(ctx.calls) == n + 1  # today only, nothing twice
+    assert ctx.events(["TCS"], SECTORS)["TCS"][0]["kind"] == "filing"
+
+
+def test_an_unreachable_exchange_is_tried_again_from_the_same_day(ctx):
+    ctx.fetch = lambda a, b: None
+    assert ctx.refresh(NOW) == 0 and ctx.filings().get("looked") is None
+    ctx.p.feed = [filing("SBIN", 8, "Credit Rating", "Rating reaffirmed")]
+    ctx.fetch = ctx.p.filings
+    assert ctx.refresh(NOW + timedelta(minutes=1)) == 1
+
+
+def test_events_since_a_purchase_and_no_kind_crowded_out(ctx):
+    ctx.p.feed = [filing("SBIN", 10, "Press Release", "x")]
+    ctx.refresh(NOW)
+    for h in range(8):
+        headline(ctx, f"SBI in focus today, note {h}", hours=h + 1, symbols=["SBIN"])
+    ev = ctx.events(["SBIN"], SECTORS, n=3)["SBIN"]
+    assert len(ev) == 3 and {e["kind"] for e in ev} == {"news", "filing"} and ev == sorted(ev, key=lambda e: e["when"], reverse=True)
+    assert all(e["when"] >= "2026-12-14" for e in ctx.events(["SBIN"], SECTORS, {"SBIN": "2026-12-14"}, n=9)["SBIN"])

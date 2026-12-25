@@ -178,7 +178,7 @@ def live_ic():
         px = panel_close(mid)
         rows = []
         for h in (1, 2, 3, 5, 8, 10):
-            for src in ("pred_ret_10d", "street_upside_pct", "upside_pct"):
+            for src in ("rank", "order", "pred_ret_10d", "street_upside_pct", "upside_pct"):
                 ics, spread = [], []
                 for day, snap in sorted(snaps.items()):
                     after = px[px.index > date.fromisoformat(day)]
@@ -200,24 +200,19 @@ def live_ic():
             block(pd.DataFrame(rows))
 
 
-def model_state():
+def ranking_now():
+    """The whole ranking on today's data, and what the labels say (every stock, best first)."""
     for mid, d in eng.desks.items():
         t0 = time.time()
-        out = d.screener.run()
-        print(f"\n**{mid}** screener run in {time.time() - t0:.0f}s; model: {json.dumps({h: {k: v for k, v in m.items() if k != 'features'} for h, m in out['model'].items()}, default=str)}")
+        out = d.screen_now()
+        rec = out.get("ranking")
+        print(f"\n**{mid}** screener run in {time.time() - t0:.0f}s; " + (f"ranked on {rec['as_of']} from {rec['source']}" if rec else "not rated"))
         df = pd.DataFrame(out["rows"])
-        print("labels:", df["signal"].value_counts().to_dict(), "| pred_ret_10d > 0 for", f"{100 * (df['pred_ret_10d'] > 0).mean():.0f}%", "of stocks")
-        cols = ["symbol", "segment", "sector", "score", "signal", "score_value", "score_quality", "score_momentum", "score_ml",
-                "upside_pct", "street_upside_pct", "pred_ret_10d", "p_up_10d", "ret_20", "ret_60", "sma200_dist", "rsi",
-                "target_10d", "stop_loss", "reward_risk", "price"]
-        df["sector"] = df["sector"].astype(str).str[:16]
-        print("top 25:")
-        block(df[cols].head(25))
-        if mid == "IN":
-            print("banks:")
-            block(df[df["symbol"].isin(BANKS)][cols])
-            top = df[df["signal"].str.contains("uy")]
-            print("industries among today's buy labels:", top["sector"].value_counts().to_dict())
+        print("labels:", df["signal"].value_counts().to_dict())
+        df["sector"] = df["sector"].astype(str).str[:18]
+        cols = ["symbol", "segment", "sector", "score", "signal", "gate_note", "score_momentum", "score_steady", "score_value", "score_quality", "traded", "ret_20", "ret_60",
+                "upside_pct", "street_upside_pct", "price"]
+        block(df[cols] if rec else df[cols].head(25))
 
 
 def index_forecasts():
@@ -228,10 +223,10 @@ def index_forecasts():
 
 
 def news():
-    n = pd.read_sql("SELECT published, source, title, sentiment, impact, symbols FROM news WHERE market='IN' AND published>='2026-12-08' "
-                    "AND (symbols LIKE '%\"SBIN\"%' OR symbols LIKE '%\"AXISBANK\"%') ORDER BY published", con)
+    n = pd.read_sql("SELECT published, source, title, sentiment, impact, symbols FROM news WHERE market='IN' AND published>='2026-12-08' AND ("
+                    + " OR ".join(f"symbols LIKE '%\"{b}\"%'" for b in BANKS) + ") ORDER BY published", con)
     n["published"] = n["published"].str[5:16]
-    print("SBI / Axis headlines:")
+    print("Headlines naming a bank or lender:")
     block(n.sort_values("impact", ascending=False).head(45).sort_values("published"))
     m = pd.read_sql("SELECT published, source, title, sentiment, impact FROM news WHERE market='IN' AND published>='2026-12-10' AND "
                     "(title LIKE '%bank%' OR title LIKE '%RBI%' OR title LIKE '%FII%' OR title LIKE '%Nifty%' OR title LIKE '%Sensex%') "
@@ -241,14 +236,9 @@ def news():
     block(m.sort_values("published"))
 
 
-def reviews():
+def stored():
     ks = [r[0] for r in con.execute("SELECT k FROM kv")]
-    pre = pd.Series([k.split(":")[0] for k in ks]).value_counts().to_dict()
-    print("stored keys:", pre)
-    for k in ks:
-        if k.startswith("review") and any(k.endswith(":" + x) for x in ("SBIN", "AXISBANK")):
-            print(f"\n{k}:")
-            block(json.dumps(eng.store.get(k), indent=1, default=str)[:3500])
+    print("stored keys:", pd.Series([k.split(":")[0] for k in ks]).value_counts().to_dict())
 
 
 def usage():
@@ -296,8 +286,8 @@ print("# Signal post-mortem\n")
 print(f"Database {s.db_path}: {os.path.getsize(s.db_path) / 1e6:.1f} MB; universe " + ", ".join(f"{m} {len(d.screener.universe)}" for m, d in eng.desks.items()))
 only = set(sys.argv[1:])
 for title, fn in (("Every buy signal so far", signals), ("Bank and sector moves", bank_paths), ("Daily picks", picks),
-                  ("Live ranking skill", live_ic), ("The stock model now", model_state), ("Index forecasts and options desk", index_forecasts),
-                  ("News", news), ("Stored reviews", reviews), ("LLM usage and alerts", usage), ("NSE archive files reachable", archives)):
+                  ("Live ranking skill", live_ic), ("The ranking now", ranking_now), ("Index forecasts and options desk", index_forecasts),
+                  ("News", news), ("Stored state", stored), ("LLM usage and alerts", usage), ("NSE archive files reachable", archives)):
     if only and fn.__name__ not in only:
         continue
     section(title)

@@ -122,7 +122,7 @@ def test_equity_scorecard_finds_the_source_that_ranked_right():
               for s in syms}
     snaps = {}
     for d in idx[:50:5]:
-        snaps[d.date().isoformat()] = {s: {"price": float(prices[s]["close"].loc[d]), "pred_ret_10d": drift[s],
+        snaps[d.date().isoformat()] = {s: {"price": float(prices[s]["close"].loc[d]), "rank": 1e4 * drift[s], "pred_ret_10d": -drift[s],
                                            "street_upside_pct": float(rng.normal()), "upside_pct": -drift[s],
                                            "low_10d": float(prices[s]["close"].loc[d]) * 0.9,
                                            "high_10d": float(prices[s]["close"].loc[d]) * 1.1} for s in syms}
@@ -130,7 +130,24 @@ def test_equity_scorecard_finds_the_source_that_ranked_right():
     rk = out["ranking"]
     assert out["snapshots_scored"] == 10
     assert rk["ours"]["mean_ic"] > 0.3 and rk["fair_value"]["mean_ic"] < -0.3 and abs(rk["street"]["mean_ic"]) < 0.25
+    assert rk["before"]["mean_ic"] < -0.3  # the model the ranking replaced keeps a record of its own
     assert out["ranges"]["ours"]["coverage90"] > 0.8 and "options" not in out["ranges"]
+
+
+def test_labels_are_scored_live_as_they_were_tested():
+    """From the open of the day the label was shown to the close 21 sessions after the signal, after costs."""
+    idx = pd.bdate_range("2026-06-01", periods=40)
+    move = lambda up: pd.DataFrame({"open": 100.0, "close": [100.0 * (1 + up)] * 40}, index=idx)
+    prices = {**{f"UP{i}": move(.05) for i in range(20)}, **{f"DN{i}": move(-.03) for i in range(40)}}
+    label = lambda s: "Buy list" if s.startswith("UP") else "Avoid"
+    snap = lambda **kw: {s: {"price": 100.0, "signal": label(s), "rank": 50.0, **kw} for s in prices}
+    snaps = {d.date().isoformat(): snap() for d in idx[:25]}
+    out = bm.label_scorecard(snaps, prices)
+    assert out["21"]["days"] == 20 and "63" not in out  # the last five have not run their 21 sessions
+    up, dn = out["21"]["labels"]["Buy list"], out["21"]["labels"]["Avoid"]
+    assert up["n"] == 400 and up["up_pct"] == 100 and up["avg_pct"] == 4.75 and dn["avg_pct"] == -3.25
+    assert up["excess_pct"] == round(4.75 - (20 * 4.75 - 40 * 3.25) / 60, 2) and up["tested_up_pct"] == 55.2
+    assert bm.label_scorecard({"2026-06-01": {s: {"price": 100, "pred_ret_10d": .1} for s in prices}}, prices) == {}  # from before the labels
 
 
 def test_street_labels():

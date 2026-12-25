@@ -123,7 +123,7 @@ parts = [
     "in a US data centre. NSE's website normally refuses data-centre addresses, so NSE rows are expected to fail here.",
     "## Data sources (`python -m quantscreener check`)", block(read("check.txt")),
     "## Forecast validation on live index history (`validate --live`)", block(read("validate.txt")),
-    "## One refresh cycle (`once`)", block(read("once.txt")),
+    "## One refresh cycle (`once`)", block(read("once.txt"), 24000),
     "## Backtests (`backtest`)", backtests(read("backtest.json")),
     "## Options desk on real NSE closing prices (`options-backtest`)", block(read("options.txt"), 12000),
     "## Dashboard API on live data", block(read("api.txt")),

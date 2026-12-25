@@ -23,38 +23,6 @@ def _inr(x: float | None) -> str:  # kept for callers that format rupees
     return _money(x, "₹")
 
 
-def stock_alerts(screen: dict, s, m=None) -> list[tuple]:
-    mid, cur = (m.id, m.currency_symbol) if m is not None else ("IN", "₹")
-    out = []
-    for r in screen.get("rows", []):
-        if r.get("score") is None or r["score"] < s.alert_min_buy_score:
-            continue
-        if r.get("signal") not in ("Strong buy candidate", "Buy candidate"):
-            continue
-        price, tgt, stop = r["price"], r.get("target_10d"), r.get("stop_loss")
-        if not tgt or not stop:
-            continue
-        gain = 100 * (tgt / price - 1)
-        in_zone = r["entry_low"] <= price <= r["entry_high"] * 1.003
-        if gain < s.alert_min_upside_pct or not in_zone or (r.get("reward_risk") or 0) < 1.5:
-            continue
-        up = r.get("upside_pct")
-        body = f"{r['symbol']} ({r['sector']}) score {r['score']:.0f}/100 at {_money(price, cur)}.\n"
-        if up is not None:
-            body += f"Fair value {_money(r.get('fair_value'), cur)} ({up:+.1f}% upside). "
-        body += (f"Buy zone {_money(r['entry_low'], cur)}-{_money(r['entry_high'], cur)}; 10-day target "
-                 f"{_money(tgt, cur)} ({gain:+.1f}%), stop {_money(stop, cur)}, reward/risk {r['reward_risk']:.1f}. "
-                 f"Model P(up in 10d) {100 * (r.get('p_up_10d') or 0.5):.0f}%.")
-        if r.get("valuation_status") == "reviewed" and r.get("valuation_note"):
-            body += f" News check: {r['valuation_note']}"
-        n = r.get("earnings_in_sessions")
-        if n is not None and n <= 15:
-            body += f" Results due in {n} session{'s' if n != 1 else ''} ({r.get('earnings_date')}): expect a gap."
-        out.append((f"{mid}:buy:{r['symbol']}", "stock", f"{SHORT.get(mid, mid)} BUY setup: {r['symbol']} ({r['signal']})",
-                    body, "high", {"symbol": r["symbol"], "market": mid}))
-    return out
-
-
 def review_alerts(screen: dict, s, m=None, now=None) -> list[tuple]:
     """A news check that moved a stock's fair value: structural damage (or a
     structural boost), or a drop the news doesn't justify. One push per review."""
@@ -104,40 +72,49 @@ def outage_alerts(outages: list[dict], m, now) -> list[tuple]:
     return out
 
 
-def swing_alerts(sw: dict | None, m, now) -> list[tuple]:
-    """A swing setup whose price has come down to its buy level (once a day per stock)."""
-    out = []
-    if not sw or m is None:
-        return out
-    cur = m.currency_symbol
-    for x in sw.get("setups", []):
-        if not x.get("in_zone"):
-            continue
-        h = x["history"]
-        body = (f"Buy near {_money(x['buy_at'], cur)} (now {_money(x['price'], cur)}), sell at {_money(x['sell_at'], cur)} "
-                f"(+{x['swing_pct']:.1f}%), stop {_money(x['stop'], cur)}. Over the past year this swing worked "
-                f"{100 * h['win_rate']:.0f}% of {h['trades']} times, {h['avg_return_pct']:+.1f}% a trade, ~{h['avg_days']:.0f} sessions.")
-        out.append((f"{m.id}:swing:{x['symbol']}:{now.date().isoformat()}", "stock",
-                    f"{SHORT.get(m.id, m.id)} {x['symbol']}: at its swing buy level", body, "default",
-                    {"symbol": x["symbol"], "market": m.id, "view": "swing"}))
-    return out
-
-
 def picks_alerts(rec: dict | None, m) -> list[tuple]:
     """One push when the day's picks are written (before the open)."""
-    if not rec or m is None:
+    if not rec or m is None or not rec.get("rated", True):
         return []
     cur, picks = m.currency_symbol, rec.get("picks") or []
+    new = [p for p in picks if not p.get("since")]
+    seg = {"large": "Large", "mid": "Mid", "small": "Small"}
+    lines = []
+    for p in new:
+        odds = "" if p.get("win_63") is None else f", {p['win_63']:.0f} of 100 like it were up after 3 months"
+        lines.append(f"{(seg.get(p.get('segment')) + ' · ') if p.get('segment') else ''}{p['symbol']}: rank {p['score']:.0f}, about {_money(p['price'], cur)}"
+                     f"{' (good results)' if p.get('kind') == 'Good results' else ''}{odds}")
+    kept = [p["symbol"] for p in picks if p.get("since")]
+    if kept:
+        lines.append(f"{'Still' if new else 'Nothing new. Still'} on the list: {', '.join(kept)}.")
     if picks:
-        seg = {"large": "Large", "mid": "Mid", "small": "Small"}
-        lines = [f"{i}. {(seg.get(p.get('segment')) + ' · ') if p.get('segment') else ''}{p['symbol']}: buy {_money(p['entry_low'], cur)}-{_money(p['entry_high'], cur)}, "
-                 f"target {_money(p['target'], cur)}, stop {_money(p['stop'], cur)} (R/R {p['reward_risk']:.1f})"
-                 for i, p in enumerate(picks, 1)]
-        body = "\n".join(lines) + "\nHeld up to 10 sessions; exit at the target or the stop."
+        body = "\n".join(lines) + "\nBuy at the open; sell when a weekly review finds the stock under rank 70. No target and no stop: neither helped in the tests."
     else:
-        body = "No stock passes today's bar (a buy signal, reward/risk of 1.2 or more, no results due). Sitting out is a pick too."
-    return [(f"{m.id}:picks:{rec['date']}", "picks", f"{SHORT.get(m.id, m.id)} daily picks for {rec['date']}", body,
+        body = "Nothing on the buy list passes today's checks. Sitting out is a pick too."
+    d = date.fromisoformat(rec["date"])
+    what = f"{len(new)} new" if new else "nothing new"
+    return [(f"{m.id}:picks:{rec['date']}", "picks", f"{SHORT.get(m.id, m.id)} daily picks for {d.day} {d:%b}: {what}", body,
              "default", {"market": m.id, "view": "picks"})]
+
+
+def portfolio_alerts(orders: dict | None, m, now: datetime | None = None) -> list[tuple]:
+    """The model portfolio's trades for the next open, once, as soon as the weekly review is done."""
+    if not orders or m is None:
+        return []
+    d = date.fromisoformat(orders["for"])
+    sell, buy = orders["sell"], orders["buy"]
+    names = lambda xs: ", ".join(f"{x['symbol']}{'' if x['rank'] is None else ' ' + format(x['rank'], '.0f')}" for x in xs)
+    lines = []
+    if sell:
+        lines.append(f"Sell (no longer in the top 30%): {names(sell)}.")
+    if buy:
+        lines.append(f"Buy, equal money in each: {names(buy)}.")
+    if not lines:
+        lines.append("Nothing to change: every holding still ranks in the top 30%.")
+    lines.append("The number is the stock's place out of 100. Trades are at the open; the next look is after the week's last close.")
+    what = f"{len(sell)} to sell, {len(buy)} to buy" if sell else f"{len(buy)} to buy" if buy else "no changes"
+    return [(f"{m.id}:portfolio:{orders['for']}", "portfolio", f"{SHORT.get(m.id, m.id)} model portfolio for {d:%a} {d.day} {d:%b}: {what}",
+             "\n".join(lines), "default", {"market": m.id, "view": "portfolio"})]
 
 
 def index_alerts(fc: dict, s, m=None) -> list[tuple]:
@@ -264,9 +241,9 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
         else:
             lines.append(f"Options: the desk waits (expiry {exp} is {away}; it trades expiries "
                          f"1-{desk.get('max_sessions')} sessions away).")
-    picks = [x for x in (screen or {}).get("rows", []) if x.get("signal") in ("Strong buy candidate", "Buy candidate")]
-    if picks:
-        lines.append("Screener: " + ", ".join(f"{x['symbol']} {x['score']:.0f}" for x in picks[:4]) + ".")
+    top = [x for x in (screen or {}).get("rows", []) if x.get("signal") == "Buy list"]
+    if top:
+        lines.append("Top of the ranking: " + ", ".join(f"{x['symbol']} {x['score']:.0f}" for x in top[:4]) + ".")
     sent = (news or {}).get("sentiment") or {}
     if sent.get("n"):
         sc = sent.get("score", 0.0)

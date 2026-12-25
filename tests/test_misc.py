@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -161,8 +161,8 @@ def test_password_protects_everything_but_health():
         assert c.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200
 
 
-def test_paper_trades_of_buy_signals(tmp_path, monkeypatch):
-    """Signals open once per stock, close at the target, the stop (assumed first
+def test_paper_trades_from_before_the_ranking(tmp_path, monkeypatch):
+    """Signals with a target and a stop open once per stock, close at the target, the stop (assumed first
     when a day touches both) or the time limit, net of costs, versus the index."""
     import pandas as pd
 
@@ -212,9 +212,68 @@ def test_paper_trades_of_buy_signals(tmp_path, monkeypatch):
     assert by["FLAT"]["outcome"] == "time" and by["FLAT"]["exit"] == 103.0
     assert abs(by["UP"]["ret"] - (0.10 - 0.002)) < 1e-12
     assert abs(by["UP"]["index_ret"] - (202 / 200 - 1)) < 1e-12  # index over the same days
-    sm = rec["summary"]
+    sm = rec["old"]
     assert sm["closed"] == 3 and sm["open"] == 0 and abs(sm["win_rate"] - 2 / 3) < 1e-12
     assert abs(sm["hit_target"] - 1 / 3) < 1e-12 and abs(sm["stopped_out"] - 1 / 3) < 1e-12
+    assert rec["summary"] == {"closed": 0, "open": 0}  # the ranking's record is its own
+
+
+def test_signals_of_the_ranking_are_bought_and_sold_as_tested(tmp_path, monkeypatch):
+    """On the buy list at one close, bought at the next open; sold at the open
+    after the weekly review that dropped it. A results trade ends after 63 sessions."""
+    import pandas as pd
+
+    from quantscreener.book import log_review
+    from quantscreener.config import Settings
+    from quantscreener.data.base import IST, NSE
+    from quantscreener.engine import Engine
+
+    days = NSE.next_trading_days(date(2026, 8, 3), 80, include_start=True)  # Monday 3 August
+    ix = pd.DatetimeIndex([datetime(d.year, d.month, d.day, tzinfo=IST) for d in days])
+    path = lambda a, step: pd.DataFrame({"open": [a + step * i for i in range(80)], "high": 1e6, "low": 1.0, "close": [a + step * i + .5 for i in range(80)], "volume": 1.0}, index=ix)
+    full = {"A.NS": path(100, 1), "R.NS": path(200, 1), "H.NS": path(50, 1), "^NSEI": path(20000, 10)}
+    clock = {}
+
+    class P:
+        name = "stub"
+
+        def history(self, sym, interval="1d", period="1y"):
+            df = full[sym]
+            return df[df.index.date <= clock["now"].date()]
+
+    eng = Engine(settings=Settings(db_path=str(tmp_path / "s.db"), cache_dir=str(tmp_path)), provider=P(), markets="IN")
+    d = eng.desks["IN"]
+    monkeypatch.setattr(d.cal, "now", lambda ts=None: clock["now"])
+    ranking = lambda t, a=95.0: {"as_of": days[t].isoformat(), "rows": {"A": {"rank": a}, "R": {"rank": 60.0}, "H": {"rank": 80.0}}}
+
+    def at(t, hour, a=95.0, seen=None):
+        """A refresh on session t, seeing the ranking of session `seen`."""
+        clock["now"] = datetime(days[t].year, days[t].month, days[t].day, hour, 0, tzinfo=IST)
+        rec = ranking(t - 1 if seen is None else seen, a)
+        d.screener._prices = {s: P().history(s + ".NS") for s in "ARH"}
+        rows = [{"symbol": "A", "signal": "Buy list" if a > 90 else "Neutral", "score": a}, {"symbol": "R", "signal": "Neutral", "score": 60.0, "good_results": t == 1},
+                {"symbol": "H", "signal": "Hold", "score": 80.0}]
+        d.screener.last = {"ranking": rec, "rows": rows}
+        d._reviews = log_review(d.store, d.m, rec, clock["now"])
+        d._log_signals()
+        d._score_signals()
+        return {r["symbol"]: r for r in d.store.open_signals("IN")}
+    assert at(1, 8) == {}                       # before the open nothing is bought
+    got = at(1, 10)
+    assert set(got) == {"A", "R"} and got["A"]["entry"] == 101 and got["A"]["entry_date"] == "2026-08-04" and got["A"]["index_entry"] == 20010
+    assert got["A"]["due_date"] is None and got["R"]["due_date"] == days[63].isoformat()  # 63 sessions after the close of session 0
+    assert set(at(1, 19, seen=1)) == {"A", "R"}  # in the evening it is already tomorrow's ranking: no second entry
+    assert "A" in at(4, 10)
+    assert "A" in at(4, 19, a=66.0, seen=4)      # Friday's review: rank 66, sold on Monday
+    left = at(5, 10, a=66.0)
+    rec = d.store.signal_record("IN")
+    a = rec["closed"][0]
+    assert set(left) == {"R"} and (a["outcome"], a["exit"], a["exit_date"], a["index_exit"]) == ("rank", 105, "2026-08-10", 20050)
+    assert a["ret"] == pytest.approx(105 / 101 - 1 - d.screener.cost) and rec["summary"]["closed"] == 1 and rec["old"]["closed"] == 0
+    full["R.NS"] = full["R.NS"] / 2              # a 1:2 split re-adjusts the whole history
+    assert set(at(63, 10, a=50.0)) == {"R"} and set(at(63, 17, a=50.0)) == set()
+    r = d.store.signal_record("IN")["closed"][0]
+    assert r["outcome"] == "time" and r["ret"] == pytest.approx(263.5 / 201 - 1 - d.screener.cost)  # on one price basis
 
 
 def test_option_paper_trades_open_once_and_settle_at_expiry(tmp_path, monkeypatch):

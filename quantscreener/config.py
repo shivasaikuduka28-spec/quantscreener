@@ -85,8 +85,6 @@ class Settings(BaseSettings):
     webhook_url: str = ""            # generic JSON webhook (Slack/Discord/etc.)
 
     # --- Alert thresholds ---------------------------------------------------
-    alert_min_buy_score: float = 70.0        # composite screener score (0-100)
-    alert_min_upside_pct: float = 4.0        # predicted 10-day median upside
     # forecast index move (Nifty / S&P 500) that triggers an alert; the old
     # ALERT_NIFTY_MOVE_PCT name is still accepted
     alert_index_move_pct: float = Field(0.8, validation_alias=AliasChoices("alert_index_move_pct",
@@ -136,6 +134,7 @@ class Settings(BaseSettings):
     # --- Storage ------------------------------------------------------------
     db_path: str = str(ROOT / "data" / "quantscreener.db")
     cache_dir: str = str(ROOT / "data" / "cache")
+    nse_history_dir: str = ""                # NSE's daily price files behind the ranking (default: nse_history in cache_dir)
 
     host: str = "0.0.0.0"
     port: int = 8000              # hosting platforms set PORT

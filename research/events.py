@@ -10,10 +10,10 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import old_swing as swing  # noqa: E402
 from edge import COST, PERIODS, load, nw_t, show  # noqa: E402
 
 from quantscreener.equity import factors as fx  # noqa: E402
-from quantscreener.equity import swing  # noqa: E402
 
 PSU_BANKS = ("SBIN PNB BANKBARODA CANBK UNIONBANK BANKINDIA INDIANB CENTRALBK IOB UCOBANK MAHABANK PSB ANDHRABANK SYNDIBANK ORIENTBANK "
              "CORPBANK ALBK DENABANK VIJAYABANK UNITEDBNK IDBI SBBJ MYSOREBANK SBT").split()

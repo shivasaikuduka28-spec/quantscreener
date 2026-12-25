@@ -39,8 +39,8 @@ def backtests(text: str) -> str:
     objs = json_objects(text)
     if not objs:
         return block(text[-3000:])
-    lines = ["| Market | Model | 90% coverage | 90% width | Interval score | Brier skill | vs coin flip | Up-rate | Hit rate | Forecasts |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| Market | Model | 90% coverage | 90% width | Interval score | Brier skill | vs coin flip | Up-rate | Hit rate | From the open | The gap | Traded from the open | A trade | t | Forecasts |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     other = []
     for o in objs:
         mid = o.get("market")
@@ -51,7 +51,8 @@ def backtests(text: str) -> str:
             lines.append(f"| {mid} | {k} | {f('band90_coverage', '.3f')} | {f('band90_width_pct', '.2f')}% | "
                          f"{f('interval_score_90_pct', '.3f')}% | {f('brier_skill', '+.4f')} | "
                          f"{f('brier_skill_vs_coin', '+.4f')} | {f('up_rate', '.3f')} | "
-                         f"{f('direction_hit_rate', '.3f')} | {r.get('n_predictions', '-')} |")
+                         f"{f('direction_hit_rate', '.3f')} | {f('hit_rate_from_open', '.3f')} | {f('hit_rate_gap', '.3f')} | "
+                         f"{f('strategy_total_return', '+.1%')} | {f('avg_trade_pct', '+.3f')} | {f('t_trade', '+.1f')} | {r.get('n_predictions', '-')} |")
         scr = o.get("screener") or {}
         sc = {k: v for k, v in scr.items() if not isinstance(v, (list, dict))}
         other.append(f"**{mid} screener backtest:** " + ", ".join(f"{k}={v}" for k, v in sc.items()))
@@ -120,7 +121,7 @@ now = datetime.now(timezone.utc)
 parts = [
     "# Live data report",
     f"Run at {now:%Y-%m-%d %H:%M} UTC ({now + timedelta(hours=5, minutes=30):%H:%M} IST) on a GitHub-hosted runner "
-    "in a US data centre. NSE's website normally refuses data-centre addresses, so NSE rows are expected to fail here.",
+    "in a US data centre. NSE's website may refuse data-centre addresses: its rows would then fail here.",
     "## Data sources (`python -m quantscreener check`)", block(read("check.txt")),
     "## Forecast validation on live index history (`validate --live`)", block(read("validate.txt")),
     "## One refresh cycle (`once`)", block(read("once.txt"), 24000),

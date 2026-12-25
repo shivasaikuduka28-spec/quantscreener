@@ -132,6 +132,20 @@ function ensureCharts() {
   bindReadout(charts.daily, $("ro-daily"));
 }
 
+/* An AI's text: bold, links and bullets are drawn, everything else stays plain text. */
+function prose(text) {
+  const inline = (t) => esc(t).replace(/\[\[?([^\[\]]{1,60})\]?\]\((https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g, (_, n, url) => ` <a href="${url}" target="_blank" rel="noopener noreferrer">[${n}]</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const out = []; let list = [];
+  const flush = () => { if (list.length) out.push(`<ul>${list.map((t) => `<li>${inline(t)}</li>`).join("")}</ul>`); list = []; };
+  for (const line of String(text).split(/\n+/).map((x) => x.trim()).filter(Boolean)) {
+    const b = line.match(/^(?:[-•*]|\d+[.)])\s+(.*)$/);
+    if (b) list.push(b[1]); else { flush(); out.push(`<p>${inline(line.replace(/^#+\s*/, ""))}</p>`); }
+  }
+  flush();
+  return out.join("");
+}
+
 /* ---------------- Index forecast view ---------------- */
 // a scheduled event (rate decision, inflation or jobs report, Budget): name and local time
 const evShort = (e) => { const w = String(e.when).split(" "); return `${String(e.name).replace(/ \(.*\)$/, "")} (${w[0]} ${w[w.length - 1]})`; };
@@ -142,7 +156,7 @@ function tile(el, row, evs = []) {
   // every event that lands before this close is inside the outcome, but not inside the bands
   const before = evs.filter((e) => e.session <= row.date);
   el.innerHTML = `
-    <div class="label">${esc(row.name)} · ${esc(row.date)}</div>
+    <div class="label">${esc(row.name)} · ${dayOf(row.date, { weekday: "short", day: "numeric", month: "short" })}</div>
     <div class="value">${fmt(row.median, 0)} <span class="${cls(row.median_change_pct)}" style="font-size:14px">${pct(row.median_change_pct)}</span></div>
     <div class="meta">50%: ${fmt(row.low50, 0)}–${fmt(row.high50, 0)} · 90%: ${fmt(row.low90, 0)}–${fmt(row.high90, 0)}</div>
     <div class="prob"><span>P(up) ${pp(row.p_up)}</span><span class="meter" role="img" aria-label="Probability up ${pp(row.p_up)}"><span style="width:${100 * row.p_up}%"></span></span></div>` +
@@ -172,7 +186,7 @@ function renderIndex(fc, cues, flows, news) {
     fitOnce(charts.daily, $("chart-daily"));
     const spot = fc.spot || fc.daily.base_close;
     $("tbl-path").innerHTML = `<thead><tr><th>Session</th><th>Median</th><th>Change</th><th>50% band</th><th>90% band</th><th>P(up)</th></tr></thead><tbody>` +
-      fc.daily.path.map((p) => `<tr><td>${esc(p.date)}${p.label ? ` <span class="muted">(${esc(p.label)})</span>` : ""}${evs.filter((e) => e.session === p.date).map((e) => `<br>${evTag(e)}`).join("")}</td><td>${fmt(p.q50, 0)}</td>
+      fc.daily.path.map((p) => `<tr><td>${dayOf(p.date, { weekday: "short", day: "numeric", month: "short" })}${p.label ? ` <span class="muted">(${esc(p.label)})</span>` : ""}${evs.filter((e) => e.session === p.date).map((e) => `<br>${evTag(e)}`).join("")}</td><td>${fmt(p.q50, 0)}</td>
         <td class="${cls(p.q50 - spot)}">${pct(100 * (p.q50 / spot - 1))}</td><td>${fmt(p.q25, 0)}–${fmt(p.q75, 0)}</td>
         <td>${fmt(p.q05, 0)}–${fmt(p.q95, 0)}</td><td>${pp(p.p_up)}</td></tr>`).join("") + "</tbody>";
   }
@@ -190,10 +204,9 @@ function renderIndex(fc, cues, flows, news) {
   $("flows").textContent = flows ? `FII net ${inr(flows.fii_net)} cr · DII net ${inr(flows.dii_net)} cr (${flows.date || "latest"})` : "FII/DII flows unavailable";
   if (news) {
     const s = news.sentiment;
-    $("sent-sub").innerHTML = `Aggregate sentiment <b class="${cls(s.score)}">${s.score >= 0 ? "+" : ""}${s.score.toFixed(2)}</b> (−1 to +1, confidence ${pp(s.confidence)}, ${s.n} headlines). It nudges the 1-day median by up to 0.15σ.`;
-    $("brief").textContent = news.brief ? `${news.brief.text}\n\n— ${news.brief.by}, ${when(news.brief.at, false)} ${MK.tz_label}` :
-      "Add XAI_API_KEY to .env for a live Grok market brief (web + X search). The top headlines are below.\n\n" +
-      news.items.slice(0, 6).map((i) => `• ${i.title}`).join("\n");
+    $("sent-sub").innerHTML = `Aggregate sentiment <b class="${cls(s.score)}">${s.score >= 0 ? "+" : ""}${s.score.toFixed(2)}</b> (−1 to +1, confidence ${pp(s.confidence)}, ${s.n} headlines). ` + (s.tilt ? "It nudges the 1-day median by up to 0.15σ." : "Most were scored by word lists, which can't judge what matters, so this doesn't touch the forecast.");
+    $("brief").innerHTML = news.brief ? `<p class="muted small">Written by Grok from live web and X search on ${when(news.brief.at)} ${esc(MK.tz_label)}</p>${prose(news.brief.text)}` :
+      `<p class="muted">${esc(news.no_brief || "")} The latest headlines:</p><ul>${news.items.slice(0, 6).map((i) => `<li>${esc(i.title)}</li>`).join("")}</ul>`;
   }
 }
 
@@ -599,9 +612,9 @@ function renderCompare(b) {
   }
   const sc = b?.scorecard || [];
   $("tbl-cmp-score").innerHTML = !sc.length ? '<tbody><tr><td class="empty">Scoring starts when the first forecast close is in: comparisons are on the same closes, so give it a few sessions.</td></tr></tbody>' :
-    `<thead><tr><th class="l">Index</th><th class="l">Horizon</th><th class="l">Source</th><th>Closes</th><th>90% range held</th><th>50% range held</th><th>Quantile loss</th><th>Ours better by</th><th>P(up) Brier: source / ours</th></tr></thead><tbody>` +
+    `<thead><tr><th class="l">Index</th><th class="l">Horizon</th><th class="l">Source</th><th>Forecasts</th><th>Closes</th><th>90% range held</th><th>50% range held</th><th>Quantile loss</th><th>Ours better by</th><th>P(up) Brier: source / ours</th></tr></thead><tbody>` +
     sc.map((r) => `<tr><td class="l">${esc((live?.indices || []).find((ix) => ix.symbol === r.symbol)?.name || r.symbol)}</td><td class="l">${esc(r.lead)}</td>
-      <td class="l">${r.source === "ours" ? "<b>" + esc(names.ours || "Ours") + "</b>" : esc(names[r.source] || r.source)}</td><td>${fmt(r.n, 0)}</td>
+      <td class="l">${r.source === "ours" ? "<b>" + esc(names.ours || "Ours") + "</b>" : esc(names[r.source] || r.source)}</td><td>${fmt(r.n, 0)}</td><td>${r.closes == null ? "–" : fmt(r.closes, 0)}</td>
       <td>${pp(r.band90_coverage)}</td><td>${pp(r.band50_coverage)}</td><td>${fmt(r.pinball_pct, 3)}%</td>
       <td class="${cls(r.ours_better_by)}">${r.ours_better_by == null ? "–" : pct(100 * r.ours_better_by, 0)}</td>
       <td>${r.brier == null ? "–" : `${fmt(r.brier, 3)} / ${fmt(r.brier_ours, 3)}`}</td></tr>`).join("") + "</tbody>";
@@ -611,7 +624,9 @@ function renderCompare(b) {
     const ic = (k, n) => rk[k] ? `${n} ${fmt(rk[k].mean_ic, 3)}${rk[k].t_stat != null ? ` (t ${fmt(rk[k].t_stat, 1)})` : ""}` : null;
     const parts = [ic("ours", "our ranking"), ic("street", "Street consensus upside"), ic("fair_value", "our fair-value upside")].filter(Boolean);
     const rng = ["ours", "options"].filter((k) => rg[k]).map((k) => `${k === "ours" ? "ours" : "options"} held ${pp(rg[k].coverage90)} at an average width of ${fmt(rg[k].avg_width_pct, 1)}%`);
-    $("cmp-eq").textContent = eq.snapshots_scored ? `Stocks, 10 sessions ahead (${eq.snapshots_scored} daily snapshots scored): rank correlation with the actual returns, ${parts.join("; ")}. 90% ranges: ${rng.join("; ")}.`
+    const n = eq.snapshots_scored, early = n < 30; // consecutive days share 9 of their 10 sessions
+    $("cmp-eq").textContent = n ? `Stocks, 10 sessions ahead, ${plural(n, "day")} scored${early ? ` (they overlap, so this is about ${plural(Math.max(1, Math.round(n / 10)), "separate stretch", "separate stretches")}: far too little to judge)` : ""}. ` +
+        `Rank correlation with the actual returns: ${parts.join("; ")}. 90% ranges: ${rng.join("; ")}.`
       : `Stocks: ${eq.snapshots_logged || 0} daily snapshot${eq.snapshots_logged === 1 ? "" : "s"} of every source's view logged${eq.first_snapshot ? ` since ${eq.first_snapshot}` : ""}; each is scored 10 sessions later (ranking against the Street's targets, ranges against the options market).`;
   }
 }
@@ -913,16 +928,32 @@ function renderEvidence(e) {
   $("tbl-tried").innerHTML = `<thead><tr><th class="l">Idea</th><th class="l">Verdict</th><th class="l">What the data showed</th></tr></thead><tbody>` +
     tried.map(([a, k, v, t]) => `<tr><td class="l wrap" style="min-width:200px"><b>${a}</b></td><td class="l">${dotTag([k, v])}</td><td class="l wrap" style="min-width:320px">${t}</td></tr>`).join("") + "</tbody>";
 }
+/* daily_h5 -> "Close 5 sessions ahead", intraday_h12 and intraday_12bars -> "1 hour ahead" */
+function testName(k) {
+  if (k === "daily") return "Closes, 1 to 10 sessions ahead";
+  const [, kind, h] = k.match(/^(daily|intraday)_(?:h?(\d+)(?:bars)?|to_close)$/) || [];
+  if (!kind) return k;
+  if (!h) return "During the day, to the close";
+  if (kind === "daily") return +h === 1 ? "Next session's close" : `Close ${h} sessions ahead`;
+  const min = 5 * h;
+  return min < 60 ? `${min} minutes ahead` : min < 360 ? `${plural(min / 60, "hour")} ahead` : "A full session ahead";
+}
+
 function renderBacktests(bt, track) {
   const res = bt?.index?.results;
   if (res) {
-    const rows = Object.entries(res).filter(([, v]) => !v.error);
-    $("tbl-bt").innerHTML = `<thead><tr><th>Test</th><th>Predictions</th><th>Hit rate</th><th>Hit rate when confident</th><th>Confident share</th>
-      <th>90% band coverage</th><th title="Probability score against the test period's own up-rate (hindsight)">Brier skill</th><th title="Probability score against always saying 50%">vs coin flip</th><th>IC</th><th>Strategy return</th><th>Buy &amp; hold</th><th>Strategy Sharpe</th><th>Max drawdown</th><th class="l">Period</th></tr></thead><tbody>` +
-      rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${fmt(v.n_predictions, 0)}</td><td>${pp(v.direction_hit_rate)}</td><td>${pp(v.confident_hit_rate)}</td>
-        <td>${pp(v.confident_share)}</td><td>${pp(v.band90_coverage)}</td><td>${fmt(v.brier_skill, 3)}</td><td>${v.brier_skill_vs_coin == null ? "–" : fmt(v.brier_skill_vs_coin, 3)}</td><td>${fmt(v.information_coefficient, 3)}</td>
-        <td class="${cls(v.strategy_total_return)}">${pct(100 * v.strategy_total_return, 1)}</td><td>${pct(100 * v.buy_hold_total_return, 1)}</td>
-        <td>${fmt(v.strategy_sharpe, 2)}</td><td>${pct(100 * v.strategy_max_drawdown, 1)}</td><td class="l muted">${esc(v.start.slice(0, 10))} → ${esc(v.end.slice(0, 10))}</td></tr>`).join("") + "</tbody>";
+    const rows = Object.entries(res).filter(([, v]) => !v.error), num = (x, d) => (x == null ? "–" : fmt(x, d));
+    // results saved before the open was taken into account booked gaps nobody could trade: not shown
+    const traded = (k, v) => k.startsWith("intraday") || v.hit_rate_from_open != null;
+    // forecasts made every bar overlap: 2,175 of them over 30 sessions are 30 outcomes, not 2,175
+    const some = (x, n, least) => (n != null && n < least ? '<span class="muted" title="Too few separate outcomes to judge">too few</span>' : pp(x));
+    $("tbl-bt").innerHTML = `<thead><tr><th class="l">Forecast of</th><th title="Forecasts whose outcomes share nothing with each other">Separate outcomes</th><th title="Outcomes that fell inside the 90% range">90% range held</th>
+      <th title="Up or down, counted from the last close">Direction right</th><th title="The same calls, counted from the next open: what was left to trade">Right from the open on</th><th title="Calls with P(up) of at least 55% or at most 45%, from the open where there is one">…when confident</th>
+      <th title="Probability score against always saying 50%: above 0 is better than a coin flip">Skill vs a coin flip</th><th title="Buying or selling short on every confident call, after costs">Trading it</th><th>A trade</th><th title="Two or more would be hard to put down to luck">t</th><th>Worst fall</th><th>Buy &amp; hold</th><th class="l">Period</th></tr></thead><tbody>` +
+      rows.map(([k, v]) => `<tr><td class="l">${esc(testName(k))}</td><td title="${fmt(v.n_predictions, 0)} forecasts in all">${v.n_separate == null ? "–" : fmt(v.n_separate, 0)}</td><td>${pp(v.band90_coverage)}</td><td>${some(v.direction_hit_rate, v.n_separate, 100)}</td>
+        <td>${v.hit_rate_from_open == null ? "–" : some(v.hit_rate_from_open, v.n_separate, 100)}</td><td>${v.n_separate_confident == null ? "–" : some(v.confident_hit_rate_from_open ?? v.confident_hit_rate, v.n_separate_confident, 50)}</td><td>${num(v.brier_skill_vs_coin, 3)}</td>
+        ${traded(k, v) ? `<td class="${cls(v.strategy_total_return)}">${pct(100 * v.strategy_total_return, 1)}</td><td>${v.avg_trade_pct == null ? "–" : pct(v.avg_trade_pct, 2)}</td><td>${num(v.t_trade, 1)}</td><td>${pct(100 * v.strategy_max_drawdown, 1)}</td>` : "<td>–</td><td>–</td><td>–</td><td>–</td>"}
+        <td>${pct(100 * v.buy_hold_total_return, 1)}</td><td class="l muted">${dayOf(v.start.slice(0, 10), { month: "short", year: "numeric" })} – ${dayOf(v.end.slice(0, 10), { month: "short", year: "numeric" })}</td></tr>`).join("") + "</tbody>";
   } else {
     $("tbl-bt").innerHTML = `<tbody><tr><td class="empty">${esc(bt?.status || "Backtests are running in the background…")}</td></tr></tbody>`;
   }
@@ -934,8 +965,8 @@ function renderBacktests(bt, track) {
         <td>${pct(100 * v.max_drawdown, 1)}</td><td>${v.win_rate_vs_benchmark == null ? "–" : pp(v.win_rate_vs_benchmark)}</td>
         <td>${v.turnover == null ? "–" : pp(v.turnover)}</td></tr>`).join("") + "</tbody>" : emptyRow("Worked out once a day with the backtests.");
   const tr = Object.entries(track || {});
-  $("tbl-track").innerHTML = tr.length ? `<thead><tr><th>Horizon</th><th>Scored forecasts</th><th>Direction hit rate</th><th>Inside 50% band</th><th>Inside 90% band</th><th>Mean abs. error</th></tr></thead><tbody>` +
-    tr.map(([h, g]) => `<tr><td>${esc(h)}</td><td>${g.n}</td><td>${pp(g.direction_hit_rate)}</td><td>${pp(g.band50_coverage)}</td><td>${pp(g.band90_coverage)}</td><td>${fmt(g.mean_abs_error_pct, 2)}%</td></tr>`).join("") + "</tbody>"
+  $("tbl-track").innerHTML = tr.length ? `<thead><tr><th class="l">Forecast of</th><th>Forecasts scored</th><th title="A forecast is made at every refresh: many of them end on the same day">Days they fell on</th><th>Direction hit rate</th><th>Inside 50% band</th><th>Inside 90% band</th><th>Mean abs. error</th></tr></thead><tbody>` +
+    tr.map(([h, g]) => `<tr><td class="l">${esc(testName(h))}</td><td>${fmt(g.n, 0)}</td><td>${g.days == null ? "–" : fmt(g.days, 0)}</td><td>${g.days != null && g.days < 60 ? '<span class="muted" title="Too few separate days to judge">too few</span>' : pp(g.direction_hit_rate)}</td><td>${pp(g.band50_coverage)}</td><td>${pp(g.band90_coverage)}</td><td>${fmt(g.mean_abs_error_pct, 2)}%</td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="empty">No forecasts have matured yet. Leave the app running.</td></tr></tbody>';
 }
 

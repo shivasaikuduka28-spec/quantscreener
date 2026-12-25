@@ -59,3 +59,29 @@ def test_forecast_quantiles_are_ordered():
         assert 0 < d["p_up"] < 1
     # longer horizon => wider band
     assert out[5]["q"][0.95] - out[5]["q"][0.05] > out[1]["q"][0.95] - out[1]["q"][0.05]
+
+
+def test_the_opening_gap_is_not_a_trading_profit():
+    """The daily forecast knows how the US closed, and so does the opening price.
+    A model that only foresees the gap is right about the close, and earns nothing."""
+    rng = np.random.default_rng(5)
+    n = 1500
+    gap, day = rng.normal(0, 0.006, n), rng.normal(0, 0.008, n)
+    close = 20000 * np.exp(np.cumsum(gap + day))
+    open_ = np.r_[close[0], close[:-1]] * np.exp(gap)
+    idx = pd.bdate_range("2019-01-01", periods=n, tz=IST)
+    df = pd.DataFrame({"open": open_, "high": np.maximum(open_, close) * 1.001, "low": np.minimum(open_, close) * 0.999, "close": close, "volume": 1e6}, index=idx)
+    f = daily_features(df)
+    f["cue_us"] = np.r_[gap[1:], 0.0]  # tomorrow's gap, known before tomorrow's open
+    run = lambda **kw: COMPUTE.run(lambda: walk_forward(f, df["close"], None, 1, 250, 20, min_train=700, step=200, **kw))
+    old, new = run(), run(open_=df["open"])
+    assert old["direction_hit_rate"] == new["direction_hit_rate"] > 0.6 and new["hit_rate_gap"] > 0.8
+    assert old["strategy_sharpe"] > 3 and "hit_rate_from_open" not in old       # what the page used to show
+    assert abs(new["hit_rate_from_open"] - 0.5) < 0.06 and new["strategy_sharpe"] < 1 and abs(new["t_trade"]) < 3
+    # every trade is opened and closed: two sides of cost
+    free = run(open_=df["open"], cost_bps=0.0)
+    lost = np.log1p(free["strategy_total_return"]) - np.log1p(new["strategy_total_return"])
+    assert np.isclose(lost, new["trades"] * 2 * 2e-4)
+    assert new["n_separate"] == new["n_predictions"] and new["n_separate_confident"] == new["trades"]
+    five = COMPUTE.run(lambda: walk_forward(f, df["close"], None, 5, 250, 20, min_train=700, step=400, open_=df["open"]))
+    assert five["n_separate"] == -(-five["n_predictions"] // 5)  # five-session outcomes from consecutive days overlap

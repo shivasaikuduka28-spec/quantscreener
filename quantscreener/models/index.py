@@ -306,7 +306,7 @@ class IndexService:
             v = self._align_daily(vix, idx.index)
             for h in (1, 2, 5):
                 r = walk_forward(f, idx["close"], v, h, self.daily_bpy, 20, min_train=500, step=63,
-                                 vol_model=self.s.daily_vol_model)
+                                 vol_model=self.s.daily_vol_model, open_=idx["open"])
                 r.pop("_frame", None)
                 res[f"daily_h{h}"] = r
         bars, dvix = inputs.get("intraday") or self._intraday_inputs()

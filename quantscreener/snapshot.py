@@ -84,7 +84,8 @@ def build(eng, out: str | Path, backtests: bool = False, stocks: int = 12, log_=
             syms += [r["symbol"] for r in rows if r.get("segment") == seg][:6]
         latest = (d.picks.get(d.picks.days()[0]) or {}) if d.picks.days() else {}
         syms += [p["symbol"] for p in latest.get("picks", [])]
-        syms += [h["symbol"] for h in (d.state.get("portfolio") or {}).get("holdings") or []]
+        pf = d.state.get("portfolio") or {}
+        syms += [x["symbol"] for x in (pf.get("holdings") or []) + ((pf.get("orders") or {}).get("buy") or [])]
         paths += [f"/api/stock/{s}{q}" for s in dict.fromkeys(syms) if SAFE.match(s)]
     with TestClient(create_app(eng, start_loop=False)) as c:
         for p in paths:

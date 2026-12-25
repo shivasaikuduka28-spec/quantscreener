@@ -127,7 +127,7 @@ class MarketDesk:
             eod_iv = (self._safe(self._eod_ivs) or {}) if self.m.id == "IN" else {}
             if self.m.id == "US":
                 self._safe(self._refresh_stock_ivs)
-            fc = COMPUTE.run(self._models, news["sentiment"]["score"], inputs, data, priority=self.priority)
+            fc = COMPUTE.run(self._models, news["sentiment"]["tilt"], inputs, data, priority=self.priority)
             # scheduled events over the next sessions, each with the session whose close it moves first
             fc["events"] = events.upcoming(self.cal, self.m.id, now)
             if screen:
@@ -135,7 +135,7 @@ class MarketDesk:
             # news-aware fair value: investigate shocks and top picks (LLM calls, off the compute thread)
             if self.screener.last and self.s.valuation_reviews_per_cycle > 0:
                 n = self._safe(self.reviewer.run, self.screener.last, self.screener.shocks, now,
-                               self.s.valuation_reviews_per_cycle)
+                               self.s.valuation_reviews_per_cycle, self._safe(self._followed) or set())
                 if n:
                     COMPUTE.run(self.screener.reapply, priority=self.priority)
             if self.ranker and self.screener.last:
@@ -615,6 +615,15 @@ class MarketDesk:
                         self.store.score_prediction(r["id"], float(b["close"].iloc[0]))
 
     # ------------------------------------------------------------------ alerts
+    def _followed(self) -> set[str]:
+        """Stocks the app has told people to buy or hold: open signals, the last
+        list of picks and the model portfolio. News about these comes first."""
+        out = {r["symbol"] for r in self.store.open_signals(self.m.id)}
+        if days := self.picks.days():
+            out |= {p["symbol"] for p in (self.picks.get(days[0]) or {}).get("picks", [])}
+        pf = self.state.get("portfolio") or {}
+        return out | {x["symbol"] for x in (pf.get("holdings") or []) + ((pf.get("orders") or {}).get("buy") or [])}
+
     def _run_alerts(self, news: dict, fc: dict, opt: dict | None, new_picks: dict | None = None):
         cands = rules.picks_alerts(new_picks, self.m)
         active = self._active()
@@ -622,7 +631,7 @@ class MarketDesk:
             cands += rules.index_alerts(fc, self.s, self.m)
         if self.m.has_options and self.cal.is_open():
             cands += rules.options_alerts(opt, self.s, self.m)
-        cands += rules.news_alerts(news, self.s, self.m)
+        cands += rules.news_alerts(news, self.s, self.m, self._safe(self._followed) or set())
         now = self.cal.now()
         orders = (self.state.get("portfolio") or {}).get("orders")
         if orders and orders.get("pending") is not None and orders["for"] >= now.date().isoformat() and not orders.get("done"):
@@ -657,7 +666,7 @@ class MarketDesk:
         fund = self.p.fundamentals(y)
         row = next((r for r in (self.screener.last or {}).get("rows", []) if r["symbol"] == sym), None)
         vix = to_tz(self.p.history(self.m.vix_symbol, "1d", "5y"), self.cal.tz)["close"]
-        tilt = 0.1 * self.news.symbol_sentiment(sym)["score"]
+        tilt = 0.1 * self.news.symbol_sentiment(sym)["tilt"]
         try:
             fc = COMPUTE.run(self._stock_forecast, hist, vix, tilt, priority=INTERACTIVE)
         except Exception as e:

@@ -14,7 +14,12 @@ from .forecaster import MultiHorizonForecaster
 
 def walk_forward(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, horizon: int,
                  bars_per_year: float, halflife: int, min_train: int, step: int,
-                 cost_bps: float = 2.0, p_threshold: float = 0.55, vol_model: str = "ewma") -> dict:
+                 cost_bps: float = 2.0, p_threshold: float = 0.55, vol_model: str = "ewma",
+                 open_: pd.Series | None = None) -> dict:
+    """`open_`: the bars' opens, for forecasts that use what is known up to the
+    next bar's open (the daily ones: the US session ends in between). Such a
+    forecast counts from the last close, but can only be traded from that open,
+    so the trading result is measured from there."""
     preds = []
     n = len(close)
     start = min_train
@@ -35,9 +40,10 @@ def walk_forward(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, h
         lo = mu + fit.resid_q[0.05]
         hi = mu + fit.resid_q[0.95]
         realised = np.log(close.shift(-horizon) / close).iloc[start:end].to_numpy()
-        preds.append(pd.DataFrame({
-            "pred_ret": mu * sh, "p_up": p_up, "lo90": lo * sh, "hi90": hi * sh, "realised": realised,
-        }, index=close.index[start:end]))
+        row = {"pred_ret": mu * sh, "p_up": p_up, "lo90": lo * sh, "hi90": hi * sh, "realised": realised}
+        if open_ is not None:
+            row["from_open"] = np.log(close.shift(-horizon) / open_.shift(-1)).iloc[start:end].to_numpy()
+        preds.append(pd.DataFrame(row, index=close.index[start:end]))
         start = end
     if not preds:
         return {"error": "not enough data"}
@@ -65,8 +71,9 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
     # Non-overlapping strategy: trade every `horizon` bars, long/short/flat by p_up.
     sub = df.iloc[::horizon]
     pos = np.where(sub["p_up"] >= p_threshold, 1, np.where(sub["p_up"] <= 1 - p_threshold, -1, 0))
-    turns = np.abs(np.diff(np.r_[0, pos]))
-    strat = pos * sub["realised"].to_numpy() - turns * cost_bps / 1e4
+    later = "from_open" in df  # traded from the next open: in then, out at the target close, costs both ways
+    turns = 2 * np.abs(pos) if later else np.abs(np.diff(np.r_[0, pos]))
+    strat = pos * sub["from_open" if later else "realised"].to_numpy() - turns * cost_bps / 1e4
     bh = sub["realised"].to_numpy()
     periods_per_year = None
     if len(sub) > 1:
@@ -78,6 +85,8 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
     dd = float((equity / np.maximum.accumulate(equity) - 1).min()) if len(equity) else 0.0
     return {
         "n_predictions": int(len(df)),
+        # forecasts from every bar overlap: what counts is how many outcomes share nothing with each other
+        "n_separate": int(len(sub)), "n_separate_confident": int((pos != 0).sum()),
         "direction_hit_rate": hit_all,
         "confident_share": float(confident.mean()),
         "confident_hit_rate": hit_conf,
@@ -92,8 +101,24 @@ def summarize(df: pd.DataFrame, horizon: int, cost_bps: float, p_threshold: floa
         "strategy_sharpe": _sharpe(strat), "buy_hold_sharpe": _sharpe(bh),
         "strategy_max_drawdown": dd,
         "trades": int((turns > 0).sum()),
+        **(_after_open(df, pos, strat, confident) if later else {}),
         "start": str(df.index[0]), "end": str(df.index[-1]),
     }
+
+
+def _after_open(df: pd.DataFrame, pos: np.ndarray, strat: np.ndarray, confident: pd.Series) -> dict:
+    """How much of the forecast was still to come at the open it could first be traded at."""
+    call, left = np.sign(df["pred_ret"]), df["from_open"]
+    gap = df["realised"] - left  # last close to the open, already in the price
+    moved = (call != 0) & (left != 0)
+    right = lambda x, w: float((call == np.sign(x))[w].mean()) if w.any() else float("nan")
+    traded = strat[pos != 0]
+    sd = float(np.std(traded, ddof=1)) if len(traded) > 2 else 0.0
+    return {"traded_from": "the next open", "hit_rate_from_open": right(left, moved),
+            "confident_hit_rate_from_open": right(left, moved & confident),
+            "hit_rate_gap": right(gap, (call != 0) & (gap.abs() > 1e-9)),
+            "avg_trade_pct": float(100 * traded.mean()) if len(traded) else None,
+            "t_trade": float(traded.mean() / sd * np.sqrt(len(traded))) if sd > 0 else None}
 
 
 def walk_forward_to_close(feats: pd.DataFrame, close: pd.Series, vix: pd.Series | None, horizons: list[int],
@@ -136,6 +161,9 @@ def walk_forward_to_close(feats: pd.DataFrame, close: pd.Series, vix: pd.Series 
     for k in ("strategy_total_return", "buy_hold_total_return", "strategy_sharpe", "buy_hold_sharpe",
               "strategy_max_drawdown", "trades"):
         out.pop(k, None)  # overlapping targets: a per-bar trading backtest would double count
+    day = pd.DatetimeIndex(df.index).date  # every forecast of a session shares its close
+    sure = ((df["p_up"] >= p_threshold) | (df["p_up"] <= 1 - p_threshold)).to_numpy()
+    out.update(n_separate=len(set(day)), n_separate_confident=len(set(day[sure])))
     early = df["bars_left"] > df["bars_left"].median()
     cov = (df["realised"] >= df["lo90"]) & (df["realised"] <= df["hi90"])
     return {"horizon": "close", "vol_model": m.vol_name, **out,

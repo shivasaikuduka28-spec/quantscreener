@@ -132,6 +132,7 @@ def test_equity_scorecard_finds_the_source_that_ranked_right():
     assert rk["ours"]["mean_ic"] > 0.3 and rk["fair_value"]["mean_ic"] < -0.3 and abs(rk["street"]["mean_ic"]) < 0.25
     assert rk["before"]["mean_ic"] < -0.3  # the model the ranking replaced keeps a record of its own
     assert out["ranges"]["ours"]["coverage90"] > 0.8 and "options" not in out["ranges"]
+    assert rk["ours"]["t_stat"] is None  # ten overlapping days are no basis for one: three of them once read "t 17"
 
 
 def test_labels_are_scored_live_as_they_were_tested():

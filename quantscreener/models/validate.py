@@ -23,7 +23,9 @@ from ..features import daily_features
 from .backtest import walk_forward, walk_forward_to_close
 
 KEYS = ("band90_coverage", "band90_width_pct", "interval_score_90_pct", "brier_skill", "brier_skill_vs_coin",
-        "up_rate", "direction_hit_rate", "n_predictions", "start", "end")
+        "up_rate", "direction_hit_rate", "n_predictions", "start", "end",
+        "hit_rate_from_open", "confident_hit_rate_from_open", "hit_rate_gap", "avg_trade_pct", "t_trade", "trades",
+        "strategy_total_return", "strategy_sharpe", "buy_hold_total_return")
 
 
 def load(name: str) -> pd.DataFrame:
@@ -69,10 +71,15 @@ def _fmt(row: dict) -> str:
         return f"{row['data']:<10} h={row['h']:<5} {row['vol_model']:<11} no forecasts (not enough history)"
     el = row.get("early_late")
     extra = f"  coverage early/late in the session {el[0]:.3f}/{el[1]:.3f}" if el and None not in el else ""
+    late = ""
+    if row.get("hit_rate_from_open") is not None:  # what was left once it could be traded
+        t = f", {row['avg_trade_pct']:+.3f}% a trade after costs (t {row['t_trade']:+.1f})" if row.get("t_trade") is not None else ""
+        late = (f"  from the open {row['hit_rate_from_open']:.3f} (when confident {row['confident_hit_rate_from_open']:.3f}, the gap itself {row['hit_rate_gap']:.3f}); "
+                f"traded from the open {100 * row['strategy_total_return']:+.1f}% in {row['trades']} trades{t}")
     return (f"{row['data']:<10} h={row['h']:<5} {row['vol_model']:<11} coverage {row['band90_coverage']:.3f}{extra}  "
             f"width {row['band90_width_pct']:.2f}%  interval score {row['interval_score_90_pct']:.3f}%  "
             f"Brier skill {row['brier_skill']:+.4f} (vs coin flip {row['brier_skill_vs_coin']:+.4f}, "
-            f"up {100 * row['up_rate']:.0f}% of the time)  hit rate {row['direction_hit_rate']:.3f}  "
+            f"up {100 * row['up_rate']:.0f}% of the time)  hit rate {row['direction_hit_rate']:.3f}{late}  "
             f"({row['n_predictions']} forecasts {row['start']} to {row['end']}, {row['seconds']}s)")
 
 
@@ -102,7 +109,7 @@ def run_live(markets=None, horizons=(1, 2, 5), vol_models=("ewma", "garch"), log
         for h in horizons:
             for vm in vol_models:
                 t = time.time()
-                r = walk_forward(f, idx["close"], v, h, svc.daily_bpy, 20, min_train=500, step=63, vol_model=vm)
+                r = walk_forward(f, idx["close"], v, h, svc.daily_bpy, 20, min_train=500, step=63, vol_model=vm, open_=idx["open"])
                 r.pop("_frame", None)
                 row = {"data": name, "h": h, "vol_model": vm, **{k: r.get(k) for k in KEYS},
                        "seconds": round(time.time() - t, 1)}

@@ -137,3 +137,23 @@ def test_events_since_a_purchase_and_no_kind_crowded_out(ctx):
     ev = ctx.events(["SBIN"], SECTORS, n=3)["SBIN"]
     assert len(ev) == 3 and {e["kind"] for e in ev} == {"news", "filing"} and ev == sorted(ev, key=lambda e: e["when"], reverse=True)
     assert all(e["when"] >= "2026-12-14" for e in ctx.events(["SBIN"], SECTORS, {"SBIN": "2026-12-14"}, n=9)["SBIN"])
+
+
+def test_one_story_in_several_papers_is_told_once(ctx):
+    for h, t in ((9, "SBI to raise Rs 10,000 crore via bonds - Mint"), (8, "SBI to raise Rs 10,000 crore via bonds - The Economic Times"),
+                 (7, "SBI cuts home loan rate"), (6, "SBI’s chairman steps down"), (5, "SBI's chairman steps down - Reuters")):
+        headline(ctx, t, hours=h, symbols=["SBIN"])
+    got = [e["title"] for e in ctx.events(["SBIN"], SECTORS, n=9)["SBIN"]]
+    assert len(got) == 3 and len({t.split(" - ")[0].replace("’", "'") for t in got}) == 3
+
+
+@pytest.mark.parametrize("title,ours", [
+    ("iPhone 17 Pro At Rs 49,990? Check Reliance Digital Christmas Offer, Bank Discount And Exchange Bonus", False),  # both were shown as news about the company
+    ("HDFC Bank, Maruti among 10 stocks with fresh ‘buy’ calls offering up to 36% upside", False),
+    ("Best 10 bank stocks to buy: SBI, ICICI Bank, IDFC First Bank to Yes Bank", False),
+    ("Angel One Promoter Eyes Rs 1,000-1,400 Crore Stake Sale To Fund Personal Commitments: Sources", True),
+    ("Vedanta Aluminium ₹3,400 cr buyback: shares fall 3% from day's high; offer price, record date", True),
+    ("Axis Bank launches offer for sale of its Max Life stake", True),
+])
+def test_adverts_and_brokers_lists_are_not_company_news(title, ours):
+    assert own_news(title) is ours

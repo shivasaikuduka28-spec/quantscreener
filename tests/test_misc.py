@@ -49,6 +49,13 @@ def test_track_record_scoring(tmp_path):
     st.score_prediction(pend[0]["id"], 102.0)
     tr = st.track_record()["daily"]
     assert tr["n"] == 1 and tr["direction_hit_rate"] == 1.0 and tr["band50_coverage"] == 0.0 and tr["band90_coverage"] == 1.0
+    # four more forecasts through the day end on the same close: one outcome, not five
+    for h in range(11, 15):
+        st.log_prediction(f"2026-12-01T{h}:00", "2026-12-01T15:30", "^NSEI", "daily", 100.0, q, 0.6)
+    for r in st.pending_predictions("2026-12-02"):
+        st.score_prediction(r["id"], 102.0)
+    tr = st.track_record()["daily"]
+    assert tr["n"] == 5 and tr["days"] == 1
 
 
 def test_nyse_calendar_holidays_half_days_and_dst():

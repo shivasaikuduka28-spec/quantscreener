@@ -255,7 +255,13 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
              {"market": m.id, "date": now.date().isoformat(), "session": day.isoformat()})]
 
 
-def news_alerts(news: dict, s, m=None) -> list[tuple]:
+def news_alerts(news: dict, s, m=None, followed=()) -> list[tuple]:
+    """Headlines worth interrupting someone for. An AI's reading says which
+    matter to the market. The word lists can't: every market-wide alert they
+    sent in December was noise ("Toyota car sales fall", "best PSU stocks to
+    buy"). Without an AI only plain good or bad news about a stock the app
+    follows (its signals, picks and model portfolio) is sent."""
+    from .news.context import own_news, tone
     mid = m.id if m is not None else "IN"
     tz = m.cal.tz if m is not None else None
     out = []
@@ -263,6 +269,12 @@ def news_alerts(news: dict, s, m=None) -> list[tuple]:
     cutoff = (now - timedelta(minutes=45)).isoformat()
     for it in news.get("items", []):
         if it["published"] < cutoff:
+            continue
+        if it.get("scored_by") != "grok":
+            syms, sign = [x for x in it.get("symbols") or [] if x in followed], tone(it)
+            if syms and sign and own_news(it["title"]):
+                out.append((f"{mid}:news:{it['id']}", "news", f"{SHORT.get(mid, mid)}: {'good' if sign > 0 else 'bad'} news for {', '.join(syms)}",
+                            f"{it['title']} [{it['source']}]", "default", {"link": it.get("link"), "market": mid, **({"symbol": syms[0]} if len(syms) == 1 else {})}))
             continue
         if it["impact"] >= 0.7 and abs(it["sentiment"]) >= s.alert_news_sentiment:
             tone = "positive" if it["sentiment"] > 0 else "negative"

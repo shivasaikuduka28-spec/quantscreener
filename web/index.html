@@ -189,7 +189,7 @@
         <label class="muted">Work out the shares for <input id="pf-amount" type="number" min="0" step="1000" inputmode="numeric" placeholder="your amount"></label>
         <span class="muted" id="pf-amount-note">Stays in your browser: it is not sent, saved or published.</span>
       </div>
-      <div class="table-wrap"><table id="tbl-pf-orders"></table></div>
+      <div class="table-wrap all"><table id="tbl-pf-orders"></table></div>
       <p class="sub mt" id="pf-passed"></p>
     </div>
     <div class="card mt" id="pf-held">
@@ -336,8 +336,9 @@
     </div>
     <div class="card mt">
       <h2 id="bt-title">Nifty 50 walk-forward backtests</h2>
-      <p class="sub">Every prediction comes from a model trained only on earlier data. Compare hit rate with 50% and band coverage with 90%.</p>
+      <p class="sub">Every forecast comes from a model trained only on earlier data. Compare the direction columns with 50% and the range with 90%.</p>
       <div class="table-wrap"><table id="tbl-bt"></table></div>
+      <p class="sub mt">A daily forecast counts from the last close but knows how overseas markets have moved since, and the opening price knows it too. Part of every right call is that opening gap, which is gone before anyone can trade it. <b>Right from the open on</b> and <b>Trading it</b> count only what came after the open, less costs.</p>
     </div>
     <div class="card mt">
       <h2>Index forecasts: live track record</h2>

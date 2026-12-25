@@ -57,6 +57,7 @@ def test_what_to_do(m):
         rs = [{**r, **row} if r["symbol"] == "BANK0" else r for r in rows]
         rep = fu.build([s], {"rows": rs}, prices, index, m.cal, now)
         return rep["signals"][0], fu.alerts(rep, m, now)
+    assert "rank" not in one(sig(ix), signal="Not rated")[0]["text"]  # where no ranking passed the tests its order says nothing
     x, a = one(sig(ix, stop=930.0))
     assert x["action"] == "exit" and len(a) == 1 and a[0][1] == "exit" and a[0][4] == "high" and "stop hit" in a[0][2]
     assert "market was -2.0%" in a[0][3] and "industry -4.0% more" in a[0][3]

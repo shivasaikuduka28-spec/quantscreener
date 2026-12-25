@@ -79,8 +79,8 @@ def _money(x, cur):
 
 
 def _place(row: dict | None) -> str:
-    """"rank 43 of 100 (Neutral)"."""
-    if not row or row.get("score") is None or not row.get("signal"):
+    """"rank 43 of 100 (Neutral)". Nothing where no ranking passed the tests."""
+    if not row or row.get("score") is None or row.get("signal") in (None, "Not rated"):
         return ""
     return f"rank {row['score']:.0f} of 100 ({row['signal']})"
 

@@ -22,10 +22,13 @@ from email.utils import parsedate_to_datetime
 
 import numpy as np
 
-from ..data.base import IST, now_ist
+from ..data.base import IST, NSE, now_ist
 from ..universe import NIFTY50
 
 log = logging.getLogger(__name__)
+
+BRIEF_LEAD = timedelta(minutes=75)  # a session's market brief is written from this long before the open
+BRIEF_SHOWN = timedelta(hours=18)   # and shown until it is yesterday's news
 
 FEEDS_IN = {
     "Google News: Nifty/Sensex": "https://news.google.com/rss/search?q=Nifty+OR+Sensex+OR+%22stock+market%22+India+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
@@ -322,7 +325,9 @@ class NewsEngine:
                                        "market": self.mid, "sentiment": r.get("sentiment") or 0.0,
                                        "impact": r.get("impact") or 0.0, "symbols": r.get("symbols") or [],
                                        "scored_by": r.get("scored_by") or "lexicon"}
-            self.brief = self.store.get(f"news_brief:{self.mid}")
+            b = self.store.get(f"news_brief:{self.mid}") or {}
+            # until 25 December 2026 a refused call stamped the old text with the new time: those dates are wrong
+            self.brief = b if b.get("for") else {"tried": b["tried"]} if b.get("tried") else None
         except Exception as e:
             log.info("news reload failed: %s", e)
 
@@ -419,10 +424,17 @@ class NewsEngine:
             self._grok_score(new)
         for it in new:
             self.store.save_news(it, self.mid)
-        if self.llm and self.llm.has_grok and (self.brief is None or
-                                               (self._now() - datetime.fromisoformat(self.brief["at"])).total_seconds() > 3600):
+        if self.llm and self.llm.has_grok and self._brief_due(self._now()):
             self._grok_brief()
         return self.snapshot()
+
+    def _brief_due(self, now: datetime) -> bool:
+        """One brief a session, from 75 minutes before the open until the close.
+        An attempt that got no answer is repeated after an hour."""
+        b, cal = self.brief or {}, self.market.cal if self.market is not None else NSE
+        if b.get("for") == now.date().isoformat() or (b.get("tried") and now - datetime.fromisoformat(b["tried"]) < timedelta(hours=1)):
+            return False
+        return cal.is_trading_day(now.date()) and datetime.combine(now.date(), cal.open, cal.tz) - BRIEF_LEAD <= now < cal.session_close(now.date())
 
     def _grok_score(self, items: list[dict]) -> None:
         for i in range(0, len(items), 40):
@@ -474,16 +486,19 @@ class NewsEngine:
                    "(bullish/bearish/neutral) and the key risk.")
         with self.llm.task("market brief", self.mid):
             txt = self.llm.grok(sys_p, ask, live_search=True, max_tokens=1500, fast=True)
-        # stamp the attempt even when it failed, so a restart doesn't retry every run
-        self.brief = {"at": self._now().isoformat(), "text": txt, "by": "grok"} if txt else \
-            {**(self.brief or {}), "at": self._now().isoformat()}
+        now = self._now()
+        # the attempt is noted even when it failed, so a restart doesn't retry every run; a brief keeps the time it was written
+        self.brief = {"at": now.isoformat(), "for": now.date().isoformat(), "text": txt, "by": "grok", "tried": now.isoformat()} if txt else \
+            {**(self.brief or {}), "tried": now.isoformat()}
         if self.store is not None:
             self.store.put(f"news_brief:{self.mid}", self.brief)
 
     # ------------------------------------------------------------
     def market_sentiment(self, halflife_hours: float = 6.0) -> dict:
+        """`tilt` is what may nudge the forecast: only news an AI has read. The word
+        lists can't tell "Toyota's sales fall" from news for the Nifty."""
         now = self._now()
-        num = den = 0.0
+        num = den = read = 0.0
         for it in self.items.values():
             age = max((now - it["published"]).total_seconds() / 3600, 0)
             w = it["impact"] * 0.5 ** (age / halflife_hours)
@@ -491,23 +506,35 @@ class NewsEngine:
                 w *= 0.4  # single-stock stories matter less for the index
             num += w * it["sentiment"]
             den += w
+            read += w * (it.get("scored_by") == "grok")
         score = num / den if den else 0.0
         conf = 1 - math.exp(-den / 3)
-        return {"score": float(score * conf), "raw": float(score), "confidence": float(conf), "n": len(self.items)}
+        return {"score": float(score * conf), "raw": float(score), "confidence": float(conf), "n": len(self.items),
+                "tilt": float(score * conf) if den and read >= den / 2 else 0.0}
 
     def symbol_sentiment(self, sym: str) -> dict:
         rel = [it for it in self.items.values() if sym in it.get("symbols", [])]
         if not rel:
-            return {"score": 0.0, "n": 0}
+            return {"score": 0.0, "tilt": 0.0, "n": 0}
         w = np.array([it["impact"] for it in rel])
         s = np.array([it["sentiment"] for it in rel])
-        return {"score": float((w * s).sum() / w.sum()), "n": len(rel)}
+        read = np.array([it.get("scored_by") == "grok" for it in rel])
+        score = float((w * s).sum() / w.sum())
+        return {"score": score, "tilt": score if w[read].sum() >= w.sum() / 2 else 0.0, "n": len(rel)}
+
+    def _no_brief(self) -> str:
+        if self.llm is None or not self.llm.has_grok:
+            return "With an XAI_API_KEY, Grok writes a market brief here before each open."
+        o = self.llm.outage("xai")
+        return f"No market brief: Grok is off, {o['reason']}." if o else "Grok writes the next market brief here before the open."
 
     def snapshot(self, limit: int = 60) -> dict:
         items = sorted(self.items.values(), key=lambda x: x["published"], reverse=True)[:limit]
+        b = self.brief or {}
+        fresh = bool(b.get("text")) and self._now() - datetime.fromisoformat(b["at"]) < BRIEF_SHOWN
         return {
             "sentiment": self.market_sentiment(),
-            "brief": self.brief if (self.brief or {}).get("text") else None,
+            "brief": {k: b[k] for k in ("at", "for", "text", "by")} if fresh else None, "no_brief": None if fresh else self._no_brief(),
             "items": [{**{k: v for k, v in it.items() if k != "published"}, "published": it["published"].isoformat()}
                       for it in items],
         }

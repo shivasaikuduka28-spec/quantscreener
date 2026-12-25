@@ -89,9 +89,15 @@ class Store:
     def llm_calls_since(self, since_iso: str) -> int:
         return self._query("SELECT COUNT(*) AS n FROM llm_usage WHERE ts>=?", (since_iso,))[0]["n"]
 
-    def llm_spend_since(self, since_iso: str) -> float:
-        return float(self._query("SELECT COALESCE(SUM(cost_usd),0) AS c FROM llm_usage WHERE ts>=?",
-                                 (since_iso,))[0]["c"])
+    def llm_spend_since(self, since_iso: str, purpose: str | None = None) -> float:
+        only = " AND purpose=?" if purpose else ""
+        return float(self._query(f"SELECT COALESCE(SUM(cost_usd),0) AS c FROM llm_usage WHERE ts>=?{only}",
+                                 (since_iso, purpose) if purpose else (since_iso,))[0]["c"])
+
+    def llm_failing_since(self, provider: str) -> str | None:
+        """When the provider's calls began to fail: the first failure after its last answer."""
+        return self._query("SELECT MIN(ts) AS t FROM llm_usage WHERE provider=? AND ok=0 AND ts > "
+                           "COALESCE((SELECT MAX(ts) FROM llm_usage WHERE provider=? AND ok=1), '')", (provider, provider))[0]["t"]
 
     def llm_usage(self, since_iso: str) -> list[dict]:
         return self._query("SELECT ts,provider,model,purpose,market,ok,input_tokens,cached_tokens,output_tokens,"
@@ -162,14 +168,16 @@ class Store:
             rows = self._query("SELECT * FROM predictions WHERE realised IS NOT NULL AND source IS NULL")
         out: dict = {}
         for r in rows:
-            g = out.setdefault(r["horizon"], {"n": 0, "dir_hits": 0, "in50": 0, "in90": 0, "abs_err_pct": 0.0})
+            g = out.setdefault(r["horizon"], {"n": 0, "dir_hits": 0, "in50": 0, "in90": 0, "abs_err_pct": 0.0, "days": set()})
             g["n"] += 1
+            g["days"].add(r["target"][:10])
             g["dir_hits"] += int((r["realised"] > r["spot"]) == (r["p_up"] > 0.5))
             g["in50"] += int(r["q25"] <= r["realised"] <= r["q75"])
             g["in90"] += int(r["q05"] <= r["realised"] <= r["q95"])
             g["abs_err_pct"] += abs(r["realised"] / r["q50"] - 1) * 100
         for g in out.values():
             n = g["n"]
+            g["days"] = len(g["days"])  # forecasts repeat all day: these are the outcomes there really were
             g.update({"direction_hit_rate": g.pop("dir_hits") / n, "band50_coverage": g.pop("in50") / n,
                       "band90_coverage": g.pop("in90") / n, "mean_abs_error_pct": g.pop("abs_err_pct") / n})
         return out

@@ -51,6 +51,10 @@ ACCOUNT_ERRORS = {401: "the API key was rejected", 402: "the account is out of c
                   403: "the account or key isn't allowed to make this call"}
 PROBE_EVERY = timedelta(hours=1)  # one test call an hour while a provider is off
 PROVIDERS = {"xai": "Grok (xAI)", "anthropic": "Claude (Anthropic)"}
+# The most a task may use of the daily budget. A brief costs about $0.23 and a fair-value
+# review $0.26, both with web search; scoring 40 headlines costs $0.02 and is of more use.
+# Without these limits the first two refreshes of a day spent it all and no headline was read.
+SHARE = {"market brief": 0.45, "valuation review": 0.25}
 
 _PURPOSE = contextvars.ContextVar("llm_purpose", default=("other", None))
 TICKS_PER_USD = 1e10  # xAI reports cost_in_usd_ticks; checked against our own estimate before it is trusted
@@ -163,9 +167,16 @@ class LLM:
     def _refused(self, provider: str, status: int):
         now = datetime.now(timezone.utc).isoformat()
         with self._down_lock:
-            o = self.outage(provider) or {"since": now}
+            o = self.outage(provider) or {"since": self._failing_since(provider) or now}
             self._set_outage(provider, {**o, "status": status, "reason": ACCOUNT_ERRORS[status], "last_try": now})
         log.warning("%s is off: %s (HTTP %s). Trying again in an hour.", PROVIDERS[provider], ACCOUNT_ERRORS[status], status)
+
+    def _failing_since(self, provider: str) -> str | None:
+        try:
+            return self.store.llm_failing_since(provider) if self.store is not None else None
+        except Exception as e:
+            log.warning("LLM usage lookup failed: %s", e)
+            return None
 
     def _answered(self, provider: str):
         if self.outage(provider):
@@ -185,6 +196,11 @@ class LLM:
                 day = now.replace(hour=0, minute=0, second=0, microsecond=0)
                 if self.s.llm_daily_budget_usd > 0 and self.store.llm_spend_since(day.isoformat()) >= self.s.llm_daily_budget_usd:
                     self.blocked = f"daily budget of ${self.s.llm_daily_budget_usd:.2f} reached"
+                    return False
+                task = _PURPOSE.get()[0]
+                if task in SHARE and self.s.llm_daily_budget_usd > 0 and \
+                        self.store.llm_spend_since(day.isoformat(), task) >= SHARE[task] * self.s.llm_daily_budget_usd:
+                    self.blocked = f"{task}: its {SHARE[task]:.0%} of the daily ${self.s.llm_daily_budget_usd:.2f} is used up"
                     return False
                 if self.s.llm_monthly_budget_usd > 0 and \
                         self.store.llm_spend_since(day.replace(day=1).isoformat()) >= self.s.llm_monthly_budget_usd:

@@ -236,10 +236,11 @@ def scorecard(rows: list[dict], cal=None) -> list[dict]:
         o = by["ours"]
         for src, r in by.items():
             g = out.setdefault((sym, o["lead"], src), {"symbol": sym, "lead": o["lead"], "source": src, "n": 0,
-                                                       "in50": 0, "in90": 0, "pin": 0.0, "pin_ours": 0.0,
+                                                       "in50": 0, "in90": 0, "pin": 0.0, "pin_ours": 0.0, "closes": set(),
                                                        "abs_err": 0.0, "brier": 0.0, "brier_ours": 0.0, "nb": 0})
             y = r["realised"]
             g["n"] += 1
+            g["closes"].add(r["target"][:10])
             g["in50"] += int(r["q25"] <= y <= r["q75"])
             g["in90"] += int(r["q05"] <= y <= r["q95"])
             g["pin"] += pinball(r, y)
@@ -254,7 +255,7 @@ def scorecard(rows: list[dict], cal=None) -> list[dict]:
     for g in out.values():
         n, nb = g["n"], g["nb"]
         res.append({
-            "symbol": g["symbol"], "lead": g["lead"], "source": g["source"], "n": n,
+            "symbol": g["symbol"], "lead": g["lead"], "source": g["source"], "n": n, "closes": len(g["closes"]),
             "band50_coverage": g["in50"] / n, "band90_coverage": g["in90"] / n,
             "pinball_pct": g["pin"] / n, "median_abs_error_pct": g["abs_err"] / n,
             # > 0: our quantile loss is lower than this source's on the same targets
@@ -491,8 +492,8 @@ def equity_scorecard(snapshots: dict[str, dict], prices: dict[str, pd.DataFrame]
     out = {"snapshots_scored": used, "horizon_sessions": h, "ranking": {}, "ranges": {}}
     for src, v in ics.items():
         if v:
-            sd = float(np.std(v, ddof=1)) if len(v) > 1 else None
-            n_ind = max(len(v) / h, 1.0)
+            n_ind = len(v) / h  # consecutive days share all but one of their sessions
+            sd = float(np.std(v, ddof=1)) if n_ind >= 3 else None  # before that their spread says nothing
             out["ranking"][src] = {"mean_ic": float(np.mean(v)), "n": len(v),
                                    "t_stat": float(np.mean(v) / sd * math.sqrt(n_ind)) if sd else None}
     for src, (n, hit, w) in rng.items():

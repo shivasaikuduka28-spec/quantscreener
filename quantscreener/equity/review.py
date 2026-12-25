@@ -200,12 +200,15 @@ class ValuationReviewer:
         r = self.store.get(self.key(sym))
         return not r or r.get("news_sig") != self._news_sig(sym)
 
-    def pick(self, rows: list[dict], shocks: dict, now: datetime, top: int = 10, budget: int = 4) -> list[str]:
+    def pick(self, rows: list[dict], shocks: dict, now: datetime, top: int = 10, budget: int = 4, followed=()) -> list[str]:
         """Shocked stocks first (largest |z|), then any stock with material new
         headlines, then the screener's top picks (rechecked at least daily),
-        skipping those with a current review; at most ``budget`` per refresh."""
-        order = sorted(shocks, key=lambda s: -abs(shocks[s]["z"]))
-        order += [r["symbol"] for r in rows if r["symbol"] not in order and self.has_new_news(r["symbol"])]
+        skipping those with a current review; at most ``budget`` per refresh.
+        A review costs money, so those ``followed`` (signals, picks, the model
+        portfolio) go before all others that have a shock or news."""
+        shocked = sorted(shocks, key=lambda s: -abs(shocks[s]["z"]))
+        order = shocked + [r["symbol"] for r in rows if r["symbol"] not in shocks and self.has_new_news(r["symbol"])]
+        order.sort(key=lambda s: s not in followed)  # stable: the order above within each half
         order += [r["symbol"] for r in rows[:top] if r["symbol"] not in order]
         return [s for s in order if self.needs_review(s, shocks.get(s), now)][:budget]
 
@@ -250,12 +253,12 @@ class ValuationReviewer:
         self.store.put(self.key(sym), rev)
         return rev
 
-    def run(self, screen: dict, shocks: dict, now: datetime, budget: int = 4) -> int:
+    def run(self, screen: dict, shocks: dict, now: datetime, budget: int = 4, followed=()) -> int:
         if not self.llm.available or not screen or not screen.get("rows"):
             return 0
         rows = {r["symbol"]: r for r in screen["rows"]}
         done = 0
-        for sym in self.pick(screen["rows"], shocks, now, budget=budget):
+        for sym in self.pick(screen["rows"], shocks, now, budget=budget, followed=followed):
             if sym not in rows:
                 continue
             try:

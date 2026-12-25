@@ -54,7 +54,7 @@ DOWN = re.compile(r"\b(?:plunges?|crash(?:es|ed)?|tumbles?|slumps?|tanks?|sinks?
                   r"[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
 # a stock named in a market report or a broker's list, and a bank's economists on the economy, are not news about the company
 WRAP = re.compile(r"\bsensex\b|\bstock market\b|\bclosing bell\b|\bstocks? to (?:buy|watch|avoid)\b|\b(?:stock|share) (?:picks?|ideas?|recommendations?)\b|"
-                  r"\btop picks?\b|\bpicks \d+\b|\b52-week\b|\bdow\b|\bwall street\b|"
+                  r"\btop picks?\b|\bpicks \d+\b|\b(?:among|these|top|best) \d+ (?:[\w-]+ ){0,3}stocks\b|\b52-week\b|\bdow\b|\bwall street\b|"
                   r"\bnifty(?: 50)?\b(?! (?:psu|bank|private|it|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare))", re.I)
 ECONOMY = re.compile(r"\b(?:gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
@@ -62,6 +62,9 @@ ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
 # a sector's fall is a warning only when the headline says what caused it: the price already tells the rest
 CAUSE = re.compile(r"\b(?:after|as|amid|following|over|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
 PAPER = re.compile(r"\s+[-|–] [^-|–]{2,60}$")  # Google News ends a headline with who wrote it
+# "iPhone 17 Pro at Rs 49,990? Check Reliance Digital Christmas offer" is an advert
+PROMO = re.compile(r"\b(?:christmas|diwali|dussehra|festive|new year|republic day|independence day|black friday|cyber monday|prime day|big billion)\b[^.;:]{0,30}"
+                   r"\b(?:offers?|sale|deals?|discounts?)\b|\bexchange bonus\b|\bbank discount\b|\bprice drop\b|\bbest (?:deals|phones|laptops)\b", re.I)
 
 MATERIAL = re.compile(r"press release|outcome of board|financial result|acquisition|disposal|divest|merger|amalgam|arrangement|order|contract|credit rating|resign|cessation|"
                       r"change in (?:director|management|auditor)|action|litigation|dispute|regulatory|default|fraud|open offer|takeover|fund rais|preferential|qualified|buy ?back|"
@@ -111,7 +114,7 @@ def tone(it: dict, group: bool = False) -> int:
 def own_news(title: str, financial: bool = False) -> bool:
     """Whether a headline that names a stock is about the company."""
     t = PAPER.sub("", title)
-    if WRAP.search(t):
+    if WRAP.search(t) or PROMO.search(t):
         return False
     return not financial or bool(BAD.search(t)) or not (ANALYSTS.search(t) or ECONOMY.search(t) and not COMPANY.search(t))
 
@@ -239,15 +242,21 @@ class Context:
                     by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g})
         out = {}
         for s in symbols:
-            named = {e["title"] for e in got[s]}
-            xs = got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])[:6] if e["title"] not in named]
-            first = (since or {}).get(s)
-            xs = sorted((e for e in xs if not first or e["when"][:10] >= first), key=lambda e: e["when"], reverse=True)
+            first, told = (since or {}).get(s), {}
+            for e in got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])[:6]]:
+                if not first or e["when"][:10] >= first:
+                    told.setdefault(same(e["title"]) if e["kind"] != "filing" else (e["when"], e["title"]), e)  # one story, several papers: once
+            xs = sorted(told.values(), key=lambda e: e["when"], reverse=True)
             if xs:
                 # filings and sector news must not be crowded out by a stock with many headlines
                 top = xs[:n] if len(xs) <= n else sorted(_mix(xs, n), key=lambda e: e["when"], reverse=True)
                 out[s] = top
         return out
+
+
+def same(title: str) -> str:
+    """A headline without its paper, case and punctuation: agency stories run in several papers."""
+    return re.sub(r"[^a-z0-9%]+", " ", PAPER.sub("", title).lower().replace("’s", "s").replace("'s", "s")).strip()
 
 
 def _mix(xs: list[dict], n: int) -> list[dict]:

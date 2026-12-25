@@ -1024,8 +1024,9 @@ function renderSignals(sig) {
 function renderOptionTrades(ot) {
   if (!ot || ot.error) { $("otr-sum").textContent = ot?.error || ""; $("tbl-otrades").innerHTML = ""; return; }
   const sm = ot.summary || {};
-  $("otr-sum").textContent = (sm.closed ? `${sm.closed} settled, ${sm.open} open. Win rate ${pp(sm.win_rate)}, total ${money(sm.total_pnl, 0)}, ` +
-    `average ${money(sm.avg_pnl, 0)} per lot against ${money(sm.avg_expected_pnl, 0)} expected.`
+  const few = sm.closed < 30; // "win rate 100%" on three trades would only mislead
+  $("otr-sum").textContent = (sm.closed ? `${sm.closed} settled, ${sm.open} open. ${few ? `${Math.round(sm.closed * sm.win_rate)} made money` : `Win rate ${pp(sm.win_rate)}`}, total ${money(sm.total_pnl, 0)}, ` +
+    `average ${money(sm.avg_pnl, 0)} per lot against ${money(sm.avg_expected_pnl, 0)} expected.${few ? " That is far too few to judge: go by the backtest below." : ""}`
     : `${sm.open || 0} open; none settled yet.`) +
     " One position per day and expiry, taken after 10:00 IST when the top strategy's expected value is positive after slippage; held to expiry and settled at the level NSE uses (since 7 December the Nifty's average from 15:00 to 15:30, not its official close), net of costs.";
   const legs = (r) => r.legs.map((l) => `${l.side === "BUY" ? "+" : "−"}${l.strike}${l.type === "C" ? "CE" : "PE"} @${Number(l.fill).toFixed(1)}`).join(" ");

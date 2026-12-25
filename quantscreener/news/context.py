@@ -45,10 +45,11 @@ GROUPS_IN = (
 
 # events that are bad news whatever the price did that day
 BAD = re.compile(r"\b(?:frauds?|scam|probe[ds]?|raid(?:s|ed)?|default(?:s|ed)?|downgrad\w+|bans?|banned|penalt(?:y|ies)|show[- ]cause|insolvency|forensic|whistle-?blower|"
-                 r"resign(?:s|ed|ation)|quits|steps down|recalls?|import alert|form 483|lawsuit|sues|sued|net loss|widens? loss|cuts? (?:guidance|outlook|target)|"
+                 r"resign(?:s|ed|ation)|quits|steps down|(?:product|vehicle|drug|voluntary|nationwide) recall|recall(?:s|ed|ing)?(?=[^.;:]{0,60}?\b(?:units?|vehicles?|cars?|suvs?|"
+                 r"bikes?|scooters?|motorcycles?|products?|drugs?|medicines?|medications?|tablets?|capsules?|injections?|syringes?|vials?|bottles?|packs?|cartons?|tubes?|lots?|batch(?:es)?|generics?)\b)|import alert|form 483|lawsuit|sues|sued|net loss|widens? loss|cuts? (?:guidance|outlook|target)|"
                  r"profit (?:falls|drops|slumps|plunges|declines|tumbles|sinks)|misses? estimates|below estimates|curbs|sanctions)\b", re.I)
 RELIEF = re.compile(r"clean chit|quash|sets? aside|relief|dismiss|settles?\b|acquit|no (?:evidence|wrongdoing)|\bdenies\b|ex-(?:split|bonus|dividend|demerger)|demerger|stock split", re.I)
-UP = re.compile(r"\b(?:surges?|soars?|rall(?:y|ies|ied)|jumps?|zooms?|rebounds?|recovers?|bounces? back|(?:rises?|gains?|climbs?|advances?|up)\b[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
+UP = re.compile(r"\b(?:surges?|soars?|rall(?:y|ies|ied)|jumps?|zooms?|rebounds?|recovers?|bounces? back|(?:rises?|gains?|climbs?|advances?|up(?! to\b))\b[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
 DOWN = re.compile(r"\b(?:plunges?|crash(?:es|ed)?|tumbles?|slumps?|tanks?|sinks?|nosedives?|hammered|sell-?off|heavy selling|(?:falls?|fell|drops?|slides?|slips?|declines?|sheds?|loses?|down)\b"
                   r"[^,;:|]{0,12}?\b(?:[2-9]|[1-9]\d)(?:\.\d+)? ?(?:%|per ?cent|pc\b))", re.I)
 # a stock named in a market report or a broker's list, and a bank's economists on the economy, are not news about the company
@@ -58,6 +59,8 @@ WRAP = re.compile(r"\bsensex\b|\bstock market\b|\bclosing bell\b|\bstocks? to (?
 ECONOMY = re.compile(r"\b(?:gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
 ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
+# a sector's fall is a warning only when the headline says what caused it: the price already tells the rest
+CAUSE = re.compile(r"\b(?:after|as|amid|following|over|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
 PAPER = re.compile(r"\s+[-|–] [^-|–]{2,60}$")  # Google News ends a headline with who wrote it
 
 MATERIAL = re.compile(r"press release|outcome of board|financial result|acquisition|disposal|divest|merger|amalgam|arrangement|order|contract|credit rating|resign|cessation|"
@@ -195,6 +198,8 @@ class Context:
                 break
             if it["groups"]:
                 sign = tone(it, group=True) if len(it["groups"]) == 1 else 0  # "IT falls, banks rally" says nothing clear about either
+                if sign < 0 and (WRAP.search(it["title"]) or not CAUSE.search(it["title"])):
+                    continue  # a market report, or a fall without a reason
                 if sign:
                     sector.setdefault(it["groups"][0], (sign, it, it["groups"][0]))
                 continue

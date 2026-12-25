@@ -263,11 +263,20 @@ def _news(feeds: dict[str, str]):
 # ------------------------------------------------------------------ LLM ----
 def _grok(s):
     def fn():
-        r = httpx.get(f"{s.xai_base_url.rstrip('/')}/models",
-                      headers={"Authorization": f"Bearer {s.xai_api_key}"}, timeout=15)
+        from .llm.client import ACCOUNT_ERRORS
+        base, head = s.xai_base_url.rstrip("/"), {"Authorization": f"Bearer {s.xai_api_key}"}
+        r = httpx.get(f"{base}/models", headers=head, timeout=15)
         if r.status_code != 200:
             return "fail", f"HTTP {r.status_code}: {r.text[:160]}"
         ids = [m.get("id") for m in r.json().get("data", []) if m.get("id")]
+        # xAI lists its models to an account without credit too: only a real call, one word long, shows that
+        model = s.xai_fast_model if s.xai_fast_model in ids else s.xai_model
+        c = httpx.post(f"{base}/chat/completions", headers=head, timeout=60,
+                       json={"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "Hi"}]})
+        if c.status_code in ACCOUNT_ERRORS:
+            return "fail", f"{ACCOUNT_ERRORS[c.status_code]} (HTTP {c.status_code}): no AI news scoring or fair-value checks until that is fixed at console.x.ai"
+        if c.status_code >= 500 or c.status_code == 429:
+            return "warn", f"key works, but a test call got HTTP {c.status_code}: {c.text[:120]}"
         if s.xai_model in ids:
             if s.xai_fast_model and s.xai_fast_model not in ids:
                 return "warn", f"key works; {s.xai_model} available, but fast model {s.xai_fast_model} is not (set XAI_FAST_MODEL)"

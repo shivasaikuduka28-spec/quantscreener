@@ -96,6 +96,7 @@ td.wrap { white-space: normal; min-width: 110px; }
 th.c { text-align: center; }
 .narrow { display: none; }
 .advice { min-width: 300px; max-width: 560px; font-size: 12px; }
+td.alert > * { display: block; } td.alert > .narrow { display: none; } td.alert > .muted:last-child { white-space: pre-line; margin-top: 2px; } /* an alert keeps its lines */
 .small { font-size: 11px; }
 #tbl-screener th, #tbl-screener td { padding: 7px 6px; }
 #tbl-screener th { vertical-align: bottom; }
@@ -158,6 +159,7 @@ header button { white-space: nowrap; }
   .drawer { padding: 14px 12px 48px; }
   .wide { display: none; }
   .narrow { display: block; margin-top: 3px; white-space: normal; }
+  td.alert > .narrow { display: block; margin: 0 0 2px; font-size: 11px; }
   .advice { min-width: 215px; max-width: 320px; }
 }
 /* scheduled events (rate decisions, inflation and jobs reports, the Budget) */

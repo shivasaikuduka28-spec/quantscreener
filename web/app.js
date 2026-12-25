@@ -255,7 +255,7 @@ const LABELS = {
   "Buy list": ["good", "Top 10% of the ranking, with nothing against buying now"],
   "Good results": ["good", "The market has just liked its results (1.5 times the usual move or more), and it ranks in the top half"],
   "Wait": ["warn", "Top 10%, but it has just fallen heavily or the market disliked its last results"],
-  "Hold": ["off", "Top 30%: kept if you own it, not bought new"],
+  "Hold": ["off", "Top 30%: kept if you own it. The model portfolio also buys here once better-ranked industries are full"],
   "Neutral": ["off", "The middle of the list: no view"],
   "Avoid": ["crit", "Bottom 30%: the group that lagged most reliably"],
   "Not rated": ["off", "No ranking that passed our tests covers it"],
@@ -356,7 +356,7 @@ function renderPortfolio(p) {
   const amount = Number($("pf-amount").value) || 0, room = amount / R.names;
   const shares = (sym, price) => (!amount || !num(price) ? "" : Math.floor(room / price));
   $("pf-orders-title").textContent = due ? `Trades at the open on ${longDay(O.for)}` : O ? `Last trades, at the open on ${longDay(O.for)}` : "Trades at the next open";
-  $("pf-orders-sub").innerHTML = `The rule: once a week, after the last close, sell what ranks under ${R.sell_under} and refill to ${R.names} stocks from the top of the buy list, equal money in each, at most ${R.per_industry} from one industry. ` +
+  $("pf-orders-sub").innerHTML = `The rule: once a week, after the last close, sell what ranks under ${R.sell_under} and refill to ${R.names} stocks from the top of the ranking, equal money in each, at most ${R.per_industry} from one industry. That limit is why it also buys some stocks ranked just below the buy list. ` +
     (O ? `Decided on the close of ${dayOf(O.as_of)} (prices from ${esc(O.source || "our feed")}) and written down ${when(O.made_at)} ${MK.tz_label}, before the trades: ${plural(O.buy.length, "stock")} to buy, ${O.sell.length} to sell.` : "The first review comes with the next refresh.") +
     ` <span class="muted">Paper money: no real orders are placed.</span>`;
   const line = (x, what) => { const r = rowOf(x.symbol) || {}, n = what === "Buy" ? shares(x.symbol, r.price) : ""; return `${openRow(x)}<td class="l">${dotTag([what === "Buy" ? "good" : "crit", what])}</td>${stockCell({ ...x, name: r.name })}<td>${fmt(x.rank, 0)}</td>
@@ -487,7 +487,7 @@ function renderFollowup(f) {
   $("fu-sub").innerHTML = `${rows.length - n("closed")} open: ${n("exit")} to sell, ${n("watch")} not to add to, ${n("hold")} to keep. ` +
     (r.closed ? `Signals of the ranking so far: ${esc(recordText(r))}. ` : "") +
     (o.closed ? `Signals from before the ranking, with a target and a stop: ${esc(recordText(o))}. ` : "") +
-    `Each move is split into what the market did, what the stock's industry did beyond that, and what the stock did on its own. You get a phone alert when it is time to sell.`;
+    `Each move is split into what the market did, what the stock's industry did beyond that, and what the stock did on its own. ` + (onPhone ? "You get a phone alert when it is time to sell." : "When it is time to sell, it says so here and under Alerts. Phone alerts are off; the Alerts tab says how to turn them on.");
   $("tbl-followup").innerHTML = !rows.length ? emptyRow("No signals in the last few weeks.") :
     `<thead><tr><th class="l">Stock</th><th class="l wide">Do</th><th class="l">Why, and what has happened since</th><th>Signal at</th><th>Now or sold at</th><th>Move</th><th>Market</th><th>Industry</th><th>Stock itself</th></tr></thead><tbody>` +
     rows.map((x) => `${openRow(x)}<td class="l"><b>${esc(x.symbol)}</b>${small(`${esc(String(x.signal).replace(/ candidate$/, ""))}${x.ranked ? "" : " (old rule)"}, ${dayOf(x.entry_date)}`)}<span class="narrow">${dotTag(ACT[x.action])}</span></td>
@@ -842,12 +842,17 @@ function renderNews(n) {
   $("news-sub").textContent = `${n.items.length} recent headlines. Sentiment runs from −1 to +1; impact is the estimated relevance to prices.`;
   $("news-list").innerHTML = newsList(n.items) || '<div class="empty">No headlines yet.</div>';
 }
+let onPhone = false; // whether alerts also go somewhere outside this page
 function renderAlerts(a, channels) {
-  $("alert-sub").textContent = `Delivery channels: ${(channels || ["browser"]).join(", ")}. Configure ntfy / Telegram / email / webhook in .env.`;
-  const meta = (id) => MARKETS.find((m) => m.id === id) || MK;
-  $("tbl-alerts").innerHTML = `<thead><tr><th>Time</th><th class="l">Market</th><th class="l">Type</th><th class="l">Alert</th><th class="l">Delivered</th></tr></thead><tbody>` +
-    (a || []).map((x) => `<tr><td>${when(x.created, true, meta(x.market))} ${esc(meta(x.market).tz_label)}</td><td class="l">${esc(x.market ? meta(x.market).name : "–")}</td><td class="l">${esc(x.kind)}</td>
-      <td class="l" style="white-space:normal"><b>${esc(x.title)}</b><br><span class="muted">${esc(x.body)}</span></td><td class="l">${esc(x.delivered)}</td></tr>`).join("") + "</tbody>";
+  const out = (channels || []).filter((c) => c !== "browser");
+  $("alert-sub").innerHTML = out.length ? `Alerts go to ${esc(out.join(", "))} and are listed here.`
+    : `${dot("warn")} <b>Phone alerts are off,</b> so alerts are only listed here. To get them on your phone: install the free <a href="https://ntfy.sh" target="_blank" rel="noopener noreferrer">ntfy</a> app, subscribe to a topic with a name nobody would guess, and save that name as <b>NTFY_TOPIC</b> ` +
+      (STATIC ? "in the GitHub repository, under Settings → Secrets and variables → Actions. It works from the next refresh on." : "in the .env file, then restart.");
+  const meta = (id) => MARKETS.find((m) => m.id === id) || MK, at = (x) => `${when(x.created, true, meta(x.market))} ${esc(meta(x.market).tz_label)}`;
+  $("tbl-alerts").innerHTML = !a?.length ? emptyRow("No alerts yet.") : `<thead><tr><th class="l wide">Time</th><th class="l wide">Market</th><th class="l wide">Type</th><th class="l">Alert</th><th class="l wide">Delivered</th></tr></thead><tbody>` +
+    a.map((x) => `<tr><td class="l wide">${at(x)}</td><td class="l wide">${esc(x.market ? meta(x.market).name : "–")}</td><td class="l wide">${esc(x.kind)}</td>
+      <td class="l wrap alert"><span class="narrow muted">${at(x)}</span><b>${esc(x.title)}</b><span class="muted">${esc(x.body)}</span></td>
+      <td class="l wide">${esc(String(x.delivered || "").replace("browser", "this page").replace(/,/g, ", "))}</td></tr>`).join("") + "</tbody>";
 }
 let evidence = null, bench = null;
 /* The study behind the labels, next to what the labels have done since they went live. */
@@ -1044,6 +1049,7 @@ async function loadAll(force = false) {
   document.querySelector("main").classList.add("stale"); // hold the previous render, no skeleton flash
   try {
     const st = await api(mq("/api/status")); renderStatus(st);
+    onPhone = (st.channels || []).some((c) => c !== "browser");
     if (st.status !== "ok" && !st.updated_at) { warmTimer = setTimeout(() => loadAll(), 4000); return; }
     const [fc, opt, mkt, news, alerts, bt, track, sig] = await Promise.all([
       api(mq("/api/forecast")), MK.has_options ? api(mq("/api/options")) : null, api(mq("/api/market")), api(mq("/api/news")),
@@ -1054,7 +1060,7 @@ async function loadAll(force = false) {
       renderOptions(opt);
       api(mq("/api/option-trades")).then((ot) => { renderOptionTrades(ot); renderOptionBacktest(ot.backtest); }).catch(() => {});
     }
-    renderAlerts(alerts, st.channels); renderBacktests(bt, track); renderSignals(sig);
+    renderAlerts(alerts, st.channels); announceNew(alerts); renderBacktests(bt, track); renderSignals(sig);
     const later = (path, show) => api(mq(path)).then((x) => { if (id === MK.id) show(x); }).catch((e) => console.warn(path, e.message));
     later("/api/benchmarks", (b) => { bench = b; renderCompare(b); renderEvidence(); });
     api("/api/costs").then(renderCosts).catch(() => {});
@@ -1078,6 +1084,17 @@ function toast(title, body) {
   el.innerHTML = `<b>${esc(title)}</b>${esc(body)}`; $("toasts").appendChild(el);
   setTimeout(() => el.remove(), 15000);
 }
+function announce(title, body) {
+  toast(title, body);
+  try { if ("Notification" in window && Notification.permission === "granted") new Notification(title, { body }); } catch (e) { /* phone browsers refuse this from a page */ }
+}
+/* The published site has no live stream, so an open page looks for alerts newer than the last one it saw. */
+function announceNew(list) {
+  if (!STATIC || !list?.length) return;
+  const seen = Number(localStorage.getItem("qs.alert")) || 0, newest = Math.max(...list.map((x) => x.id));
+  if (seen) list.filter((x) => x.id > seen).slice(0, 3).reverse().forEach((x) => announce(x.title, x.body));
+  if (newest !== seen) localStorage.setItem("qs.alert", newest);
+}
 async function refreshMarkets() {
   try { MARKETS = (await api("/api/markets")).markets; renderSwitch(); } catch (e) { /* keep the last state */ }
 }
@@ -1088,8 +1105,7 @@ function connectStream() {
     if (!d.market || d.market === MK.id) loadAll(); else refreshMarkets();
   });
   es.addEventListener("alert", (e) => {
-    const d = JSON.parse(e.data); toast(d.title, d.body);
-    if ("Notification" in window && Notification.permission === "granted") new Notification(d.title, { body: d.body });
+    const d = JSON.parse(e.data); announce(d.title, d.body);
   });
   es.onerror = () => { es.close(); setTimeout(connectStream, 5000); };
 }
@@ -1103,7 +1119,7 @@ $("btn-refresh").onclick = async () => { $("btn-refresh").disabled = true; try {
 $("btn-test").onclick = async () => { const r = await api("/api/alerts/test", { method: "POST" }); toast("Test alert sent", `Delivered via: ${r.delivered.join(", ")}`); };
 $("btn-notify").onclick = async () => {
   if (!("Notification" in window)) { toast("Notifications unavailable", "This browser does not support desktop notifications."); return; }
-  const p = await Notification.requestPermission(); toast("Notifications", p === "granted" ? "Desktop notifications enabled." : "Permission was not granted.");
+  const p = await Notification.requestPermission(); toast("Notifications", p === "granted" ? "On while this page is open in a tab." : "Permission was not granted.");
 };
 async function boot() {
   try {

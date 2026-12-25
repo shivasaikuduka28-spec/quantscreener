@@ -16,7 +16,8 @@ Fixed before any result was seen:
   or a 2-day RSI under 10. Results: the move beyond the market's on the results
   day and the day after it, known at that close.
 
-What came out: momentum plus steady strength won, and 2024-2026 confirmed it.
+What came out: momentum plus steady strength won, and stayed ahead in 2024-2026
+(12% a year over the Nifty 500, t 1.5: too short a time to rule out luck).
 The fitted models had no edge. (A first run said they did, because blanks in one
 input gave away which companies later disappeared; see HINDSIGHT in edge.py.)
 Everything after the comparison uses the chosen score, through the same code as

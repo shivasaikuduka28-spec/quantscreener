@@ -85,3 +85,19 @@ def test_check_reports_every_source_with_advice(monkeypatch):
     assert "Set UPSTOX_ANALYTICS_TOKEN" in text  # the NSE failure comes with the fix
     assert "APP_PASSWORD is empty" in text
     assert all(r["status"] in doctor.MARK for r in rows)
+
+
+def test_grok_check_notices_an_account_without_credit(monkeypatch):
+    """xAI lists its models to an account that can't call them: in December 2026 the
+    check said "key works" for two weeks while every call was refused."""
+    import httpx
+    s, asked, answer = Settings(_env_file=None, xai_api_key="k", xai_model="big", xai_fast_model="fast"), [], [402]
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(200, json={"data": [{"id": "big"}, {"id": "fast"}]}))
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: (asked.append(kw["json"]), httpx.Response(answer[0], json={}))[1])
+    status, detail = doctor._grok(s)()
+    assert status == "fail" and "out of credit" in detail and "console.x.ai" in detail
+    assert asked[0]["model"] == "fast" and asked[0]["max_tokens"] == 1  # as cheap as a call gets
+    answer[0] = 200
+    assert doctor._grok(s)()[0] == "ok"
+    answer[0] = 503
+    assert doctor._grok(s)()[0] == "warn"

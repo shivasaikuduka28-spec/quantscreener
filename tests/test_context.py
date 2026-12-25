@@ -60,7 +60,22 @@ def test_bad_events_count_even_when_worded_mildly(ctx):
     assert "HDFCBANK" not in ctx.bad_news(list(SECTORS), SECTORS) and ctx.events(["HDFCBANK"], SECTORS)["HDFCBANK"]
 
 
+def test_a_market_report_or_a_memory_is_no_warning(ctx):
+    """24 December 2026: a market report put a caution on every consumer goods stock, and a founder who "recalls" her first loan one on her bank."""
+    who = {**SECTORS, "HINDUNILVR": "Fast Moving Consumer Goods"}
+    ctx.m.universe["HINDUNILVR"] = "Fast Moving Consumer Goods"
+    headline(ctx, "Markets tank on selling in FMCG stocks; Sensex slumps 786 pts")
+    headline(ctx, "FMCG stocks slump up to 5% on Friday")  # the price says that already
+    headline(ctx, "'The first bank to bet on me was HDFC Bank': founder recalls first loan at 18 as company lists", symbols=["HDFCBANK"])
+    assert ctx.bad_news(list(who), who) == {}
+    assert ctx.events(["HINDUNILVR"], who)["HINDUNILVR"]  # still shown as background to a move
+    headline(ctx, "FMCG stocks slump 3% after GST is raised on packaged food", hours=1)
+    assert set(ctx.bad_news(list(who), who)) == {"HINDUNILVR"}
+
+
 def test_what_a_headline_means():
+    assert tone({"title": "Maruti recalls 9,125 cars over a seat belt fault"}) == tone({"title": "Lupin recalls over 7,000 bottles of a generic drug"}) == -1
+    assert tone({"title": "Uday Kotak recalls the 2008 crisis"}) == 0 and tone({"title": "FMCG stocks slump up to 5%"}, group=True) == -1
     """Real headlines of December 2026, and a few made up for the awkward cases."""
     t = lambda x, **kw: tone({"title": x, **kw})
     assert t("Nifty PSU Bank index slides over 2%, PNB down 4%: What's behind the fall?") == -1

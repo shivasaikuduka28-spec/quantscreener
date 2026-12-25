@@ -201,3 +201,24 @@ def test_why_the_whole_market_moved(ctx):
     headline(ctx, "Closing bell: Nifty falls below 25,300 amid global sell-off", hours=14)
     got = ctx.market_days(days)["2026-12-14"]
     assert got["title"].startswith("Sensex tanks 900") and got["kind"] == "market"                           # the first report once the day was over
+    # which shares fell is not why they fell, and a level "nearing" is no cause at all
+    for h, t in ((16.6, "Sensex plunges 923 points, Nifty drops 234 points as IT, bank stocks drag markets"), (16.6, "Sensex slides over 700 points as Nifty nears 25,300")):
+        headline(ctx, t, hours=h)
+    assert ctx.market_days(days)["2026-12-14"]["title"].startswith("Sensex tanks 900")
+    up = [("2026-12-11", "2026-12-14", 1)]
+    headline(ctx, "Markets rebound sharply on falling crude, Sensex jumps 752 points by closing", hours=16.6)  # crude falls, the market doesn't
+    assert ctx.market_days(up)["2026-12-14"]["title"].startswith("Markets rebound")
+    headline(ctx, "Sensex sinks 600 points after Fed rate hike", hours=25)                                   # 13 December, 07:40: about an earlier day
+    assert "sinks 600" not in ctx.market_days(days)["2026-12-14"]["title"]
+
+
+def test_a_market_report_of_the_evening_before_does_not_explain_a_day(ctx):
+    big = {"HDFCBANK": [("2026-12-11", "2026-12-14", -1)]}
+    headline(ctx, "Sensex slumps 600 points; bank stocks tumble 3%", hours=3 * 24 + 14)                       # 11 December, 18:40
+    headline(ctx, "HDFC Bank Share Price Highlights: HDFC Bank Stock Price History", hours=18, symbols=["HDFCBANK"])
+    assert not [e for e in ctx.events(["HDFCBANK"], SECTORS, n=0, around=big).get("HDFCBANK", [])]
+    headline(ctx, "Sensex drops 400 points; bank stocks slump 2%", hours=16)
+    headline(ctx, "Bank stocks fall 2% after RBI tightens provisioning", hours=20)
+    headline(ctx, "Bank stocks sink 2%", hours=17)
+    got = [e["title"] for e in ctx.events(["HDFCBANK"], SECTORS, n=0, around=big)["HDFCBANK"]]
+    assert got == ["Bank stocks sink 2%", "Bank stocks fall 2% after RBI tightens provisioning"]              # newest first; the market report gives way

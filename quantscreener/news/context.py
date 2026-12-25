@@ -58,7 +58,7 @@ EITHER_WAY = (re.compile(r"\b(?:ris(?:es?|ing)|rose|gain(?:s|ed)?|climbs?|advanc
 WRAP = re.compile(r"\bsensex\b|\bstock market\b|\bclosing bell\b|\bstocks? to (?:buy|watch|avoid)\b|\b(?:stock|share) (?:picks?|ideas?|recommendations?)\b|"
                   r"\btop picks?\b|\bpicks \d+\b|\b(?:among|these|top|best) \d+ (?:[\w-]+ ){0,3}stocks\b|\b52-week\b|\bdow\b|\bwall street\b|"
                   r"\b(?:top|biggest|major) (?:gainers?|losers?|movers?)\b|\bgainers? (?:and|&|,) losers?\b|\b(?:buzzing|trending) stocks\b|\bstocks in (?:news|focus)\b|"
-                  r"\bmarket (?:wrap|live|highlights|closing)\b|"
+                  r"\bmarket (?:wrap|live|highlights|closing)\b|\b(?:share|stock) price (?:highlights|history|live|today|updates?|chart)\b|"
                   r"\bnifty(?: 50)?\b(?! (?:psu|bank|private|it|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare))", re.I)
 ECONOMY = re.compile(r"\b(?:gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
@@ -71,6 +71,14 @@ MARKET = {"IN": re.compile(r"\bsensex\b|\bnifty(?: 50)?\b(?! ?(?:psu|bank|privat
 TIPS = re.compile(r"\b(?:predictions?|outlook|support|resistance|strategy|buy or sell|to watch|check (?:key|support|levels?))\b", re.I)
 GUESS = re.compile(TIPS.pattern + r"|\?|\b(?:(?<!than )expected|likely|may|might|could|should|will|tomorrow|next week|check)\b", re.I)
 WHY = re.compile(CAUSE.pattern + r"|\bahead of\b", re.I)
+# what moves a whole market. "As IT and bank stocks drag" says which shares fell; "after the Fed's rate hike" says why
+DRIVER = re.compile(r"\b(?:fed(?:'s|’s)?|fomc|powell|warsh|(?:interest |repo )?rates?(?! of)|inflation|cpi|jobs (?:data|report)|payrolls?|(?:bond )?yields?|treasur(?:y|ies)|crude|oil|opec|tariffs?|"
+                    r"trade (?:deal|war|pact|uncertainty|tensions?|talks)|fiis?|fpis?|foreign (?:investors?|funds?|selling|outflows?|inflows?)|rupee|dollar|global (?:cues|headwinds|sell-?off|gloom|rout|rally|tensions)|"
+                    r"geopolitic\w*|war|ceasefire|attacks?|iran|israel|russia|ukraine|china|taiwan|elections?|budget|gst|rbi|supreme court|\bsc\b|gdp|recession|earnings|profit[- ](?:booking|taking)|valuations?|"
+                    r"ai (?:fears?|worries|trade|bubble|rout|boom))\b", re.I)
+_WHO = r"\b(?:sensex|nifty(?: ?50)?|markets?|indices|equit(?:y|ies)|shares|stocks|dalal street|s&p 500|dow(?: jones)?|nasdaq|wall street)\b(?:(?!\b(?:on|as|after|amid|despite|following)\b)[^,;:|]){0,30}?"
+MOVED = (re.compile(_WHO + r"\b(?:ris(?:e|es|ing)|rose|gain(?:s|ed)?|climb\w*|advanc\w+|up|surg\w+|soar\w*|rall(?:y|ies|ied)|jump\w*|zoom\w*|rebound\w*|recover\w*|higher)\b", re.I),
+         re.compile(_WHO + r"\b(?:fall(?:s|ing)?|fell|drop\w*|slid\w*|slip\w*|declin\w+|shed\w*|los(?:e|es|ing|t)|down|sink\w*|sank|tumbl\w+|slump\w*|plung\w+|crash\w*|tank\w*|lower|sell-?off)\b", re.I))
 PAPER = re.compile(r"\s+[-|–] [^-|–]{2,60}$")  # Google News ends a headline with who wrote it
 # "iPhone 17 Pro at Rs 49,990? Check Reliance Digital Christmas offer" is an advert
 PROMO = re.compile(r"\b(?:christmas|diwali|dussehra|festive|new year|republic day|independence day|black friday|cyber monday|prime day|big billion)\b[^.;:]{0,30}"
@@ -264,36 +272,48 @@ class Context:
             top = xs[:n] if len(xs) <= n else _mix(xs, n)
             for a, b, way in (around or {}).get(s, []):
                 day = _once(e for e in got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])] if self._on(e, a, b))
-                fits = sorted((e for e in day if says.get((e["when"], e["title"]), 0) != -way), key=lambda e: says.get((e["when"], e["title"]), 0) != way)
+                fits = sorted((e for e in day if says.get((e["when"], e["title"]), 0) != -way), key=lambda e: -self._explains(e, says.get((e["when"], e["title"]), 0)))
                 top = top + [e for e in fits[:2] if e not in top]
             if top:
                 out[s] = sorted(top, key=lambda e: e["when"], reverse=True)
         return out
 
     def _on(self, e: dict, before: str, day: str) -> bool:
-        """Reported between the close of the session before and the end of that day."""
-        return f"{before}T{self.m.cal.close:%H:%M}" < e["when"][:16] and e["when"][:10] <= day
+        """Reported between the close of the session before and the end of that day. A report on the
+        market counts from the day's open: the evening before, it is about that evening's close."""
+        start = f"{day}T{self.m.cal.open:%H:%M}" if e["kind"] != "filing" and WRAP.search(e["title"]) else f"{before}T{self.m.cal.close:%H:%M}"
+        return start < e["when"][:16] and e["when"][:10] <= day
+
+    @staticmethod
+    def _explains(e: dict, tone_: int) -> int:
+        """How much a report says about why: a cause before a mere move, the company's own news and
+        its sector's before a market report that mentions the sector."""
+        if e["kind"] == "filing":
+            return 2
+        if WRAP.search(e["title"]):
+            return 0
+        t = PAPER.sub("", e["title"])
+        return (2 if tone_ else 0) + (2 if CAUSE.search(t) and tone_ else 0) + bool(DRIVER.search(t)) + (e["kind"] == "news")
 
     def market_days(self, days: list[tuple[str, str, int]]) -> dict[str, dict]:
-        """{day: the headline that gives a reason for the whole market's move that day}. Reports from
-        the close on come first, then the day's latest; a forecast is not a reason."""
-        out = {}
-        for a, b, way in days:
+        """{day: the headline that best says why the whole market moved that day}. One that names a
+        cause goes first, then one written after the close; a forecast is not a reason."""
+        opens, closes, out = f"{self.m.cal.open:%H:%M}", f"{self.m.cal.close:%H:%M}", {}
+        for _, b, way in days:
             best = None
             for it in self.recent():  # newest first
-                t = PAPER.sub("", it["title"])
-                if not self._on({"when": it["published"]}, a, b) or not MARKET[self.m.id].search(t) or GUESS.search(t) or not WHY.search(t):
+                at, t = it["published"][11:16], PAPER.sub("", it["title"])
+                if it["published"][:10] != b or at < opens or not MARKET[self.m.id].search(t) or GUESS.search(t) or not (DRIVER.search(t) or WHY.search(t)):
                     continue
-                up, down = (bool(w.search(WHY.split(t, maxsplit=1)[0])) for w in EITHER_WAY)
+                up, down = (bool(w.search(t)) for w in MOVED)
                 if up == down or (1 if up else -1) != way:
                     continue
-                e = {"when": it["published"], "kind": "market", "title": it["title"], "link": it.get("link"), "source": it.get("source")}
-                if it["published"][:10] == b and it["published"][11:16] >= f"{self.m.cal.close:%H:%M}":
-                    best = e  # the first report after the close, once the day is known
-                elif best is None:
-                    best = e
+                late = at >= closes
+                rank = (bool(DRIVER.search(t)), late)
+                if best is None or rank > best[0] or rank == best[0] and late:  # of those after the close, the first
+                    best = rank, {"when": it["published"], "kind": "market", "title": it["title"], "link": it.get("link"), "source": it.get("source")}
             if best:
-                out[b] = best
+                out[b] = best[1]
         return out
 
 

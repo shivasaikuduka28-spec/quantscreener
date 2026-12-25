@@ -529,7 +529,7 @@ class MarketDesk:
     def closes(self) -> dict:
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
         rows = (self.screener.last or {}).get("rows", [])
-        big = followup.big_days(followup.closes_frame(self.screener._prices))
+        big = followup.big_days(followup.closes_frame(self.screener._prices), n=12)
         ev = self._safe(lambda: self.context.events([r["symbol"] for r in rows], self.screener.universe, n=3, around=big)) or {}
         whole = idx.dropna().to_frame("index").set_axis([ts.date() for ts in idx.dropna().index])
         said = self._safe(lambda: self.context.market_days(followup.big_days(whole, n=12, least=0.004).get("index", []))) or {}

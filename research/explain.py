@@ -29,15 +29,19 @@ def main(which: str):
     print(f"{len(ctx.recent())} stored headlines, the oldest of {min(x['published'] for x in ctx.recent())[:10]}\n\n## The {d.m.index_name}'s big days")
     for a, b, way in days:
         print(f"\n**{b}: {100 * r[followup.date.fromisoformat(b)]:+.1f}%**, chosen: {(said.get(b) or {}).get('title', 'none')}")
-        every = [x for x in ctx.recent() if ctx._on({"when": x["published"]}, a, b) and MARKET["IN"].search(PAPER.sub("", x["title"]))]
+        every = [x for x in ctx.recent() if x["published"][:10] == b and MARKET["IN"].search(PAPER.sub("", x["title"]))]
         for x in every[:22]:
             print(f"* {x['published'][5:16]} {x['source']}: {x['title'][:170]}")
     syms = sorted(set().union(*(who for g, who in group_members(sectors).items() if which in g.lower())))
     with ThreadPoolExecutor(6) as ex:
         px = {s: to_tz(df, d.cal.tz) for s, df in zip(syms, ex.map(lambda s: d.p.history(d.m.ysym(s), "1d", "3mo"), syms)) if df is not None and len(df)}
     closes = followup.closes_frame(px)
-    big = followup.big_days(closes)
+    big = followup.big_days(closes, n=12)
     ev, groups = ctx.events(syms, sectors, n=3, around=big), followup.groups_of([{"symbol": s, "industry": None, "sector": sectors[s]} for s in syms])
+    for g in sorted({g for x in ctx.recent() for g in x["groups"] if which in g.lower()}):
+        print(f"\n## Every headline about {g}")
+        for x in [x for x in ctx.recent() if g in x["groups"]][:70]:
+            print(f"* {x['published'][5:16]} {x['source']}: {x['title'][:180]}")
     print(f"\n## {which}: {len(syms)} stocks")
     for s in syms:
         print(f"\n**{s}** ({groups.get(s)})")

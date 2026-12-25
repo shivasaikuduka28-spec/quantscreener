@@ -1,2 +1,5 @@
-# does searching for a company's name in the headline find more reasons than searching for it anywhere?
-ask.py 60
+# what the page says moved the market and the banks: on the headlines the hosted app has stored, and after searching
+# Google News for the days they don't explain, with what it had to say where nothing was good enough; next to it a
+# dress rehearsal of Monday before the open
+explain.py banks
+rehearse.py 2026-12-28T0820

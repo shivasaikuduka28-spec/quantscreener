@@ -95,6 +95,7 @@ class LiveProvider:
         self._yf = yf_module
         cache_dir = cache_dir if cache_dir is not None else getattr(settings, "cache_dir", "")
         self._disk = DiskCache(Path(cache_dir) / "yahoo") if cache_dir else None
+        self._cache_root = cache_dir
         if cache_dir and hasattr(self._yf, "set_tz_cache_location"):
             # yfinance keeps time zones and cookies on disk; keep them in our volume
             # (the container user has no home directory)
@@ -315,6 +316,12 @@ class LiveProvider:
         return out
 
     # ---- NSE / Upstox -----------------------------------------------------
+    def option_settlement(self, expiry: date) -> float | None:
+        """The level NSE settled the Nifty options expiring that day at, once
+        its file of the day is out (in the evening)."""
+        from ..options.bhavcopy import BhavcopyArchive, settled_at
+        return settled_at(BhavcopyArchive(self._cache_root or "data/cache").day(expiry), expiry)
+
     def option_chain(self, symbol: str = "NIFTY") -> dict | None:
         key = ("oc", symbol)
         hit = self._cache.get(key, 120)

@@ -42,6 +42,8 @@ from .models.index import IndexService
 from .news.context import Context
 from .news.engine import NewsEngine
 from .notify.channels import Notifier
+from .options.analytics import market_forward
+from .options.bhavcopy import SETTLES_ON_AVERAGE
 from .options.strategies import COST_PER_LEG, rank_strategies
 from .picks import DailyPicks
 from .storage import RANKED, Store
@@ -369,24 +371,19 @@ class MarketDesk:
                       or {}).get("band_inflation") or 1.0)
         if infl > 1.0:
             q = {k: q[0.5] + (v - q[0.5]) / infl for k, v in q.items()}
-        # Re-centre on the live chain spot, then on the forward: option prices are
-        # fair against S*e^(rT), so a forecast with no view must land on the
-        # forward or the ranking would mistake cost-of-carry for an edge in puts.
-        base = fc.get("spot") or chain["spot"]
-        carry = math.exp(self.s.risk_free_rate * t_years)
-        q = {k: v * chain["spot"] / base * carry for k, v in q.items()}
-        # While the market is shut the premiums are the last close's, but the forecast has seen
-        # overseas markets since. The gap it expects will be in the opening prices as well, so a
-        # view on direction can't be bought at these: only the width of the range is compared.
-        shut, fwd = not self.cal.is_open(now), chain["spot"] * carry
-        res = rank_strategies(chain, {k: v * fwd / q[0.5] for k, v in q.items()} if shut else q, self.s.nifty_lot_size, t_years)
-        res["forecast_median"] = q[0.5]
-        res["expiry_forecast"] = {"date": exp.isoformat(), **{f"q{int(k*100):02d}": v for k, v in q.items()}}
+        # No view on direction: the range is moved to average what the option prices themselves put the
+        # index at, and only its width is compared with theirs. The forecast's view is the next opening
+        # gap, which nobody can buy at last night's prices, and the desk did better without it
+        # (research/desk.py). Failing two-sided prices, the index plus interest.
+        r = self.s.risk_free_rate
+        res = rank_strategies(chain, q, self.s.nifty_lot_size, t_years,
+                              forward=market_forward(chain["rows"], chain["spot"], t_years, r) or chain["spot"] * math.exp(r * t_years))
+        res["expiry_forecast"] = {"date": exp.isoformat()}
         # the paper desk only trades expiries 1..N sessions out (0DTE and far
         # expiries are outside what its forecast and backtest cover)
         max_s = self.s.options_max_sessions or 99
         res["desk"] = {"sessions_to_expiry": sessions, "max_sessions": self.s.options_max_sessions,
-                       "active": 1 <= sessions <= max_s, "shut": shut,
+                       "active": 1 <= sessions <= max_s, "shut": not self.cal.is_open(now),
                        # option prices include these events; the forecast's range does not
                        "events": [events.describe(e, self.cal.tz)
                                   for e in events.events_between(now, self.cal.session_close(exp), self.m.id)]}
@@ -531,7 +528,8 @@ class MarketDesk:
 
     # options desk: paper-trade the top pick, settle at expiry
     OPTION_ENTRY_AFTER = dtime(10, 0)  # skip the noisy first 45 minutes of the session
-    OPTION_SETTLE_DELAY = timedelta(minutes=45)  # give the data source time to post the official close
+    CLOSE_IS_OUT = timedelta(minutes=45)         # after the session: the closing auction and the data source need their time
+    NSE_FILE_BY = timedelta(hours=12)            # NSE's options file of the day is out long before that
 
     @staticmethod
     def _option_fill(leg: dict) -> float:
@@ -544,8 +542,8 @@ class MarketDesk:
     def _log_option_trade(self, opt: dict, spot: float | None):
         """Paper-trade the options desk's top-ranked strategy: at most one position
         per trading day and expiry, taken after 10:00 and only if its expected
-        value stays positive after slippage. Held to expiry and settled at the
-        index close, as Nifty options are European and cash-settled."""
+        value stays positive after slippage. Held to expiry and cash-settled, as
+        Nifty options are, at the level NSE uses."""
         if not opt.get("strategies") or not self.cal.is_open() or not (opt.get("desk") or {}).get("active"):
             return
         now = self.cal.now()
@@ -572,34 +570,60 @@ class MarketDesk:
             pts += (1 if leg["side"] == "BUY" else -1) * (intrinsic - leg["fill"])
         return pts * lot - cost
 
-    def _score_option_trades(self):
-        open_ = self.store.open_option_trades(self.m.id)
-        if not open_:
-            return
-        now = self.cal.now()
-        due = [r for r in open_ if now >= self.cal.session_close(date.fromisoformat(r["expiry"])) + self.OPTION_SETTLE_DELAY]
-        if not due:
-            return
+    def _settlement(self, exp: date, now: datetime) -> tuple[float, bool] | None:
+        """(the level options that expired on `exp` settled at, whether that is NSE's own
+        figure). NSE's file has it in the evening; until then nothing, and if it is still
+        missing the next day, the same figure from our own prices: the index's average over
+        the last half hour (before December 2026 its official close)."""
+        known, key = self.store.get("nse_settlements") or {}, exp.isoformat()
+        if key not in known and hasattr(self.p, "option_settlement"):
+            level = self._safe(self.p.option_settlement, exp)
+            if level:
+                self.store.put("nse_settlements", {**known, key: level})
+                return level, True
+            if now < self.cal.session_close(exp) + self.NSE_FILE_BY:
+                return None
+        if key in known:
+            return known[key], True
+        end = self.cal.session_close(exp)
+        if exp >= SETTLES_ON_AVERAGE:
+            b = to_tz(self.p.history(self.m.index_symbol, "5m", "60d"), self.cal.tz)
+            b = b[(b.index >= end - timedelta(minutes=30)) & (b.index < end)]
+            if len(b) >= 4:
+                return float(((b["high"] + b["low"] + b["close"]) / 3).mean()), False
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "3mo"), self.cal.tz)
         close_on = {d: float(c) for d, c in zip(idx.index.date, idx["close"])}
-        for r in due:
+        if exp in close_on:
+            return close_on[exp], False
+        before = [d for d in close_on if d <= exp]  # the day is missing: wait, then use the last close before it
+        return (close_on[max(before)], False) if before and (now.date() - exp).days >= 4 else None
+
+    def _score_option_trades(self):
+        """Settle the paper trades that have expired. One settled on a figure of our own,
+        or at the official close, is corrected once NSE's level is known."""
+        now, levels = self.cal.now(), {}
+        since = max(SETTLES_ON_AVERAGE, now.date() - timedelta(days=30)).isoformat()
+        done = [r for r in self.store.option_trade_record(self.m.id)["closed"] if r["expiry"] >= since]
+        for r in self.store.open_option_trades(self.m.id) + done:
             exp = date.fromisoformat(r["expiry"])
-            settle = close_on.get(exp)
-            if settle is None:  # the expiry-day bar is missing: wait a few days, then use the last close before it
-                before = [d for d in close_on if d <= exp]
-                if (now.date() - exp).days < 4 or not before:
-                    continue
-                settle = close_on[max(before)]
-            pnl = self.option_pnl(r["legs"], settle, r["lot_size"], r["cost"] or 0.0)
-            self.store.close_option_trade(r["id"], exp.isoformat(), settle, pnl, "win" if pnl > 0 else "loss")
+            if now < self.cal.session_close(exp) + self.CLOSE_IS_OUT:
+                continue
+            if exp not in levels:
+                levels[exp] = self._settlement(exp, now) or (None, False)
+            level, official = levels[exp]
+            if level is None or r["settle"] is not None and (not official or abs(r["settle"] - level) < 0.01):
+                continue
+            pnl = self.option_pnl(r["legs"], level, r["lot_size"], r["cost"] or 0.0)
+            self.store.close_option_trade(r["id"], exp.isoformat(), level, pnl, "win" if pnl > 0 else "loss")
 
     def _score_predictions(self):
         """Score every logged forecast whose target has passed: ours for the
         main index (daily and intraday) and, for the benchmarked indices, ours
         and every other source's daily forecasts."""
-        before = (self.cal.now() - timedelta(minutes=10)).isoformat()
+        now = self.cal.now()
+        before = (now - timedelta(minutes=10)).isoformat()
         syms = [self.m.index_symbol] + [s for s in self.benchmarks.symbols() if s != self.m.index_symbol]
-        today = self.cal.now().date()
+        closed = now.date() - timedelta(days=now < self.cal.session_close(now.date()) + self.CLOSE_IS_OUT)  # the last day with an official close
         for sym in syms:
             pend = self.store.pending_predictions(before, sym)
             if not pend:
@@ -610,13 +634,13 @@ class MarketDesk:
                 t = pd.Timestamp(r["target"]).tz_convert(self.cal.tz)
                 if r["horizon"] == "daily":
                     d = daily[daily.index.date == t.date()]
-                    if len(d) and (t.date() < today or not self.cal.is_open()):
+                    if len(d) and t.date() <= closed:
                         self.store.score_prediction(r["id"], float(d["close"].iloc[-1]))
                 else:  # the forecast is for the close of the bar that starts at t
                     if bars is None:
-                        bars = to_tz(self.p.history(sym, "5m", "60d"), self.cal.tz)
+                        bars = self.index.to_official_close(to_tz(self.p.history(sym, "5m", "60d"), self.cal.tz), daily["close"])
                     b = bars[bars.index == t]
-                    if len(b):
+                    if len(b) and (t.date() <= closed or t < self.cal.session_close(t.date()) - timedelta(minutes=5)):
                         self.store.score_prediction(r["id"], float(b["close"].iloc[0]))
 
     # ------------------------------------------------------------------ alerts

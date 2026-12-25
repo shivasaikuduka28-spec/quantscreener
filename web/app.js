@@ -151,7 +151,7 @@ function prose(text) {
 const evShort = (e) => { const w = String(e.when).split(" "); return `${String(e.name).replace(/ \(.*\)$/, "")} (${w[0]} ${w[w.length - 1]})`; };
 const evTag = (e) => `<span class="tag ev" title="${esc(e.name)}, ${esc(e.when)} ${esc(MK.tz_label)}"><span class="dot warn"></span>${esc(evShort(e))}</span>`;
 
-function tile(el, row, evs = [], open = null) {
+function tile(el, row, evs = [], open = null, shut = false) {
   if (!row) { el.innerHTML = ""; return; }
   // every event that lands before this close is inside the outcome, but not inside the bands
   const before = evs.filter((e) => e.session <= row.date);
@@ -160,7 +160,8 @@ function tile(el, row, evs = [], open = null) {
     <div class="value">${fmt(row.median, 0)} <span class="${cls(row.median_change_pct)}" style="font-size:14px">${pct(row.median_change_pct)}</span></div>
     <div class="meta">50%: ${fmt(row.low50, 0)}–${fmt(row.high50, 0)} · 90%: ${fmt(row.low90, 0)}–${fmt(row.high90, 0)}</div>
     <div class="prob"><span>P(up) ${pp(row.p_up)}</span><span class="meter" role="img" aria-label="Probability up ${pp(row.p_up)}"><span style="width:${100 * row.p_up}%"></span></span></div>` +
-    (open && open.date === row.date ? `<div class="meta" title="Estimated from what overseas markets did since the last close. Whoever buys at the open pays the opening price, so only the rest of the move can be earned.">Likely open ${fmt(open.level, 0)} <span class="${cls(open.gap_pct)}">${pct(open.gap_pct)}</span> (50%: ${fmt(open.low50, 0)}–${fmt(open.high50, 0)}) · left after the open <b class="${cls(open.left_pct)}">${pct(open.left_pct)}</b></div>` : "") +
+    (open && open.date === row.date ? `<div class="meta" title="Estimated from what overseas markets did since the last close. Whoever buys at the open pays the opening price, so only the rest of the move can be earned.">Likely open ${fmt(open.level, 0)} <span class="${cls(open.gap_pct)}">${pct(open.gap_pct)}</span> (50%: ${fmt(open.low50, 0)}–${fmt(open.high50, 0)}) · left after the open <b class="${cls(open.left_pct)}">${pct(open.left_pct)}</b></div>`
+      : shut ? `<div class="meta">Counted from the last close: whatever happens overnight will be in the opening price before anyone can trade.</div>` : "") +
     (before.length ? `<div class="meta ev-line" title="Scheduled events before this close. The bands do not include them; option prices do."><span class="dot warn"></span>Before this close: ${esc(before.map(evShort).join(", "))}</div>` : "");
 }
 
@@ -172,7 +173,7 @@ function renderIndex(fc, cues, flows, news) {
   $("spot-meta").textContent = fc.market_open || !fc.daily ? `Last bar ${when(fc.last_bar)} ${MK.tz_label}` : `Official close, ${dayOf(fc.daily.base_date, { weekday: "short", day: "numeric", month: "short" })}`;
   const rows = fc.headline?.rows || [];
   const evs = fc.events || [];
-  ["h0", "h1", "h2"].forEach((id, i) => tile($(id), rows[i], evs, i ? null : fc.open));
+  ["h0", "h1", "h2"].forEach((id, i) => tile($(id), rows[i], evs, i ? null : fc.open, !i && !fc.market_open));
 
   if (fc.intraday) {
     const cand = fc.intraday.history.map((b) => ({ time: shift(b.t), open: b.o, high: b.h, low: b.l, close: b.c }));
@@ -225,13 +226,14 @@ function renderOptions(o) {
     t("Expected move to expiry", `±${fmt(o.implied_sd_points, 0)}`, `Implied (ATM IV ${pp(s.atm_iv)}) vs model ±${fmt(o.model_sd_points, 0)}`);
   const dk = o.desk || {};
   const bt = dk.backtest || {};
-  const deskNote = (dk.shut ? " The market is shut, so these are the last closing prices. The options open at new ones that have the overnight moves in them, so until then this ranking leaves out the forecast's direction and compares only the width of its range." : "") +
+  const deskNote = " The ranking takes no view on direction: it places our range where the option prices put the Nifty and asks only whether they expect too much movement or too little." +
+    (dk.shut ? " The market is shut, so these are the last closing prices; the options open at new ones." : "") +
     (dk.max_sessions ? (dk.active ? ` The paper desk trades this expiry (${dk.sessions_to_expiry} session${dk.sessions_to_expiry === 1 ? "" : "s"} away).`
     : ` The paper desk is waiting: it trades only expiries 1-${dk.max_sessions} sessions away (this one: ${dk.sessions_to_expiry}).`) : "") +
     (bt.trades ? ` In the backtest on real NSE prices (${bt.trades} trades, ${bt.start} to ${bt.end}) the desk made ${inr(bt.avg_realised)} a trade vs ${inr(bt.avg_expected)} expected,` +
       ` ${pct(bt.return_on_risk == null ? null : 100 * bt.return_on_risk, 1)} on risk, t ${tnum(bt.t_stat)}${bt.t_stat != null && Math.abs(bt.t_stat) < 2 ? " (below 2: could be luck)" : ""}.` : "") +
     ((dk.events || []).length ? ` Before expiry: ${dk.events.map((e) => `${e.name} (${e.when} ${MK.tz_label})`).join("; ")}. Option prices include these events; the forecast's range does not.` : "");
-  $("opt-sub").textContent = `${o.vol_view}. Forecast median at expiry ${fmt(o.forecast_median, 0)}. Lot size ${o.lot_size}.${deskNote} ` +
+  $("opt-sub").textContent = `${o.vol_view}.${o.range90 ? ` Our 90% range at expiry: ${fmt(o.range90[0], 0)}–${fmt(o.range90[1], 0)}.` : ""} Lot size ${o.lot_size}.${deskNote} ` +
     `Support (put OI): ${s.support.map((x) => fmt(x.strike, 0)).join(", ")} · Resistance (call OI): ${s.resistance.map((x) => fmt(x.strike, 0)).join(", ")}.`;
   $("tbl-strats").innerHTML = `<thead><tr><th>Strategy</th><th class="l">View</th><th class="l">Legs</th><th>Net premium / lot</th><th>Expected P&amp;L / lot</th>
     <th>P(profit)</th><th>Max loss / lot</th><th>Max profit / lot</th><th>EV / risk</th><th class="l">Breakevens</th></tr></thead><tbody>` +
@@ -316,7 +318,8 @@ function renderPicks(p) {
   $("picks-title").textContent = !p.rated ? "No picks for US stocks" : ranked ? `Picks for ${longDay(L.date)}${p.is_today ? " (today)" : " (latest list)"}` : "Picks";
   $("picks-sub").innerHTML = !p.rated ? usNote() :
     `The best of the buy list, up to ${R.per_segment || R.max_picks} each of large, mid and small caps, no more than ${R.max_per_industry} from one industry, and none with a caution against it. ` +
-    `Buy at that day's open; keep it until a weekly review finds it outside the top ${100 - R.sell_under}% of the ranking (typically four to five months in the tests). There is no price target and no stop: over 13 years, a target and stop a few percent away earned nothing after costs. ` +
+    `Buy at that day's open or later in the day: there is no need to hurry at the bell, such stocks slipped 0.36% on average between the open and the close of the day they were bought. ` +
+    `Keep it until a weekly review finds it outside the top ${100 - R.sell_under}% of the ranking (typically four to five months in the tests). There is no price target and no stop: over 13 years, a target and stop a few percent away earned nothing after costs. ` +
     `<b>These are odds, not promises:</b> more than 4 in 10 such stocks lost money over the following month. <span class="muted">Model output, not investment advice.</span>`;
   $("tbl-picks").innerHTML = !p.rated ? emptyRow("The screener still shows every US stock with its valuation, results date and likely range.") :
     !list.length ? emptyRow(ranked ? "No stock passed on this day. Sitting out is a decision too." : `The first list made by the new ranking is written in the hour before the next ${esc(MK.exchange)} open.`) :
@@ -915,6 +918,7 @@ function renderEvidence(e) {
   const tried = [
     ["A target and a stop a few percent away, out after 10 sessions", "crit", "Dropped", "This app's own plan until December. Over 13 years it made between −0.2% and +0.1% a trade after costs, whichever stocks it was used on: gains were cut at about 3.5% while losses ran to about 4%."],
     ["Waiting for a lower price before buying", "crit", "Not used", `An order one typical day's range below the price earned ${pct(W.limit_avg_pct, 1)} a signal over a month; buying at the next open earned ${pct(W.open_avg_pct, 1)}. The best stocks tend not to come back.`],
+    ["Buying at the close instead of the open", "off", "No difference", "The model portfolio made 29.0% a year buying at the day's close and 28.9% buying at its open. Between the two, the stocks slipped 0.36% on average (0.17% since 2024), so hurrying at the bell gains nothing. Sales did as well at the open."],
     ["Buying dips in strong stocks", "warn", "For timing only", `${share(D.won_pct)} of trades won, but only ${pct(D.avg_net_pct, 2)} on average. See Swing trades.`],
     ["Buy and sell levels fitted to each stock's past year", "crit", "Dropped", "The first Swing trades tab. It showed 58–59% winners; on years it had not seen, 31–37% won."],
     ["Stop-losses on the portfolio", "off", "Not used", "A wide stop (four typical days' range) changed nothing that matters. A tighter one (two and a half) traded far more and made less in two periods of three. The weekly review sells instead."],
@@ -994,7 +998,7 @@ function renderOptionTrades(ot) {
   $("otr-sum").textContent = (sm.closed ? `${sm.closed} settled, ${sm.open} open. Win rate ${pp(sm.win_rate)}, total ${money(sm.total_pnl, 0)}, ` +
     `average ${money(sm.avg_pnl, 0)} per lot against ${money(sm.avg_expected_pnl, 0)} expected.`
     : `${sm.open || 0} open; none settled yet.`) +
-    " One position per day and expiry, taken after 10:00 IST when the top strategy's expected value is positive after slippage; held to expiry and settled at the Nifty close, net of costs.";
+    " One position per day and expiry, taken after 10:00 IST when the top strategy's expected value is positive after slippage; held to expiry and settled at the level NSE uses (since 7 December the Nifty's average from 15:00 to 15:30, not its official close), net of costs.";
   const legs = (r) => r.legs.map((l) => `${l.side === "BUY" ? "+" : "−"}${l.strike}${l.type === "C" ? "CE" : "PE"} @${Number(l.fill).toFixed(1)}`).join(" ");
   const rows = [...(ot.open || []).map((r) => ({ ...r, state: "open" })), ...(ot.closed || [])];
   $("tbl-otrades").innerHTML = rows.length ? `<thead><tr><th class="l">Strategy</th><th>Opened</th><th>Expiry</th><th class="l">Legs (per unit)</th><th>Spot</th>
@@ -1009,12 +1013,12 @@ function renderOptionTrades(ot) {
 function renderOptionBacktest(bt) {
   if (!bt || bt.error) {
     $("obt-sum").textContent = bt?.error ? `Not available: ${bt.error}` :
-      "Runs once a day on NSE's end-of-day F&O files (real option prices); the first run downloads about a year of files.";
+      "Runs once a day on NSE's end-of-day F&O files (real option prices); the first run downloads every file since July 2024.";
     $("tbl-obt").innerHTML = ""; return;
   }
   const n = bt.max_sessions || 5;
   $("obt-sum").textContent = `${bt.start} to ${bt.end}, ${bt.days_ranked} trading days. Each day the desk ranked the strategies for the next weekly expiry ` +
-    `against that day's closing premiums, using only what its model knew at the close; positions are held to expiry and settled at the Nifty close, ` +
+    `against that day's closing premiums, using only what its model knew at the close and no view on direction; positions are held to expiry and settled at the level NSE settled at, ` +
     `after slippage and ₹${bt.cost_per_leg} per leg. The live desk trades only expiries 1-${n} sessions away. ` +
     `t is the average divided by its standard error, counting expiries rather than trades: below about 2 the result could well be luck.`;
   const tcell = (t) => t == null ? "–" : `<span class="${Math.abs(t) >= 2 ? cls(t) : "muted"}">${tnum(t)}</span>`;

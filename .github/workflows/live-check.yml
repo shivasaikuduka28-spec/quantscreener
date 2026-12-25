@@ -80,7 +80,7 @@ jobs:
       - name: Backtest the options desk on real NSE prices
         continue-on-error: true
         timeout-minutes: 30
-        run: python -m quantscreener options-backtest --days 250 > out/options.txt 2> out/options.log
+        run: python -m quantscreener options-backtest > out/options.txt 2> out/options.log
 
       - name: Install a browser for screenshots
         continue-on-error: true

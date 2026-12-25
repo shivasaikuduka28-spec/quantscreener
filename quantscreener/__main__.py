@@ -28,7 +28,7 @@ def main():
     vp.add_argument("--market", "-m", help="with --live: IN or US (default: every enabled market)")
     op = sub.add_parser("options-backtest", help="the Nifty options desk on real NSE end-of-day option prices "
                                                  "(downloads NSE's F&O bhavcopy archive once, then caches it)")
-    op.add_argument("--days", type=int, default=250, help="trading days to test (archive starts July 2024)")
+    op.add_argument("--days", type=int, default=750, help="trading days to test (archive starts July 2024)")
     op.add_argument("--json", action="store_true", help="print the full result as JSON")
     sp = sub.add_parser("snapshot", help="refresh every market once and write the dashboard as a static website "
                                          "(for GitHub Pages; see .github/workflows/deploy.yml)")

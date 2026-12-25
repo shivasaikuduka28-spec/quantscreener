@@ -88,7 +88,7 @@ def picks_alerts(rec: dict | None, m) -> list[tuple]:
     if kept:
         lines.append(f"{'Still' if new else 'Nothing new. Still'} on the list: {', '.join(kept)}.")
     if picks:
-        body = "\n".join(lines) + "\nBuy at the open; sell when a weekly review finds the stock under rank 70. No target and no stop: neither helped in the tests."
+        body = "\n".join(lines) + "\nBuy at the open or later in the day; sell when a weekly review finds the stock under rank 70. No target and no stop: neither helped in the tests."
     else:
         body = "Nothing on the buy list passes today's checks. Sitting out is a pick too."
     d = date.fromisoformat(rec["date"])
@@ -250,7 +250,7 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
             b = opt["strategies"][0]
             ctx = _desk_context(desk)
             worth = f"EV {_whole(b['expected_pnl_per_lot'])}/lot, POP {100 * b['prob_profit']:.0f}%"
-            lines.append((f"Options, expiry {exp} ({away}): at the last closing prices, and with no view on direction, {b['name']} comes first ({worth}). "
+            lines.append((f"Options, expiry {exp} ({away}): at the last closing prices {b['name']} comes first ({worth}). "
                           "They open at new prices: the desk decides on those." if desk.get("shut") else
                           f"Options, expiry {exp} ({away}): top pick {b['name']}, {worth}.") + (" " + ctx if ctx else ""))
         else:

@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from quantscreener.options.analytics import bs_greeks, bs_price, chain_summary, implied_vol, max_pain
+from quantscreener.options.analytics import bs_greeks, bs_price, chain_summary, implied_vol, market_forward, max_pain
 from quantscreener.options.strategies import _legs_payoff, rank_strategies, sample_from_quantiles
 
 
@@ -83,9 +83,19 @@ def test_payoff_long_call():
     assert list(pay) == [-5.0, -5.0, 5.0]
 
 
-def test_a_gap_that_is_still_to_come_is_no_reason_to_buy_at_last_night_s_prices(tmp_path, monkeypatch):
+def test_the_market_s_own_level_is_read_from_the_option_prices():
+    t, spot = 2 / 365, 24010.0
+    rows = _chain(24060.0, .13, t)["rows"]  # the options trade as if the Nifty stood 50 points higher
+    assert market_forward(rows, spot, t) == pytest.approx(24060 * math.exp(.065 * t), abs=.01)
+    rows[len(rows) // 2]["ce_ltp"] += 300  # one stale price moves nothing
+    assert market_forward(rows, spot, t) == pytest.approx(24060 * math.exp(.065 * t), abs=.5)
+    assert market_forward(rows[:2], spot, t) is None
+
+
+def test_the_desk_takes_no_view_on_direction(tmp_path, monkeypatch):
     """25 December 2026: with the market shut the desk showed a long call worth ₹1,604 a lot, nearly all
-    of it the rise it expected at the next open, when the calls would open dearer too."""
+    of it the rise it expected at the next open, when the calls would open dearer too. And puts look
+    cheap whenever the options trade above the index plus interest: that is a bet on direction as well."""
     from datetime import datetime, timedelta
 
     from quantscreener.config import Settings
@@ -99,13 +109,15 @@ def test_a_gap_that_is_still_to_come_is_no_reason_to_buy_at_last_night_s_prices(
     monkeypatch.setattr(d.p, "option_chain", lambda s: chain)
     monkeypatch.setattr(d.cal, "now", lambda: now)
 
-    def desk(up, is_open):
+    def desk(up, is_open, skew=0.0):
         monkeypatch.setattr(d.cal, "is_open", lambda ts=None: is_open)
+        monkeypatch.setattr(d.p, "option_chain", lambda s: {**chain, "spot": spot * (1 - skew)})  # the premiums go with `spot`
         w = {"q05": -.02, "q25": -.007, "q50": 0, "q75": .007, "q95": .02}
         r = d._options({"spot": spot, "daily": {"skill": {}, "path": [{"date": exp.isoformat(), **{k: spot * (1 + up + x) for k, x in w.items()}}]}})
         return r, {x["name"]: x["expected_pnl_per_lot"] for x in r["strategies"]}
-    (up_shut, a), (flat_shut, b), (up_open, c) = desk(.004, False), desk(0, False), desk(.004, True)
+    (up_shut, a), (_, b), (up_open, c), (_, e) = desk(.004, False), desk(0, False), desk(.004, True), desk(0, True, skew=.001)
     call = next(n for n in a if n.startswith("Long call"))
-    assert a[call] == pytest.approx(b[call], abs=60) and c[call] > a[call] + 1000  # shut: the view on direction is worth nothing; open: it counts
-    assert up_shut["desk"]["shut"] and not up_open["desk"]["shut"]
-    assert up_shut["forecast_median"] == pytest.approx(up_open["forecast_median"], rel=1e-3) and up_shut["forecast_median"] > flat_shut["forecast_median"]  # still shown
+    put = next(n for n in a if n.startswith("Long put"))
+    assert a[call] == pytest.approx(b[call], abs=60) and c[call] == pytest.approx(b[call], abs=60)  # a forecast of a rise is worth nothing, shut or open
+    assert e[call] - e[put] == pytest.approx(b[call] - b[put], abs=60)  # nor is a gap between the index and the options' level
+    assert up_shut["desk"]["shut"] and not up_open["desk"]["shut"] and up_shut["range90"][0] < spot < up_shut["range90"][1]

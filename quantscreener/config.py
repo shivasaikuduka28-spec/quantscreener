@@ -124,11 +124,12 @@ class Settings(BaseSettings):
     weekly_expiry_weekday: int = 1           # 0=Mon ... 1=Tue (NSE Nifty weekly expiry)
     # Backtest the options desk on NSE's end-of-day F&O bhavcopies (real
     # option prices) over this many trading days, once a day; 0 turns it off.
-    # The first run downloads ~1-2 MB per day from nsearchives.nseindia.com.
-    options_backtest_days: int = 250
-    # The desk paper-trades only expiries 1..N sessions away. The daily
-    # forecast's direction skill is real at 1 session and gone by 5 (README,
-    # "Validated on real data"), and you trade 1-2 days ahead. 0 = any expiry.
+    # The files start in July 2024; the first run downloads ~1-2 MB per day
+    # from nsearchives.nseindia.com.
+    options_backtest_days: int = 750
+    # The desk paper-trades only expiries 1..N sessions away: you trade 1-2
+    # days ahead, and positions held longer earned less than half as much on
+    # the money at risk (README, "Validated on real data"). 0 = any expiry.
     options_max_sessions: int = 2
 
     # --- Storage ------------------------------------------------------------

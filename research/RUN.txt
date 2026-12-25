@@ -1,2 +1,2 @@
-# what the close is on NSE since the closing auction, and where expiring options settle
-close.py
+# the options desk with and without a view on direction, settled at NSE's own level
+desk.py

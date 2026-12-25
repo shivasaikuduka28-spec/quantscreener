@@ -8,7 +8,7 @@ import logging
 import math
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -96,7 +96,27 @@ class IndexService:
     def _intraday_inputs(self):
         bars = self._hist(self.m.index_symbol, "5m", "60d")
         vix = self._hist(self.m.vix_symbol, "1d", "1y")["close"]
-        return bars, vix
+        return self.to_official_close(bars, self._hist(self.m.index_symbol, "1d", "1y")["close"]), vix
+
+    def to_official_close(self, bars: pd.DataFrame, close: pd.Series) -> pd.DataFrame:
+        """5-minute bars in which every finished session ends at its official close.
+        An auction sets that after the last trade (on NSE since December 2026 a typical
+        0.16% away, research/close.py), and it is the close everyone quotes: a forecast
+        of today's close has to leave room for it."""
+        if bars.empty:
+            return bars
+        out, official = bars.copy(), {ts.date(): float(c) for ts, c in close.items()}
+        running = self.cal.now().date() if self.cal.is_open() else None
+        last = pd.Series(np.arange(len(out)), index=out.index).groupby(out.index.date).last()
+        col = {k: out.columns.get_loc(k) for k in ("high", "low", "close")}
+        for d, i in last.items():
+            c, px = official.get(d), float(out.iat[i, col["close"]])
+            whole = out.index[i] >= self.cal.session_close(d) - timedelta(minutes=5)
+            if d != running and whole and c and abs(c / px - 1) < 0.03:  # more than that is a bad row, not an auction
+                out.iat[i, col["close"]] = c
+                out.iat[i, col["high"]] = max(float(out.iat[i, col["high"]]), c)
+                out.iat[i, col["low"]] = min(float(out.iat[i, col["low"]]), c)
+        return out
 
     def inputs(self) -> dict:
         """Everything train() and forecast() read, fetched in one go (network I/O,
@@ -206,16 +226,17 @@ class IndexService:
             base_date = complete.index[-1].date()
             open_today = out["market_open"]
             if not open_today and (not len(bars) or bars.index[-1].date() <= base_date):
-                # shut: count from the official close (on NSE the average of the last half hour), as every
-                # quoted change does; the last 5-minute bar can be a tenth of a percent away from it
-                out["spot"] = spot = base_close
+                out["spot"] = spot = base_close  # shut: count from the official close, as every quoted change does
             days = self.cal.next_trading_days(base_date, 10)
             daily_points = []
             today_q = None
             if open_today and intraday_fc and spot:
                 # anchor on the intraday model's view of today's close
-                bars_left = max(1, len([t for t in self.cal.session_bar_times(now.date()) if t > bars.index[-1]]))
-                today_q = {q: float(np.log(spot / base_close) + paths[q][min(bars_left, len(paths[q])) - 1])
+                bars_left, step = len([t for t in self.cal.session_bar_times(now.date()) if t > bars.index[-1]]), paths
+                if not bars_left:  # in the last bar only its end and the auction are still to come: what a last bar brings
+                    fi, vi = self._ifeat(bars, vix), self._vix_on_index(vix, bars.index)
+                    bars_left, step = 1, self.intraday_model.path(fi.iloc[:-1], bars["close"].iloc[:-1], vi.iloc[:-1], 1, news_shift / 2)
+                today_q = {q: float(np.log(spot / base_close) + step[q][min(bars_left, len(step[q])) - 1])
                            for q in QUANTILES}
             # P(up) is quoted against the live spot (what a trader compares with now)
             to_spot = math.log((spot or base_close) / base_close)

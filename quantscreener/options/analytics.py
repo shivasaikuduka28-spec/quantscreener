@@ -48,6 +48,13 @@ def implied_vol(price: float, s: float, k: float, t: float, r: float, kind: str)
         return None
 
 
+def market_forward(rows: list[dict], spot: float, t_years: float, r: float = 0.065, n: int = 7) -> float | None:
+    """Where the option prices themselves put the index at expiry: strike + call - put
+    (put-call parity), the median over the n strikes nearest the money."""
+    near = sorted((x for x in rows if x["ce_ltp"] > 0 and x["pe_ltp"] > 0), key=lambda x: abs(x["strike"] - spot))[:n]
+    return float(np.median([x["strike"] + (x["ce_ltp"] - x["pe_ltp"]) * math.exp(r * t_years) for x in near])) if len(near) >= 3 else None
+
+
 def max_pain(rows: list[dict]) -> float | None:
     if not rows:
         return None

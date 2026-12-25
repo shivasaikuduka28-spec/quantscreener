@@ -2,13 +2,17 @@
 
 For each trading day T: the daily model, trained only on what was known at
 T's close (overseas cues included only if their session had closed by then),
-forecasts the Nifty close on the nearest weekly expiry 1-5 sessions ahead;
-rank_strategies() ranks the candidate strategies against that day's real
-closing premiums from the F&O bhavcopy; the top strategy is "traded" exactly
-as the live paper ledger does (slippage against us on every leg, only if the
-expected P&L after slippage is positive) and settled on the expiry-day close
-net of costs. Every candidate strategy is also settled every day, so the
-desk's picks can be compared with simply always trading one strategy.
+forecasts how far the Nifty can move by the nearest weekly expiry 1-5
+sessions ahead; rank_strategies() ranks the candidate strategies against that
+day's real closing premiums from the F&O bhavcopy; the top strategy is
+"traded" exactly as the live paper ledger does (slippage against us on every
+leg, only if the expected P&L after slippage is positive) and settled at the
+level NSE settled that expiry at, net of costs. Every candidate strategy is
+also settled every day, so the desk's picks can be compared with simply always
+trading one strategy.
+
+The desk takes no view on direction: its range is centred where the option
+prices put the index, and only the width is compared (research/desk.py).
 
 Entry at the close, hold to expiry: no stop-losses or early exits, so this
 measures the forecast's edge, not trade management.
@@ -24,7 +28,8 @@ import pandas as pd
 
 from ..features import daily_features
 from ..models.backtest import walk_forward_quantiles
-from .bhavcopy import FIRST_DAY, BhavcopyArchive, chain_for
+from .analytics import market_forward
+from .bhavcopy import FIRST_DAY, SETTLES_ON_AVERAGE, BhavcopyArchive, chain_for, settled_at
 from .strategies import COST_PER_LEG, rank_strategies
 
 log = logging.getLogger(__name__)
@@ -49,7 +54,7 @@ def settle_pnl(legs: list[dict], settle: float, lot: int, cost: float) -> float:
 
 def _stats(pnl: list[float], risk: list[float], days_span: float, groups: list | None = None) -> dict:
     """P&L statistics. groups: each trade's expiry. Trades that settle on the
-    same expiry share one outcome (the Nifty close that day), so the t-stat
+    same expiry share one outcome (the Nifty's level that day), so the t-stat
     and the confidence interval count expiries, not trades."""
     a = np.asarray(pnl, dtype=float)
     if not len(a):
@@ -82,12 +87,13 @@ def backtest_days(svc, days: int, inputs=None) -> list[date]:
     return [d for d in dates if d >= first][-days:]
 
 
-def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArchive | None = None,
-        log_fn=None, inputs=None, view: bool = True, keep: int = 60) -> dict:
+def run(svc, days: int = 750, cache_dir: str | None = None, archive: BhavcopyArchive | None = None,
+        log_fn=None, inputs=None, centre: str = "market", keep: int = 60) -> dict:
     """svc: the India IndexService (data, calendar, settings); inputs: its
-    daily inputs if already fetched; view: False compares only the width of the
-    forecast's range, centred on the forward; keep: the desk's last trades to
-    list, 0 for all of them."""
+    daily inputs if already fetched; keep: the desk's last trades to list, 0 for
+    all of them. centre: where the forecast's range sits: "market", as the desk
+    has it; for the study also "model", with the forecast's view on direction
+    (the desk until December 2026), and "spot", its middle at the index plus interest."""
     cal, s = svc.cal, svc.s
     archive = archive or BhavcopyArchive(cache_dir or s.cache_dir)
     idx, vix, cues = inputs or svc._daily_inputs()
@@ -111,7 +117,7 @@ def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArc
     # bands would make buying options look better than it is
     fc = walk_forward_quantiles(f, close, v, HORIZONS, svc.daily_bpy, 20, rows, refit_every=21,
                                 vol_model=s.daily_vol_model, conformal=False)
-    by_date = {d: float(c) for d, c in zip(dates, close)}
+    by_date, levels = {d: float(c) for d, c in zip(dates, close)}, {}
     trades, base, missing, skipped, spot_gap = [], {}, 0, 0, []
     for n, r in enumerate(rows):
         T = dates[r]
@@ -125,7 +131,9 @@ def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArc
             continue
         E = expiries[0]
         h = len([d for d in cal.next_trading_days(T, 7) if d <= E])
-        settle = by_date.get(E)
+        if E not in levels:
+            levels[E] = settled_at(archive.day(E), E) or (by_date.get(E) if E < SETTLES_ON_AVERAGE else None)
+        settle = levels[E]
         if h not in fc[r] or settle is None:  # too far out, or not settled yet
             skipped += 1
             continue
@@ -137,9 +145,10 @@ def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArc
         lot = chain.get("lot_size") or s.nifty_lot_size
         t_years = (cal.session_close(E) - cal.session_close(T)).total_seconds() / (365 * 86400)
         carry = math.exp(s.risk_free_rate * t_years)
-        lean = 0.0 if view else fc[r][h][0.5]
+        lean = 0.0 if centre == "model" else fc[r][h][0.5]
         q = {k: chain["spot"] * math.exp(x - lean) * carry for k, x in fc[r][h].items()}
-        res = rank_strategies(chain, q, lot, t_years)
+        fwd = market_forward(chain["rows"], chain["spot"], t_years, s.risk_free_rate)
+        res = rank_strategies(chain, q, lot, t_years, forward=fwd if centre == "market" else None)
         strikes = {row["strike"] for row in chain["rows"]}
         valid = [x for x in res["strategies"] if all(leg["strike"] in strikes for leg in x["legs"])]
         for rank, st in enumerate(valid):
@@ -153,6 +162,7 @@ def run(svc, days: int = 250, cache_dir: str | None = None, archive: BhavcopyArc
                 trades.append({"date": T.isoformat(), "expiry": E.isoformat(), "sessions": h, "strategy": st["name"],
                                "spot": chain["spot"], "settle": settle, "lot": lot, "expected_pnl": ev,
                                "pnl": pnl, "risk": risk, "taken": ev > 0, "vol_view": res["vol_view"],
+                               "forward_gap": fwd - chain["spot"] * carry if fwd else None, "width": res["model_sd_points"] / res["implied_sd_points"],
                                "legs": [{k: leg[k] for k in ("type", "strike", "side", "premium", "fill")} for leg in legs]})
         if log_fn and n % 50 == 0:
             log_fn(f"  {T}: {len(trades)} days ranked so far")

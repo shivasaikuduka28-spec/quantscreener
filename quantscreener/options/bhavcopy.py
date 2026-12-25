@@ -29,6 +29,9 @@ HEADERS = {
     "Referer": "https://www.nseindia.com/all-reports-derivatives",
 }
 FIRST_DAY = date(2024, 7, 8)  # the first UDiFF file
+# From this day expiring index options settle on the index's average of 15:00-15:30, no longer on the
+# official close: that is now set by an auction after 15:30, a typical 0.16% away (research/close.py).
+SETTLES_ON_AVERAGE = date(2026, 12, 7)
 COLUMNS = {"XpryDt": "expiry", "StrkPric": "strike", "OptnTp": "type", "OpnPric": "open", "HghPric": "high",
            "LwPric": "low", "ClsPric": "close", "LastPric": "last", "SttlmPric": "settle", "OpnIntrst": "oi",
            "ChngInOpnIntrst": "chg_oi", "TtlTradgVol": "volume", "UndrlygPric": "underlying",
@@ -105,7 +108,6 @@ class BhavcopyArchive:
         df.to_csv(p, index=False, compression="gzip")
         return df
 
-
     def prefetch(self, days: list[date], workers: int = 4) -> None:
         """Download the days not cached yet, a few at a time."""
         from concurrent.futures import ThreadPoolExecutor
@@ -114,6 +116,18 @@ class BhavcopyArchive:
             self._http()  # one shared client (httpx clients are thread-safe)
             with ThreadPoolExecutor(workers) as ex:
                 list(ex.map(self.day, todo))
+
+
+def settled_at(df: pd.DataFrame | None, expiry: date) -> float | None:
+    """The index level NSE settled the options expiring that day at. In the file
+    of the expiry day it stands as the settlement price of every one of them."""
+    x = df[(df["expiry"] == expiry) & (df["settle"] > 0)] if df is not None else ()
+    if not len(x):
+        return None
+    level = float(x["settle"].mode().iloc[0])
+    index = x["underlying"].median()
+    shared = (x["settle"] == level).mean() > 0.9  # else these are the options' own prices
+    return level if shared and not abs(level / index - 1) > 0.02 else None
 
 
 def chain_for(df: pd.DataFrame, expiry: date, min_volume: float = 1.0, spot: float | None = None) -> dict | None:

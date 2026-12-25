@@ -65,7 +65,7 @@ def test_brief_fires_once_a_day_in_the_hour_before_the_open():
     assert lines[4] == "Options, expiry 2026-12-08 (2 sessions away): top pick Bull put spread, EV ₹400/lot, POP 70%."
     # as it really is before the open: the prices are yesterday's, so nothing is said to be a buy at them
     early = brief(datetime(2026, 12, 4, 8, 40, tzinfo=IST), st=state(options(shut=True)))[0][3]
-    assert "at the last closing prices, and with no view on direction, Bull put spread comes first" in early and "top pick" not in early
+    assert "at the last closing prices Bull put spread comes first" in early and "top pick" not in early
     assert "P(up) 55%.\n" in brief(datetime(2026, 12, 4, 9, 30, tzinfo=IST))[0][3]  # open: counted from the price now
     assert lines[5] == "Top of the ranking: TCS 98, INFY 92."
     assert lines[6] == "News tone negative (−0.18, 42 headlines)."

@@ -14,7 +14,7 @@ from quantscreener.data.base import NSE
 from quantscreener.models.index import IndexService
 from quantscreener.options import backtest as obt
 from quantscreener.options.analytics import bs_price
-from quantscreener.options.bhavcopy import BhavcopyArchive, chain_for, parse, url
+from quantscreener.options.bhavcopy import BhavcopyArchive, chain_for, parse, settled_at, url
 
 COLS = ("TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,StrkPric,"
         "OptnTp,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,"
@@ -142,6 +142,34 @@ def test_backtest_trades_the_top_pick_and_settles_at_expiry(tmp_path):
         again = obt.settle_pnl(legs, t["settle"], t["lot"], obt.COST_PER_LEG * len(legs))
         assert np.isclose(again, t["pnl"])
     assert "Desk (EV > 0, expiry <= 2 sessions)" in obt.text(res)
+
+
+def test_expiries_settle_at_the_level_nse_used():
+    """Since 7 December 2026 that is the average from 15:00 to 15:30. On 22 December options settled at
+    25,426.75 while the official close, set by the auction afterwards, was 25,465.20."""
+    day = date(2026, 12, 22)
+    rows = [{"expiry": day, "strike": k, "type": t, "settle": 25426.75, "underlying": 25465.2} for k in range(25000, 26000, 50) for t in "CP"]
+    later = [{"expiry": date(2026, 12, 29), "strike": k, "type": "C", "settle": 26000.0 - k + 90, "underlying": 25465.2} for k in range(25000, 26000, 50)]
+    f = pd.DataFrame(rows + later)
+    assert settled_at(f, day) == 25426.75
+    assert settled_at(f, date(2026, 12, 29)) is None  # still running: these are the options' own prices
+    assert settled_at(None, day) is None and settled_at(f, date(2026, 12, 15)) is None
+    assert settled_at(f.assign(settle=0.05), day) is None  # not an index level
+
+
+def test_a_file_s_level_goes_before_the_official_close(tmp_path):
+    df, vix = _market()
+
+    class Settled(_Archive):
+        def day(self, d):
+            x = super().day(d)
+            if x is None or d.weekday() != 1:
+                return x
+            ends = x[x["expiry"] == x["expiry"].min()].assign(expiry=d, settle=round(self.close[d] * 1.002, 2))
+            return pd.concat([x, ends], ignore_index=True)
+    closes = {ts.date().isoformat(): float(c) for ts, c in df["close"].items()}
+    res = obt.run(_Svc(df, vix, tmp_path), days=40, archive=Settled(df))
+    assert res["trades"] and all(t["settle"] == round(closes[t["expiry"]] * 1.002, 2) for t in res["trades"])
 
 
 def test_stats_cluster_trades_by_expiry():

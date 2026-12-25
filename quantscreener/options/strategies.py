@@ -1,12 +1,12 @@
-"""Rank option strategies by expected value under the model's forecast
-distribution for the expiry-day close, using live chain premiums.
+"""Rank option strategies by expected value under a forecast distribution for
+the index at expiry, using live chain premiums.
 
 Under the market's own (risk-neutral) distribution every fairly priced
 strategy has ~zero EV (tests/test_options.py checks this to within 1% of
-premium), so a positive EV here means the model disagrees with the market, either on direction (only when the direction model has shown
-out-of-sample skill; otherwise it is shrunk to zero) or on volatility
-(forecast range narrower/wider than the implied range). Treat it as a
-quantified second opinion, not a guarantee.
+premium), so a positive EV means the forecast disagrees with the market. The
+desk's forecast is centred where the option prices put the index (`forward`),
+so it disagrees only about how far the index can move, up or down. Treat it as
+a quantified second opinion, not a guarantee.
 """
 from __future__ import annotations
 
@@ -83,10 +83,13 @@ def candidate_strategies(chain: dict, step: float = 50.0) -> list[dict]:
 
 
 def rank_strategies(chain: dict, expiry_quantiles: dict[float, float], lot_size: int,
-                    t_years: float, cost_per_leg: float = COST_PER_LEG) -> dict:
-    """expiry_quantiles: forecast Nifty level quantiles at expiry close."""
+                    t_years: float, cost_per_leg: float = COST_PER_LEG, forward: float | None = None) -> dict:
+    """expiry_quantiles: forecast quantiles of the Nifty's level at expiry;
+    forward: move the forecast so that it averages this level (no view on direction)."""
     summary = chain_summary(chain, t_years)
     s_t = sample_from_quantiles(expiry_quantiles)
+    if forward:
+        s_t = s_t * (forward / s_t.mean())
     spot = chain["spot"]
     implied_sd = summary["expected_move_1sd"]
     model_sd = float(np.std(s_t))
@@ -121,5 +124,5 @@ def rank_strategies(chain: dict, expiry_quantiles: dict[float, float], lot_size:
         "forecast range WIDER than implied: premium buying favoured" if model_sd > implied_sd * 1.1 else \
         "forecast range in line with implied volatility"
     return {"summary": summary, "model_sd_points": model_sd, "implied_sd_points": implied_sd,
-            "vol_view": vol_view, "forecast_median": float(np.median(s_t)), "strategies": out,
+            "vol_view": vol_view, "range90": [float(x) for x in np.quantile(s_t, (.05, .95))], "strategies": out,
             "lot_size": lot_size}

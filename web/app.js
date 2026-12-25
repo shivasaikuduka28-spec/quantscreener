@@ -560,13 +560,14 @@ const reportedOn = (d, sym, x) => storiesOf(d, sym).filter((e) => e.when.slice(0
 function daysTable(d, m) {
   if (!m.days.length) return "";
   const share = (v) => `<td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td>`;
-  return `<h3 class="mt">The days that did most of it</h3><div class="table-wrap"><table class="days"><thead><tr><th class="l">Day</th><th>${esc(m.sym)}</th><th>${esc(MK.index_name)}</th>` +
-    `<th>${m.groupName ? `Other ${esc(lower(m.groupName))}` : "Its industry"}</th><th class="l">What was reported</th></tr></thead><tbody>` +
+  return `<h3 class="mt">The days that did most of it, and what was reported</h3><table class="parts days"><thead><tr><th class="l">Day</th><th>${esc(m.sym)}</th><th>${esc(MK.index_name)}</th>` +
+    `<th>${m.groupName ? `Other ${esc(lower(m.groupName))}` : "Its industry"}</th></tr></thead><tbody>` +
     m.days.map((x) => {
       const own = reportedOn(d, m.sym, x).slice(0, 2), all = d.market_events?.[x.day];
       const said = [...own, ...(all && Math.abs(x.market || 0) >= 0.005 && Math.sign(x.market) === Math.sign(x.r) ? [all] : [])];
-      return `<tr><td class="l">${dayOf(x.day)}</td>${share(x.r)}${share(x.market)}${share(x.group)}<td class="l wrap">${said.length ? events(said, 3) : '<span class="muted">We saw no headline or filing that gives a reason.</span>'}</td></tr>`;
-    }).join("") + "</tbody></table></div>";
+      return `<tr class="day"><td class="l">${dayOf(x.day)}</td>${share(x.r)}${share(x.market)}${share(x.group)}</tr>` +
+        `<tr class="why"><td class="l" colspan="4">${said.length ? events(said, 3) : '<span class="muted">We saw no headline or filing that gives a reason.</span>'}</td></tr>`;
+    }).join("") + "</tbody></table>";
 }
 /* What the tested rule does with a stock that stands here. */
 function ruleText(r) {
@@ -609,9 +610,10 @@ $("own-form").addEventListener("submit", async (e) => {
     const line = (n, v, note = "") => `<tr><td class="l">${n}${note ? ` <span class="muted">${note}</span>` : ""}</td><td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td></tr>`;
     const told = new Set(m.days.flatMap((x) => reportedOn(d, sym, x).slice(0, 2)));
     const news = events(storiesOf(d, sym).filter((x) => x.when.slice(0, 10) >= m.from && !told.has(x)), 4);
-    $("own-out").innerHTML = ownText(m, rowOf(sym), sig).map((t) => `<p class="verdict">${t}</p>`).join("") +
+    const [why, ...next] = ownText(m, rowOf(sym), sig).map((t) => `<p class="verdict">${t}</p>`);
+    $("own-out").innerHTML = why +
       `<table class="parts"><tbody>${line("Market", m.market, esc(MK.index_name))}${line("Industry beyond the market", m.group, m.group == null ? "too few of its peers followed" : `${esc(m.groupName)}, ${m.peers} others`)}` +
-      `${line("The stock itself", m.own, "including the difference between your price and that day's close")}${line(`Your purchase at ${fmt(m.price)}, now ${fmt(m.last)}`, m.total)}</tbody></table>` + daysTable(d, m) +
+      `${line("The stock itself", m.own, "including the difference between your price and that day's close")}${line(`Your purchase at ${fmt(m.price)}, now ${fmt(m.last)}`, m.total)}</tbody></table>` + daysTable(d, m) + (next.length ? `<h3 class="mt">What now</h3>${next.join("")}` : "") +
       (news ? `<h3 class="mt">${told.size ? "Other news" : "News"} and filings since then</h3>${news}` : "");
   } catch (err) { $("own-out").innerHTML = `<p class="muted">Prices could not be loaded: ${esc(err.message)}</p>`; }
 });

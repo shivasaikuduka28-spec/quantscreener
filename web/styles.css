@@ -188,5 +188,8 @@ td.cmp .muted { font-size: 11px; }
 /* follow-up: what each part of a move was */
 .verdict { font-size: 15px; margin: 4px 0 10px; max-width: 75ch; }
 .parts { max-width: 640px; }
-.parts td, .parts th { border-bottom: 1px solid var(--grid); }
+.parts td, .parts th { border-bottom: 1px solid var(--grid); white-space: normal; }
+.parts td:not(.l) { white-space: nowrap; }
 .parts tr:last-child td { font-weight: 600; }
+.days tr.day td { border-bottom: 0; font-weight: 600; }
+.days tr.why td { padding-top: 0; font-weight: 400; }

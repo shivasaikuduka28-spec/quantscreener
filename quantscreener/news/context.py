@@ -244,7 +244,7 @@ class Context:
         says: dict[tuple, int] = {}  # good or bad news, by headline
         for s, fs in (self.filings().get("items") or {}).items():
             if s in want:
-                got[s] += [{"when": f["time"], "kind": "filing", "title": f"{f['subject']}: {f['text']}" if f["text"] else f["subject"], "link": f.get("link"), "source": "NSE filing"}
+                got[s] += [{"when": f["time"], "kind": "filing", "title": f"{f['subject']}: {f['text']}" if f["text"] and same(f["text"]) != same(f["subject"]) else f["subject"], "link": f.get("link"), "source": "NSE filing"}
                            for f in fs if f["time"] >= oldest]
         by_group: dict[str, list[dict]] = {}
         for it in self.recent():

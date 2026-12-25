@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     alert_news_sentiment: float = 0.6        # |sentiment| of a high-impact headline
     alert_cooldown_minutes: int = 120
     alert_morning_brief: bool = True         # one summary push per market, in the hour before the open
+    # An options idea is pushed only while the desk's backtest shows an edge: a
+    # t-statistic of at least this. 0 = push every idea, proven or not.
+    alert_options_min_t: float = 2.0
 
     # --- Data sources -------------------------------------------------------
     # Yahoo Finance throttle (requests per second, shared by every thread).
@@ -127,9 +130,9 @@ class Settings(BaseSettings):
     # The files start in July 2024; the first run downloads ~1-2 MB per day
     # from nsearchives.nseindia.com.
     options_backtest_days: int = 750
-    # The desk paper-trades only expiries 1..N sessions away: you trade 1-2
-    # days ahead, and positions held longer earned less than half as much on
-    # the money at risk (README, "Validated on real data"). 0 = any expiry.
+    # The desk paper-trades only expiries 1..N sessions away, because you trade
+    # 1-2 days ahead. Longer ones did neither better nor worse in the backtest
+    # (README, "Validated on real data"). 0 = any expiry.
     options_max_sessions: int = 2
 
     # --- Storage ------------------------------------------------------------

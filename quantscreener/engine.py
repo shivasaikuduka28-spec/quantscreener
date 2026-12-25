@@ -334,7 +334,7 @@ class MarketDesk:
         from .equity import ranking as rk
         ev = rk.evidence() if self.book else {}
         live = (self.state.get("portfolio") or self.book.report((self.screener.last or {}).get("rows"), self.cal.now())) if self.book else {}
-        return {"market": self.m.id, "rated": self.book is not None, **live, "tested": {k: ev.get(k) for k in ("from", "to", "companies", "book", "certainty", "how_many", "largest")} if ev else None}
+        return {"market": self.m.id, "rated": self.book is not None, **live, "tested": {k: ev.get(k) for k in ("from", "to", "companies", "cost_pct", "book", "tax", "certainty", "how_many", "largest")} if ev else None}
 
     def evidence(self) -> dict:
         """The study behind the labels (India), as published with the app; for a

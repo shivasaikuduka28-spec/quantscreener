@@ -1,2 +1,3 @@
-# what the model portfolio leaves after tax
-tax.py
+# dress rehearsal of the new version on the hosted app's saved state: today with the backtests, Monday before the open,
+# Monday in the session
+rehearse.py now=backtests 2026-12-28T0820 2026-12-28T1040

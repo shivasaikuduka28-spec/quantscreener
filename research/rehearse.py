@@ -7,7 +7,9 @@ channel and no AI key is set, so nothing is sent or charged. Prints what the pag
 would say and whatever went wrong, then the page's data files (tar.xz in base64),
 so that the site can be opened and looked at somewhere else.
 
-    python research/rehearse.py now 2026-12-28T0820 2026-12-28T1040   (Indian time)
+    python research/rehearse.py now=backtests 2026-12-28T0820 2026-12-28T1040   (Indian time)
+
+"=backtests" reruns the backtests in that refresh, as the first one of the evening does.
 """
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / ".github" / "scripts"))
+from site_summary import lines as site_summary  # noqa: E402
 OUT = ROOT / "run" / "rehearsal"
 BLOB = 540_000  # characters of base64 the report has room for
 seen_alert = 0
@@ -43,17 +47,19 @@ def num(x, d=1) -> str:
 
 
 def refresh(when: str) -> Path:
+    when, _, extra = when.partition("=")
     site = OUT / re.sub(r"[^0-9A-Za-z]", "-", when)
     env = {**os.environ, "NSE_HISTORY_DIR": os.environ.get("HISTORY_DIR", ""), "NTFY_TOPIC": "", "TELEGRAM_BOT_TOKEN": "", "WEBHOOK_URL": ""}
     if when != "now":
         env["QS_FAKE_NOW"] = when
     t = time.time()
-    r = subprocess.run([sys.executable, "-m", "quantscreener", "snapshot", str(site)], cwd=ROOT, env=env, capture_output=True, text=True)
-    print(f"\n## Refresh at {when}: exit {r.returncode}, {time.time() - t:.0f} s\n\n```\n{r.stdout.strip()[-1500:]}\n```")
+    r = subprocess.run([sys.executable, "-m", "quantscreener", "snapshot", str(site)] + ["--backtests"] * (extra == "backtests"), cwd=ROOT, env=env, capture_output=True, text=True)
+    print(f"\n## Refresh at {when}{' with ' + extra if extra else ''}: exit {r.returncode}, {time.time() - t:.0f} s\n\n```\n{r.stdout.strip()[-1500:]}\n```")
     bad = [x for x in r.stderr.splitlines() if re.search(r"warning|error|traceback|exception|failed", x, re.I)]
     print(f"\n{len(bad)} log lines with a warning or an error" + (":\n```\n" + "\n".join(cut(x, 260) for x in bad[:25]) + "\n```" if bad else "."))
     if r.returncode:
         print("```\n" + r.stderr[-3000:] + "\n```")
+    print("\nWhat the deploy job would say about it:\n```\n" + "\n".join(site_summary(site)) + "\n```")
     return site
 
 

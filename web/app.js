@@ -230,11 +230,13 @@ function renderOptions(o) {
     (dk.shut ? " The market is shut, so these are the last closing prices; the options open at new ones." : "") +
     (dk.max_sessions ? (dk.active ? ` The paper desk trades this expiry (${dk.sessions_to_expiry} session${dk.sessions_to_expiry === 1 ? "" : "s"} away).`
     : ` The paper desk is waiting: it trades only expiries 1-${dk.max_sessions} sessions away (this one: ${dk.sessions_to_expiry}).`) : "") +
-    (bt.trades ? ` In the backtest on real NSE prices (${bt.trades} trades, ${bt.start} to ${bt.end}) the desk made ${inr(bt.avg_realised)} a trade vs ${inr(bt.avg_expected)} expected,` +
-      ` ${pct(bt.return_on_risk == null ? null : 100 * bt.return_on_risk, 1)} on risk, t ${tnum(bt.t_stat)}${bt.t_stat != null && Math.abs(bt.t_stat) < 2 ? " (below 2: could be luck)" : ""}.` : "") +
     ((dk.events || []).length ? ` Before expiry: ${dk.events.map((e) => `${e.name} (${e.when} ${MK.tz_label})`).join("; ")}. Option prices include these events; the forecast's range does not.` : "");
-  $("opt-sub").textContent = `${o.vol_view}.${o.range90 ? ` Our 90% range at expiry: ${fmt(o.range90[0], 0)}–${fmt(o.range90[1], 0)}.` : ""} Lot size ${o.lot_size}.${deskNote} ` +
-    `Support (put OI): ${s.support.map((x) => fmt(x.strike, 0)).join(", ")} · Resistance (call OI): ${s.resistance.map((x) => fmt(x.strike, 0)).join(", ")}.`;
+  const proven = bt.t_stat >= 2, month = (d) => dayOf(d, { month: "long", year: "numeric" });
+  const verdict = `<span style="display:block;margin-bottom:6px">` + (!bt.trades ? "<b>No proven edge.</b> How this ranking did on NSE's real closing prices is worked out once a day and shown here. " : `<b>${proven ? "It made money on real prices." : "No proven edge."}</b> On NSE's closing prices from ${month(bt.start)} to ${month(bt.end)}, taking the top of this list ${dk.max_sessions ? `1-${dk.max_sessions} sessions before expiry ` : ""}made ` +
+    `${inr(bt.avg_realised)} a trade against ${inr(bt.avg_expected)} expected, ${pct(bt.return_on_risk == null ? null : 100 * bt.return_on_risk, 1)} on the money at risk (${bt.trades} trades, t ${tnum(bt.t_stat)}${proven ? "" : ": could be luck"}). `) +
+    (proven ? "" : "Use it to see whether options are dear or cheap, not as a reason to trade.") + "</span>";
+  $("opt-sub").innerHTML = verdict + esc(`${o.vol_view}.${o.range90 ? ` Our 90% range at expiry: ${fmt(o.range90[0], 0)}–${fmt(o.range90[1], 0)}.` : ""} Lot size ${o.lot_size}.${deskNote} ` +
+    `Support (put OI): ${s.support.map((x) => fmt(x.strike, 0)).join(", ")} · Resistance (call OI): ${s.resistance.map((x) => fmt(x.strike, 0)).join(", ")}.`);
   $("tbl-strats").innerHTML = `<thead><tr><th>Strategy</th><th class="l">View</th><th class="l">Legs</th><th>Net premium / lot</th><th>Expected P&amp;L / lot</th>
     <th>P(profit)</th><th>Max loss / lot</th><th>Max profit / lot</th><th>EV / risk</th><th class="l">Breakevens</th></tr></thead><tbody>` +
     o.strategies.map((x) => `<tr><td>${esc(x.name)}</td><td class="l muted">${esc(x.view)}</td>
@@ -395,13 +397,14 @@ function renderPortfolio(p) {
   if (B.curve) renderTested(T, B);
 }
 function renderTested(T, B) {
-  const n5 = B.others["Nifty 500"], late = T.certainty?.["2024-26"]?.nifty_500 || {}, per = B.periods?.book || {}, per5 = B.periods?.["Nifty 500"] || {}, y25 = B.years.find((y) => y.year === 2025), G = B.largest_only || {};
+  const n5 = B.others["Nifty 500"], X = T.tax?.["2016-26"], late = T.certainty?.["2024-26"]?.nifty_500 || {}, per = B.periods?.book || {}, per5 = B.periods?.["Nifty 500"] || {}, y25 = B.years.find((y) => y.year === 2025), G = B.largest_only || {};
   const three = (o) => ["2016-19", "2020-23", "2024-26"].map((k) => fmt(o[k]?.a_year_pct, 0)).join(", ");
   $("pf-test-sub").innerHTML = `${fmt(T.companies, 0)} companies from NSE's own files, those that later collapsed or were delisted included, after ${fmt(T.cost_pct ?? 0.25, 2)}% costs a round trip: <b>${fmt(B.a_year_pct, 1)}% a year against ${fmt(n5.a_year_pct, 1)}% for the Nifty 500</b> with dividends. ` +
     `<b>Expect less than that.</b> Much of it came from 2020–23, when small and mid caps soared: in 2016–19, 2020–23 and 2024–26 the rule made ${three(per)}% a year and the index ${three(per5)}%. ` +
     `It once fell ${fmt(Math.abs(B.worst_fall_pct), 0)}%, and in 2025 it lost ${fmt(Math.abs(y25?.book), 1)}% while the index gained ${fmt(y25?.["Nifty 500"], 1)}%. ` +
     `In 2024–26, the years kept aside to confirm it, it stayed ahead, but over so short a time that could still be luck (t ${fmt(late.t, 1)}; 2 or more would be convincing). ` +
-    `Limited to the 100 most traded companies, the big banks, Reliance and TCS among them, it made ${three(G)}%: about what the index made.`;
+    `Limited to the 100 most traded companies, the big banks, Reliance and TCS among them, it made ${three(G)}%: about what the index made.` +
+    (X ? ` <b>All of this is before tax.</b> India takes 20% of the gain on shares sold within a year, as most of these are, and 12.5% on later sales. After tax the rule kept ${fmt(X.after, 1)}% a year, an index fund held to the end ${fmt(X.nifty_500_after, 1)}%.` : "");
   if (!pfChart) {
     const c = LC.createChart($("chart-pf"), { autoSize: true, layout: { background: { type: "solid", color: C.surface }, textColor: C.text }, grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
       rightPriceScale: { borderColor: C.axis, mode: LC.PriceScaleMode.Logarithmic }, timeScale: { borderColor: C.axis }, crosshair: { mode: LC.CrosshairMode.Magnet }, localization: { priceFormatter: (v) => fmt(v, 0) } });

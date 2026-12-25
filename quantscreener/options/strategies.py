@@ -120,9 +120,9 @@ def rank_strategies(chain: dict, expiry_quantiles: dict[float, float], lot_size:
             "pnl_p05": float(np.quantile(pay, 0.05)), "pnl_p95": float(np.quantile(pay, 0.95)),
         })
     out.sort(key=lambda r: (r["ev_to_risk"] if r["ev_to_risk"] is not None else -9), reverse=True)
-    vol_view = "forecast range NARROWER than implied: premium selling favoured" if model_sd < implied_sd * 0.9 else \
-        "forecast range WIDER than implied: premium buying favoured" if model_sd > implied_sd * 1.1 else \
-        "forecast range in line with implied volatility"
+    vol_view = "By our range options are dear: they price in more movement than we expect" if model_sd < implied_sd * 0.9 else \
+        "By our range options are cheap: they price in less movement than we expect" if model_sd > implied_sd * 1.1 else \
+        "Options price in about as much movement as we expect"
     return {"summary": summary, "model_sd_points": model_sd, "implied_sd_points": implied_sd,
             "vol_view": vol_view, "range90": [float(x) for x in np.quantile(s_t, (.05, .95))], "strategies": out,
             "lot_size": lot_size}

@@ -163,11 +163,12 @@ def _desk_context(desk: dict, cur: str = "₹") -> str:
 
 def options_alerts(opt: dict | None, s, m=None) -> list[tuple]:
     """Nifty options (India only): the desk's top idea, only for the expiries it
-    trades (1-2 sessions out by default)."""
+    trades (1-2 sessions out by default) and only while its backtest shows an
+    edge: an idea on the phone reads as advice."""
     if not opt or not opt.get("strategies"):
         return []
     desk = opt.get("desk") or {}
-    if not desk.get("active", True):
+    if not desk.get("active", True) or s.alert_options_min_t > 0 and ((desk.get("backtest") or {}).get("t_stat") or 0) < s.alert_options_min_t:
         return []
     best = opt["strategies"][0]
     if best["expected_pnl_per_lot"] > 0 and best["prob_profit"] >= 0.6 and (best["ev_to_risk"] or 0) >= 0.1:
@@ -252,7 +253,7 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
             worth = f"EV {_whole(b['expected_pnl_per_lot'])}/lot, POP {100 * b['prob_profit']:.0f}%"
             lines.append((f"Options, expiry {exp} ({away}): at the last closing prices {b['name']} comes first ({worth}). "
                           "They open at new prices: the desk decides on those." if desk.get("shut") else
-                          f"Options, expiry {exp} ({away}): top pick {b['name']}, {worth}.") + (" " + ctx if ctx else ""))
+                          f"Options, expiry {exp} ({away}): on paper {b['name']} comes first, {worth}.") + (" " + ctx if ctx else ""))
         else:
             lines.append(f"Options: the desk waits (expiry {exp} is {away}; it trades expiries "
                          f"1-{desk.get('max_sessions')} sessions away).")

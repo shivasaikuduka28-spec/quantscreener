@@ -108,6 +108,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -m quantscreener snapshot site ${{ steps.bt.outputs.run == 'true' && '--backtests' || '' }}
+      - name: What was just published
+        continue-on-error: true
+        run: python .github/scripts/site_summary.py site
 
       - name: Save the database and price cache
         if: always()

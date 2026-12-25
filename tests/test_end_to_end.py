@@ -121,7 +121,7 @@ def test_news_alerts_status(client):
 def test_portfolio_and_evidence(client):
     p = client.get("/api/portfolio").json()
     o = p["orders"]
-    assert p["rated"] and 0 < len(o["buy"]) <= 20 and o["for"] > o["week"] and p["tested"]["book"]["a_year_pct"] > 0
+    assert p["rated"] and 0 < len(o["buy"]) <= 20 and o["for"] > o["week"] and p["tested"]["book"]["a_year_pct"] > p["tested"]["tax"]["2016-26"]["after"] > 0
     assert max(Counter(x["group"] for x in o["buy"]).values()) <= 3
     assert {x["symbol"] for x in o["buy"]} <= {r["symbol"] for r in client.get("/api/screener").json()["rows"]}
     us = client.get("/api/portfolio?market=US").json()

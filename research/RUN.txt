@@ -1,3 +1,2 @@
-# the options desk with and without a view on direction; stock orders at the open or the close
-desk.py
-timing.py
+# what the close is on NSE since the closing auction, and where expiring options settle
+close.py

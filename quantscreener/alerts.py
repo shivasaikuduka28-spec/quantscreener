@@ -201,8 +201,10 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
     r = rows[0]  # the next close: today's before and during the session
     day = date.fromisoformat(r["date"])
     today = day == now.date()
+    # before the open part of the move is a gap that will be in the opening price
+    since = "" if today and cal.is_open(now) else " from the last close, opening gap included"
     lines = [f"Close: median {r['median']:,.0f} ({_pct(r['median_change_pct'], 2)}), 90% range "
-             f"{r['low90']:,.0f}-{r['high90']:,.0f}. P(up) {100 * r['p_up']:.0f}%."]
+             f"{r['low90']:,.0f}-{r['high90']:,.0f}. P(up) {100 * r['p_up']:.0f}%{since}."]
     cues = state.get("cues") or []
     # overseas markets, rates, currencies and commodities: what moved while this market was shut
     overseas = [c for c in cues if c.get("name") in m.global_cues and c.get("change_pct") is not None]
@@ -235,9 +237,10 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
         if desk.get("active"):
             b = opt["strategies"][0]
             ctx = _desk_context(desk)
-            lines.append(f"Options, expiry {exp} ({away}): top pick {b['name']}, "
-                         f"EV {_whole(b['expected_pnl_per_lot'])}/lot, POP {100 * b['prob_profit']:.0f}%." +
-                         (" " + ctx if ctx else ""))
+            worth = f"EV {_whole(b['expected_pnl_per_lot'])}/lot, POP {100 * b['prob_profit']:.0f}%"
+            lines.append((f"Options, expiry {exp} ({away}): at the last closing prices, and with no view on direction, {b['name']} comes first ({worth}). "
+                          "They open at new prices: the desk decides on those." if desk.get("shut") else
+                          f"Options, expiry {exp} ({away}): top pick {b['name']}, {worth}.") + (" " + ctx if ctx else ""))
         else:
             lines.append(f"Options: the desk waits (expiry {exp} is {away}; it trades expiries "
                          f"1-{desk.get('max_sessions')} sessions away).")

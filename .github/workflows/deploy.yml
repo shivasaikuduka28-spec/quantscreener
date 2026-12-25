@@ -1,8 +1,8 @@
 # The hosted QuantScreener: a refresh runs every 10 minutes (started by
 # ticker.yml, which every refresh restarts if it has stopped) while the NSE or NYSE is open (and in the hour before each opens), sends the alerts
 # that are due (the morning brief included) to the channels set as repository
-# secrets, and publishes the dashboard on GitHub Pages. The backtests rerun
-# once a day after the NSE close. The database (track record, paper trades,
+# secrets, and publishes the dashboard on GitHub Pages. The first refresh after
+# the NSE close reruns the backtests (scripts/backtests_due.py). The database (track record, paper trades,
 # alert history) and the price cache carry over between runs in the Actions
 # cache.
 #
@@ -18,12 +18,12 @@ on:
     # schedule is best effort and fired only 1-3 times a day. This hourly
     # entry is a fallback in case the ticker stops.
     - cron: "23 2-10,13-21 * * 1-5"
-    - cron: "45 11 * * 1-5"       # 17:15 IST, after NSE's files are out: daily backtests
+    - cron: "45 11 * * 1-5"       # 17:15 IST, between the two markets' hours
     - cron: "17 6 * * 0,6"        # weekends: keep the site and the cache alive
   workflow_dispatch:
     inputs:
       backtests:
-        description: "Rerun the backtests too (takes 15-30 minutes)"
+        description: "Rerun the backtests too (a few minutes more)"
         type: boolean
         default: false
 
@@ -93,8 +93,8 @@ jobs:
       - name: Decide whether to rerun the backtests
         id: bt
         run: |
-          if [ "${{ github.event.schedule }}" = "45 11 * * 1-5" ] || [ "${{ inputs.backtests }}" = "true" ] \
-             || [ ! -f run/quantscreener.db ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          if [ "${{ inputs.backtests }}" = "true" ]; then run=true; else run=$(python .github/scripts/backtests_due.py run/quantscreener.db || echo true); fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
 
       - name: Restore NSE's option files
         if: steps.bt.outputs.run == 'true'

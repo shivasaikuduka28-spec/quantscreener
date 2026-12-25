@@ -225,7 +225,8 @@ function renderOptions(o) {
     t("Expected move to expiry", `±${fmt(o.implied_sd_points, 0)}`, `Implied (ATM IV ${pp(s.atm_iv)}) vs model ±${fmt(o.model_sd_points, 0)}`);
   const dk = o.desk || {};
   const bt = dk.backtest || {};
-  const deskNote = (dk.max_sessions ? (dk.active ? ` The paper desk trades this expiry (${dk.sessions_to_expiry} session${dk.sessions_to_expiry === 1 ? "" : "s"} away).`
+  const deskNote = (dk.shut ? " The market is shut, so these are the last closing prices. The options open at new ones that have the overnight moves in them, so until then this ranking leaves out the forecast's direction and compares only the width of its range." : "") +
+    (dk.max_sessions ? (dk.active ? ` The paper desk trades this expiry (${dk.sessions_to_expiry} session${dk.sessions_to_expiry === 1 ? "" : "s"} away).`
     : ` The paper desk is waiting: it trades only expiries 1-${dk.max_sessions} sessions away (this one: ${dk.sessions_to_expiry}).`) : "") +
     (bt.trades ? ` In the backtest on real NSE prices (${bt.trades} trades, ${bt.start} to ${bt.end}) the desk made ${inr(bt.avg_realised)} a trade vs ${inr(bt.avg_expected)} expected,` +
       ` ${pct(bt.return_on_risk == null ? null : 100 * bt.return_on_risk, 1)} on risk, t ${tnum(bt.t_stat)}${bt.t_stat != null && Math.abs(bt.t_stat) < 2 ? " (below 2: could be luck)" : ""}.` : "") +

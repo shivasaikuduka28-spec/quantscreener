@@ -375,13 +375,18 @@ class MarketDesk:
         base = fc.get("spot") or chain["spot"]
         carry = math.exp(self.s.risk_free_rate * t_years)
         q = {k: v * chain["spot"] / base * carry for k, v in q.items()}
-        res = rank_strategies(chain, q, self.s.nifty_lot_size, t_years)
+        # While the market is shut the premiums are the last close's, but the forecast has seen
+        # overseas markets since. The gap it expects will be in the opening prices as well, so a
+        # view on direction can't be bought at these: only the width of the range is compared.
+        shut, fwd = not self.cal.is_open(now), chain["spot"] * carry
+        res = rank_strategies(chain, {k: v * fwd / q[0.5] for k, v in q.items()} if shut else q, self.s.nifty_lot_size, t_years)
+        res["forecast_median"] = q[0.5]
         res["expiry_forecast"] = {"date": exp.isoformat(), **{f"q{int(k*100):02d}": v for k, v in q.items()}}
         # the paper desk only trades expiries 1..N sessions out (0DTE and far
         # expiries are outside what its forecast and backtest cover)
         max_s = self.s.options_max_sessions or 99
         res["desk"] = {"sessions_to_expiry": sessions, "max_sessions": self.s.options_max_sessions,
-                       "active": 1 <= sessions <= max_s,
+                       "active": 1 <= sessions <= max_s, "shut": shut,
                        # option prices include these events; the forecast's range does not
                        "events": [events.describe(e, self.cal.tz)
                                   for e in events.events_between(now, self.cal.session_close(exp), self.m.id)]}

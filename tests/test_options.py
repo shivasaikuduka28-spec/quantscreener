@@ -81,3 +81,31 @@ def test_sampling_respects_quantiles():
 def test_payoff_long_call():
     pay = _legs_payoff([("C", 100, 1, 5.0)], np.array([90.0, 100.0, 110.0]))
     assert list(pay) == [-5.0, -5.0, 5.0]
+
+
+def test_a_gap_that_is_still_to_come_is_no_reason_to_buy_at_last_night_s_prices(tmp_path, monkeypatch):
+    """25 December 2026: with the market shut the desk showed a long call worth ₹1,604 a lot, nearly all
+    of it the rise it expected at the next open, when the calls would open dearer too."""
+    from datetime import datetime, timedelta
+
+    from quantscreener.config import Settings
+    from quantscreener.data.base import IST
+    from quantscreener.engine import Engine
+    eng = Engine(settings=Settings(_env_file=None, synthetic=True, db_path=str(tmp_path / "o.db"), cache_dir=str(tmp_path)), markets="IN")
+    d = eng.desks["IN"]
+    chain = d.p.option_chain("NIFTY")
+    exp, spot = datetime.strptime(chain["expiry"], "%d-%b-%Y").date(), chain["spot"]
+    now = datetime.combine(d.cal.previous_trading_day(exp), datetime.min.time(), IST) + timedelta(hours=11)
+    monkeypatch.setattr(d.p, "option_chain", lambda s: chain)
+    monkeypatch.setattr(d.cal, "now", lambda: now)
+
+    def desk(up, is_open):
+        monkeypatch.setattr(d.cal, "is_open", lambda ts=None: is_open)
+        w = {"q05": -.02, "q25": -.007, "q50": 0, "q75": .007, "q95": .02}
+        r = d._options({"spot": spot, "daily": {"skill": {}, "path": [{"date": exp.isoformat(), **{k: spot * (1 + up + x) for k, x in w.items()}}]}})
+        return r, {x["name"]: x["expected_pnl_per_lot"] for x in r["strategies"]}
+    (up_shut, a), (flat_shut, b), (up_open, c) = desk(.004, False), desk(0, False), desk(.004, True)
+    call = next(n for n in a if n.startswith("Long call"))
+    assert a[call] == pytest.approx(b[call], abs=60) and c[call] > a[call] + 1000  # shut: the view on direction is worth nothing; open: it counts
+    assert up_shut["desk"]["shut"] and not up_open["desk"]["shut"]
+    assert up_shut["forecast_median"] == pytest.approx(up_open["forecast_median"], rel=1e-3) and up_shut["forecast_median"] > flat_shut["forecast_median"]  # still shown

@@ -39,6 +39,8 @@ def build(eng, out: str | Path, backtests: bool = False, stocks: int = 12, log_=
     out = Path(out)
     t0 = time.time()
     summary = {"markets": {}, "files": 0}
+    if backtests:
+        eng.store.put("backtests_tried", datetime.now(timezone.utc).isoformat())  # read by .github/scripts/backtests_due.py
     for mid, d in eng.desks.items():
         t = time.time()
         try:

@@ -29,7 +29,7 @@ RAIL = {"IRFC", "RVNL", "IRCON", "RITES", "IRCTC", "RAILTEL", "TITAGARH", "TEXRA
 _S = r"(?: stocks| sector| index| companies| firms| majors| makers| exporters| players)"
 # (what the group is called, headlines about it, members by symbol or by NSE's industry name)
 GROUPS_IN = (
-    ("PSU banks", r"\bpsu[- ]banks?\b|\bpublic[- ]sector (?:banks?|lenders?)\b|\bstate[- ](?:run|owned) (?:banks?|lenders?)\b|\bpsbs\b", PSU_BANKS),
+    ("PSU banks", r"\bpsu[- ]banks?\b|\bpublic[- ]sector (?:banks?|lenders?)\b|\bstate[- ](?:run|owned) (?:banks?|lenders?)\b|\bpsb(?:s| shares| stocks)\b", PSU_BANKS),
     ("private banks", r"\bprivate(?:[- ]sector)? (?:banks?|lenders?)\b", PRIVATE_BANKS | SMALL_FINANCE),
     ("banks", r"\bbanking (?:stocks|shares|sector|index)\b|\bbank stocks\b|\bbank nifty\b|\bnifty bank\b", PSU_BANKS | PRIVATE_BANKS | SMALL_FINANCE),
     ("IT companies", r"\bnifty it\b|\bit(?: shares|" + _S[3:] + r"\b(?! return)|\b(?:software|tech)(?: exporters| services)\b", r"^it$|information technology"),
@@ -67,11 +67,11 @@ ECONOMY = re.compile(r"\b(?:ipo|pay commission|gdp|rupee|inflation|repo|economy|
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
 ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
 # a sector's fall is a warning only when the headline says what caused it: the price already tells the rest
-CAUSE = re.compile(r"\b(?:after|as|amid|following|over(?! (?:\d|₹|rs\b))|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
+CAUSE = re.compile(r"\b(?:after|as|amid|following|over(?! (?:\d|₹|rs\b|(?:an?|one|two|three|four|five|six|half|the (?:last|past)) (?:\w+ )?(?:sessions?|days?|weeks?|months?|years?|decades?)\b))|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
 SAID = re.compile(r"\b(?:after|as|amid|despite)\b", re.I)  # what happened comes before it, why after
 # "pension liabilities hit PSU bank stocks", "a proposed bill lifts lenders": the cause comes first
 _PRICES = r"\b[^,;:|]{0,40}?\b(?:stocks?|shares?|banks?|lenders?|index|markets?)\b"
-HITS = re.compile(r"\b(?:hits?|drags?|dents?|weighs? on|spooks?|pressures?|batters?|hammers?|rattles?)" + _PRICES, re.I)
+HITS = re.compile(r"\b(?:hits?(?! (?:an? |its |new |fresh |yet |another )*(?:record|all-time|life-?time|multi|upper|lower|day|high|low|[\d₹]|rs\b))|drags?|dents?|weighs? on|spooks?|pressures?|batters?|hammers?|rattles?)" + _PRICES, re.I)
 LIFTS = re.compile(r"\b(?:lifts?|boosts?|cheers?|buoys?|props? up)" + _PRICES, re.I)
 # reports on the whole market; "Nifty Bank" and the like are about a sector
 OPENING = re.compile(r"\bopen(?:s|ed|ing)?\b|\b(?:early|morning|opening) (?:trade|deals|session)\b|\bintraday\b", re.I)  # half a day's story
@@ -81,6 +81,7 @@ MARKET = {"IN": re.compile(r"\bsensex\b|\bnifty(?: 50)?\b(?! ?(?:psu|bank|privat
 TIPS = re.compile(r"\b(?:predictions?|outlook|support|resistance|strategy|buy or sell|to watch|check (?:key|support|levels?))\b", re.I)
 GUESS = re.compile(TIPS.pattern + r"|\?|\bgift nifty\b|\bfutures\b|\b(?:(?<!than )expected|likely|may|might|could|should|will|tomorrow|next week|check|(?:weak|strong|flat|muted|firm|soft|positive|negative|cautious) (?:start|opening))\b", re.I)
 WHY = re.compile(CAUSE.pattern + r"|\bahead of\b", re.I)
+OVER = re.compile(r"\b(?<!why )(?:is|are|can|could|will|should)\b[^?;|]*\b(?:rall|surg|jump|gain|ris|soar)\w*[^?;|]*\?", re.I)  # "is the rally over?" is no good news
 ASKS = re.compile(r"\bwhy\b|\bwhat(?:'s|’s| is| has)? (?:driving|behind|fuel\w+|spook\w+|trigger\w+|sparked|led to)\b|\bhere(?:'s|’s) why\b|\breasons?\b|\bexplained\b|\bdecoded\b", re.I)  # the article says why
 # another country's: "US bank stocks", a stock exchange's index
 _THERE = r"(?:u\.?s\.?|american|european?|uk|british|swiss|german|chinese|china(?:'s|’s)|japan(?:ese|'s|’s)|(?:south )?korean?|asian|australian?|canadian|ghana(?:ian)?|nigerian?|kenyan?|pakistani?|bangladeshi?|sri lankan?|vietnam(?:ese)?|wall street(?:'s|’s)?)"
@@ -103,6 +104,13 @@ ELSEWHERE = re.compile(r"\badrs?\b|\bnyse\b|\bnasdaq\b|\bwall street\b|\bovernig
 EVENT = re.compile(r"\b(?:stake|(?:block|bulk) deals?|qip|offer for sale|ofs|rights issue|fund ?rais\w+|(?:de)?mergers?|acqui\w+|takeover|buyback|(?:wins?|bags?|secures?|large|new|mega) (?:\w+ ){0,3}?(?:orders?|contracts?|deals?)|"
                    r"bagg?ing|results?|earnings|profit|margins?|nim|guidance|(?:price|profit|growth) targets?|target prices?|downgrad\w+|upgrad\w+|penalt(?:y|ies)|fine[ds]?|sebi|cbi|enforcement directorate|(?:tax|gst|legal|show[- ]cause) (?:notice|demand)|"
                    r"court|verdict|msci|ftse|index (?:inclusion|exclusion|rejig)|lock-in|resign\w*|steps? down|quits|new (?:ceo|cfo|md)|terminat\w+|clawback|usfda|form 483|tariffs?|outages?|cyber\w*|unauthori[sz]ed|hack(?:s|ed|ers?|ing)?|(?:data|security) breach|strike|recall\w*|ex-dividend|bonus issue|stock split)\b", re.I)
+# "as Coforge and Infosys lead the selloff", "after a record rally", "on NSE": prices and nothing behind them, unless the same words name something else
+PRICES = re.compile(r"\b(?:leads?|led|leading|drags?|dragged|sell-?offs?|(?:declin|tumbl|plung|slump|crash|weaken|surg|soar|jump|rall|rebound|recover|climb|zoom|fall|drop|slip|shed|sink|tank|gain|touch|consolidat)\w*|fell|slides?|slid(?:ing)?|"
+                    r"los(?:e|es|ing|t)|ris(?:e|es|ing)|rose|highs?|lows?|volumes?|streak|stocks?|shares?|sector|index|indices|markets?|nifty|sensex|nse|bse|bourses|d-street|dalal street|buying|selling|"
+                    r"(?:\d+|two|three|four|five|six|several)[- ](?:sessions?|days?|weeks?|months?|years?))\b", re.I)
+WHAT = re.compile(DRIVER.pattern + "|" + EVENT.pattern + r"|\b(?:demand|sales|exports?|imports?|spending|growth|deposits?|liabilit\w+|costs?|npas?|bad loans|provision\w*|drought|monsoon|rules?|norms?|ban|tax|dut(?:y|ies)|rulings?|orders?|laws?|"
+                  r"bill|polic(?:y|ies)|probes?|frauds?|fears?|worries|concerns?|hopes?|jitters|reports?|packages?|waivers?|curbs?|deals?|(?<!share )(?<!stock )prices?|"
+                  r"projects?|plans?|approv\w+|nod|launch\w*|pacts?|partnerships?|tie-?ups?|invest(?:s|ments?)|funding|promoters?|change hands)\b", re.I)
 GOOD = re.compile(r"\bupgrad\w+|\b(?:hikes?|raises?|lifts?|ups|boosts?|increases?)\b[^,;:|]{0,45}?\btarget|\bturns? (?:bullish|positive)|\b(?:wins?|bags?|secures?)\b|\bprofit (?:rises|jumps|surges|soars|climbs|grows|doubles|zooms)|\bbeats?\b|\btargets?(?: price)?\b[^,;:|]{0,12}?\b(?:raised?|lift(?:ed)?|hiked?|boost(?:ed)?|increased?)\b", re.I)
 POOR = re.compile(r"\bdowngrad\w+|\b(?:cuts?|lowers?|trims?|slash(?:es)?|reduces?)\b[^,;:|]{0,45}?\btarget|\btargets?(?: price)?\b[^,;:|]{0,12}?\b(?:cut|lowered|trimmed|slashed|reduced)\b|\bturns? (?:bearish|negative|cautious)", re.I)
 # a date in the diary, not what came of it
@@ -178,6 +186,26 @@ def happened(title: str) -> bool:
     """Whether a headline reports an event that may move a stock: no date in the diary, no question."""
     t = PAPER.sub("", title)
     return bool(EVENT.search(t)) and "?" not in t and not DIARY.search(t)
+
+
+def says_why(title: str, sector: bool = False) -> bool:
+    """Whether a headline names what moved prices, and not just which shares moved with it. For a
+    sector's news the sector has to be what was hit: "metal stocks drag index" gives no reason."""
+    t = PAPER.sub("", title)
+    first = HITS.search(t) or LIFTS.search(t)
+    return bool(first and (not sector or about_groups(first.group()))) or caused(t)
+
+
+def caused(text: str) -> bool:
+    """Whether an "after", "as" or "on" in it is followed by more than prices (or by a few words cut short)."""
+    after = [x for x in re.split(r"[;:|?!—–]| - ", text) for x in WHY.split(x)[1:]]
+    return any(x.strip(" .,") and (WHAT.search(x) or not PRICES.search(x) and not re.fullmatch(r"\s*(?:\S+ ){0,3}\S*(?:\.\.\.|…)\s*", x)) for x in after)
+
+
+def struck(title: str) -> int:
+    """"Pension liabilities hit PSU bank stocks", "a proposed bill lifts lenders": -1 or 1 for the sector it happened to."""
+    t = PAPER.sub("", title)
+    return sum(way for w, way in ((HITS, -1), (LIFTS, 1)) if (m := w.search(t)) and about_groups(m.group()))
 
 
 def own_news(title: str, financial: bool = False) -> bool:
@@ -277,9 +305,11 @@ class Context:
             if it["published"] < since:
                 break
             if it["groups"]:
-                sign = tone(it, group=True) if len(it["groups"]) == 1 else 0  # "IT falls, banks rally" says nothing clear about either
-                if sign < 0 and (WRAP.search(it["title"]) or not CAUSE.search(it["title"])):
+                sign = tone(it, group=True) or struck(it["title"]) if len(it["groups"]) == 1 else 0  # "IT falls, banks rally" says nothing clear about either
+                if sign < 0 and (WRAP.search(it["title"]) or not says_why(it["title"], sector=True)):
                     continue  # a market report, or a fall without a reason
+                if sign > 0 and (PERIOD.search(it["title"]) or OVER.search(it["title"])):
+                    continue
                 if sign:
                     sector.setdefault(it["groups"][0], (sign, it, it["groups"][0]))
                 continue
@@ -382,8 +412,7 @@ class Context:
         if WRAP.search(e["title"]):
             return 0
         t = PAPER.sub("", e["title"])
-        cause = CAUSE.search(t) or HITS.search(t) or LIFTS.search(t)
-        return (2 if way else 0) + (2 if way and cause else 0) + bool(DRIVER.search(t)) + (e["kind"] == "news")
+        return (2 if way else 0) + (2 if way and says_why(e["title"], e["kind"] == "sector") else 0) + bool(DRIVER.search(t)) + (e["kind"] == "news")
 
     def why_market(self, it: dict, day: str, way: int) -> int | None:
         """How well a headline says why the whole market moved that way that day (7 is best), or None: 4 for

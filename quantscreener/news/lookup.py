@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import pandas as pd
 
-from .context import ASKS, EITHER_WAY, HITS, LIFTS, NEWS_DAYS, PERIOD, SAID, WHY, group_members, happened, moved, own_news, tone, view
+from .context import ASKS, EITHER_WAY, HITS, LIFTS, NEWS_DAYS, PERIOD, SAID, caused, group_members, happened, moved, own_news, tone, view
 from .names import PAPER, SHORT
 from .papers import generated, newsroom
 
@@ -54,7 +54,7 @@ def says_why(title: str, way: int) -> bool:
     if (HITS if way < 0 else LIFTS).search(title) or ASKS.search(title):
         return True
     m = EITHER_WAY[way < 0].search(title)
-    return bool(m and WHY.search(title, m.end()))
+    return bool(m and caused(title[m.end():]))
 
 
 class Lookup:

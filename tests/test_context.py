@@ -6,7 +6,7 @@ import pytest
 from quantscreener.config import Settings
 from quantscreener.data.base import IST
 from quantscreener.markets import get_markets
-from quantscreener.news.context import Context, about_groups, group_members, moved, own_news, tone
+from quantscreener.news.context import Context, about_groups, group_members, moved, own_news, says_why, tone
 from quantscreener.news.names import names_for
 from quantscreener.news.engine import impact_weight, lexicon_sentiment
 from quantscreener.storage import Store
@@ -72,6 +72,38 @@ def test_a_market_report_or_a_memory_is_no_warning(ctx):
     assert ctx.events(["HINDUNILVR"], who)["HINDUNILVR"]  # still shown as background to a move
     headline(ctx, "FMCG stocks slump 3% after GST is raised on packaged food", hours=1)
     assert set(ctx.bad_news(list(who), who)) == {"HINDUNILVR"}
+
+
+def test_a_sector_is_warned_about_a_cause_not_about_a_fall(ctx):
+    """24 December 2026: a price report kept 17 IT stocks off the picks; days before, two reports that said why PSU banks fell were ignored."""
+    who = {**SECTORS, "COFORGE": "Information Technology"}
+    ctx.m.universe["COFORGE"] = "Information Technology"
+    headline(ctx, "Nifty IT Falls Over 2% as Coforge, Tech Mahindra and Persistent Systems Lead Selloff Despite Global Tech Rally - Kotak Neo")
+    headline(ctx, "Nifty PSU Bank Falls Over 3% as Bank of Maharashtra, SBI, PNB and Other State-Owned Lenders Decline - Kotak Neo")
+    assert ctx.bad_news(list(who), who) == {}
+    headline(ctx, "Cyber fears, credit worries drag PSB shares lower; PSU Bank index falls", hours=4)
+    assert set(ctx.bad_news(list(who), who)) == {"SBIN", "PNB"}
+    headline(ctx, "SBI, BOB, BOI: Is the rally in PSU Banks over? Here's what analysts say", hours=3)
+    headline(ctx, "PSU bank stocks up 24% since September", hours=3)
+    assert set(ctx.bad_news(list(who), who)) == {"SBIN", "PNB"}  # neither is good news of the day
+    headline(ctx, "Bill to raise the foreign limit lifts PSU bank stocks", hours=2)
+    assert ctx.bad_news(list(who), who) == {}
+    headline(ctx, "Maharashtra farm relief package, pension liabilities hit PSU bank stocks", hours=1)
+    assert set(ctx.bad_news(list(who), who)) == {"SBIN", "PNB"}
+
+
+def test_whether_a_headline_says_why():
+    for t in ("Solar Stocks Under Pressure: Waaree, Premier Energies Shares Fall As Module Prices Sink", "Mphasis shares fall 4% after ₹5,545 crore worth of shares change hands",
+              "PNB, SBI, other PSU bank shares fall up to 4.5% as SC revises pension norms of retired govt bank officials - Moneycontrol.com", "Bank Stocks Rally as RBI Hikes Repo Rate by 50 BPS",
+              "Bank of Maharashtra leads PSU bank sell-off as drought puts farm loan books under scanner", "GAIL (India) shares crash 7% as JPMorgan questions valuation upside: What should investors watch?",
+              "Bank of India shares rise 4% ahead of board meeting to consider raising of funds", "PSU banks slide as SBI falls 3% after pension ruling"):
+        assert says_why(t), t
+    for t in ("Bank of India Share Price Jumps Nearly 5% as PSU Bank Stocks Rally - Equitypandit", "PSU bank stocks tumble up to 5% after five-day rally, Nifty PSU Bank index crashes 3.2%",
+              "ITC shares fall 2.44% to settle at Rs 296.50 on NSE", "Yes Bank Shares Climb 5% After Touching Rs 18.60 High", "Bosch share price slips 11% on huge volume after 34% rally in one month",
+              "Poonawalla Fincorp shares gain 3%, hit 52-week high in weak market", "IndusInd Bank shares surge 8.5%, head for best week in over a year", "IT stocks fall amid global tech... - Moneycontrol.com",
+              "UltraTech Cement Shares Fall Over 1% Amid Broad Market Weakness", "Nifty PSU Bank Recovers After Falling 5% in Five Sessions; SBI, Union Bank Shares Rise"):
+        assert not says_why(t), t
+    assert says_why("Metal stocks drag index lower") and not says_why("Metal stocks drag index lower", sector=True)  # it says who, not why
 
 
 def test_what_a_headline_means():

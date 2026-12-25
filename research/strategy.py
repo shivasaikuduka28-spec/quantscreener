@@ -332,6 +332,11 @@ def main():
     proof["book"] = {**summary(navs[base], idx, deals[base]), "rule": {"names": bk.NAMES, "per_industry": bk.MAX_PER_INDUSTRY, "sell_under": round(100 * bk.SELL_UNDER)},
                      "others": {k: summary(np.where(first, v, np.nan), idx) for k, v in {"average stock": ew, **nifty}.items()},
                      "years": [{"year": int(y), **{k: round(float(v), 1) for k, v in r.items()}} for y, r in yr.iterrows()]}
+    few = {"a year %": "a_year_pct", "worst fall %": "worst_fall_pct", "quarters ahead %": "quarters_ahead_pct", "profitable %": "profitable_pct"}
+    by_period = lambda nav, trades=None: {r["period"]: {few[k]: round(float(v), 1) for k, v in r.items() if k in few and np.isfinite(v)} for r in stats(nav, idx, trades, bench)}
+    proof["book"]["periods"] = {"book": by_period(navs[base], deals[base]), **{k: by_period(np.where(first, v, np.nan)) for k, v in {"average stock": ew, **nifty}.items()}}
+    big_plan = "100 most traded only, 10 names, 3 an industry"
+    proof["book"]["largest_only"] = by_period(navs[big_plan], deals[big_plan])
     print(f"book {time.time() - t0:.0f}s", file=sys.stderr)
 
     # ------------------------------------------------------------- 3. what a score has meant
@@ -340,7 +345,7 @@ def main():
     vol = -feats["low_vol"].loc[dates].to_numpy()
     buckets = {"90-100": (.9, 1.01), "70-90": (.7, .9), "30-70": (.3, .7), "10-30": (.1, .3), "0-10": (0, .1)}
     rows = []
-    proof["scores"] = {}
+    proof["scores"], proof["largest"] = {}, {}
     for scope, member, sc in (("all 300", inU, E), ("100 most traded", big, Ebig)):
         for h in (10, 21, 63):
             for b, (lo, hi) in buckets.items():
@@ -351,9 +356,9 @@ def main():
                         continue
                     r = outcome(raw[h], ex[h], k, h, vol)
                     rows.append({"stocks": scope, "hold": h, "score": b, "period": label, **{n: v for n, v in r.items() if n != "z"}})
-                    if scope == "all 300" and h != 10:
-                        at_ = proof["scores"].setdefault(str(h), {}).setdefault(b, {})
-                        at_["all" if label == "2016-26" else label] = {n: (v if n == "z" else round(v, 2)) for n, v in r.items()}
+                    if h != 10:
+                        at_ = proof["scores" if scope == "all 300" else "largest"].setdefault(str(h), {}).setdefault(b, {})
+                        at_["all" if label == "2016-26" else label] = {n: (v if n == "z" else round(v, 2)) for n, v in r.items() if scope == "all 300" or n != "z"}
     show("What each part of the list went on to do", pd.DataFrame(rows), 1, "Chosen score, out of sample. Excess = minus the average stock, before costs. t from weekly averages.")
 
     # ------------------------------------------------------------- 4. how many stocks
@@ -474,7 +479,7 @@ def main():
     # ------------------------------------------------------------- 7. the US list
     if not DEMO:
         try:
-            us_table()
+            proof["us"] = us_table()
         except Exception as e:
             print(f"\nUS test failed: {e}")
         overlap(u)
@@ -559,6 +564,8 @@ def us_table():
                 rows.append({"signal": name, "hold": h, "period": label, "IC": 100 * np.nanmean(ic[w]), "t": nw_t(ic[w], h // STEP),
                              "top 10 excess %": 100 * np.nanmean(e[w]), "t of excess": nw_t(e[w], h // STEP)})
     show("The same signals on our US list", pd.DataFrame(rows), 1, f"{p['close'].shape[1]} stocks, today's list, so survivors only.")
+    return {"stocks": p["close"].shape[1], **{f"{r['hold']}/{r['period']}": {"top_10_excess_pct": round(r["top 10 excess %"], 2), "t": round(r["t of excess"], 1)}
+                                              for r in rows if r["signal"] == CHOSEN}}
 
 
 if __name__ == "__main__":

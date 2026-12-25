@@ -1,2 +1,2 @@
-# dress rehearsal before the new version goes live: today, Monday before the open, Monday in the session
-rehearse.py now 2026-12-28T0820 2026-12-28T1040
+# what is left of the index forecast once the market has opened
+open.py

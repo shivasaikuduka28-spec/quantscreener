@@ -30,8 +30,8 @@ def t_of(x) -> float:
     return float(x.mean() / x.std(ddof=1) * np.sqrt(len(x))) if len(x) > 5 and x.std() > 0 else float("nan")
 
 
-def main():
-    t0 = time.time()
+def inputs() -> dict:
+    """Prices, ranks and waits of the app's book, as in strategy.py."""
     p, u, ind, results = st.load()
     ever = u.columns[u.notna().any()]
     p, u = {k: v[ever] for k, v in p.items()}, u[ever]
@@ -46,10 +46,19 @@ def main():
     ear = fx.results_moves(x, results)
     fell = x["fell"].rolling(rk.FELL_SESSIONS, min_periods=1).max().fillna(0).astype(bool).loc[dates].to_numpy()
     waits = fell | (ear.ffill(limit=rk.RESULTS_SESSIONS) <= -st.BIG_MOVE).loc[dates].to_numpy()
+    O, H, L = (p[k].to_numpy() for k in ("open", "high", "low"))
+    return {"C": C, "u": u, "idx": idx, "dates": dates, "at": at, "E": E, "waits": waits, "px": (O, H, L, cl.to_numpy()),
+            "group": [ind.get(s, s) for s in C.columns]}
+
+
+def main():
+    t0 = time.time()
+    x = inputs()
+    C, u, idx, dates, at, E, waits, group, px = (x[k] for k in ("C", "u", "idx", "dates", "at", "E", "waits", "group", "px"))
+    O, H, L, Ca = px
     print(f"scores {time.time() - t0:.0f}s", file=sys.stderr, flush=True)
 
-    O, H, L = (p[k].to_numpy() for k in ("open", "high", "low"))
-    Cr, Ca = C.to_numpy(), cl.to_numpy()
+    Cr = C.to_numpy()
     prev = np.vstack([np.full((1, Ca.shape[1]), np.nan), Ca[:-1]])
     night, day = np.clip(O / prev - 1, -.2, .2), np.clip(Cr / O - 1, -.2, .2)
     Ed = pd.DataFrame(E, index=dates, columns=C.columns).reindex(idx).ffill(limit=st.STEP).shift().to_numpy()  # known the evening before
@@ -64,8 +73,6 @@ def main():
             if len(w) > 50:
                 print(f"| {name} | {label} | {100 * w['n'].mean():+.3f}% | {t_of(w['n']):+.1f} | {100 * w['d'].mean():+.3f}% | {t_of(w['d']):+.1f} |")
 
-    group = [ind.get(s, s) for s in C.columns]
-    px = (O, H, L, Ca)
     navs, deals = {}, {}
     for name, (sell, buy) in {"both at the open (now)": (O, O), "both at the close": (Cr, Cr), "buys at the close, sales at the open": (O, Cr), "buys at the open, sales at the close": (Cr, O)}.items():
         navs[name], deals[name] = st.book(E, at, (sell, H, L, Ca), group, block=waits, buy_at=buy)

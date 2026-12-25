@@ -1,2 +1,2 @@
-# the options desk with and without a view on direction, settled at NSE's own level
-desk.py
+# what the model portfolio leaves after tax
+tax.py

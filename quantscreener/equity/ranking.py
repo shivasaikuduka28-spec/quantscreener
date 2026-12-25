@@ -38,6 +38,22 @@ SESSIONS = 760  # what the slowest signal looks back on: a year of averages, a y
                 # With 750 or more the ranking equals the tested one exactly; with 540 stocks move up to 13 places.
 EVIDENCE_FILE = Path(__file__).with_name("evidence.json")
 
+# What a place in the ranking is called. research/strategy.py measures what each
+# of these groups went on to do, with these same lines and waits.
+BUY, KEEP, WEAK = 0.90, 0.70, 0.30
+FELL_SESSIONS = 10      # wait after a heavy fall the market doesn't explain (factors.surprises)
+RESULTS_SESSIONS = 60   # wait until the next results after a set the market disliked
+BIG_MOVE = 1.5          # a results move is big from 1.5 times the stock's usual size
+
+
+def label(rank: float | None, wait: bool = False) -> str:
+    """`rank` is 0 (worst) to 1. Waiting only matters for stocks that would be bought."""
+    if rank is None or not np.isfinite(rank):
+        return "Not rated"
+    if rank > BUY:
+        return "Wait" if wait else "Buy list"
+    return "Hold" if rank > KEEP else "Neutral" if rank > WEAK else "Avoid"
+
 
 @lru_cache(maxsize=2)
 def evidence(path: Path = EVIDENCE_FILE) -> dict:

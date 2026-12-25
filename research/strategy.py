@@ -20,7 +20,10 @@ What came out: momentum plus steady strength won, and 2024-2026 confirmed it.
 The fitted models had no edge. (A first run said they did, because blanks in one
 input gave away which companies later disappeared; see HINDSIGHT in edge.py.)
 Everything after the comparison uses the chosen score, through the same code as
-the live app: equity/ranking.py for the score and book.py for the weekly review.
+the live app: equity/ranking.py for the score and the labels, book.py for the
+weekly review. The app also waits before buying after a heavy fall or badly
+received results: each wait alone changed little, so it is there for the reader's
+sake, and the app publishes the numbers of the rule with both.
 """
 from __future__ import annotations
 
@@ -48,7 +51,8 @@ SIDE = COST / 2
 DEMO = bool(os.environ.get("EDGE_DEMO"))
 pct_rank = rk.pct_rank
 CHOSEN = "momentum + steady"
-BIG_MOVE = 1.5  # usual sizes: a results move worth acting on
+BIG_MOVE = rk.BIG_MOVE  # usual sizes: a results move worth acting on
+LIVE = "THE APP'S BOOK: the same, no buys in the 10 sessions after a heavy fall or the 60 after bad results"
 
 
 def load(start: int = 2012):
@@ -270,9 +274,10 @@ def main():
     E = S[CHOSEN]
     x = fx.surprises(p, -feats["low_beta"], u)
     ear = fx.results_moves(x, results)
-    fell = x["fell"].rolling(10, min_periods=1).max().fillna(0).astype(bool).loc[dates].to_numpy()
+    fell = x["fell"].rolling(rk.FELL_SESSIONS, min_periods=1).max().fillna(0).astype(bool).loc[dates].to_numpy()
     bad = (ear <= -BIG_MOVE).to_numpy()
-    lately_bad = (ear.ffill(limit=60) <= -BIG_MOVE).loc[dates].to_numpy()
+    lately_bad = (ear.ffill(limit=rk.RESULTS_SESSIONS) <= -BIG_MOVE).loc[dates].to_numpy()
+    waits = fell | lately_bad  # what the app calls "Wait"
     ew = np.exp(np.log1p(cl.pct_change(fill_method=None).where(u.shift().notna()).clip(-.2, .2).mean(axis=1)).fillna(0).cumsum()).to_numpy()
     nifty = index_history(idx)
     bench = nifty.get("Nifty 500", ew)
@@ -304,6 +309,7 @@ def main():
         "no buys within 10 sessions of a heavy fall": dict(score=E, block=fell),
         "no buys within 60 sessions of bad results": dict(score=E, block=lately_bad),
         "the same, and sold after bad results": dict(score=E, block=lately_bad, drop=bad),
+        LIVE: dict(score=E, block=waits),
         "100 most traded only, 10 names, 3 an industry": dict(score=Ebig, n=10),
         "steady strength alone": dict(score=S["steady strength"]), "momentum alone": dict(score=S["momentum"]),
         "steady + linear + trees": dict(score=S["steady + linear + trees"]),
@@ -325,16 +331,16 @@ def main():
     show("The book on the chosen score, marked every day, after costs", pd.DataFrame(rows), 1,
          "Return/risk = return above 6.5% a year per unit of volatility. Quarters ahead = of the Nifty 500 with dividends.")
     yr = pd.DataFrame({k: pd.Series(np.where(first, v, np.nan), index=idx).dropna().groupby(lambda d: d.year).last() for k, v in
-                       {"book": navs[base], "average stock": ew, **nifty}.items()})
-    begin = pd.Series({k: np.where(first, v, np.nan)[first][0] for k, v in {"book": navs[base], "average stock": ew, **nifty}.items()})
+                       {"book": navs[LIVE], "average stock": ew, **nifty}.items()})
+    begin = pd.Series({k: np.where(first, v, np.nan)[first][0] for k, v in {"book": navs[LIVE], "average stock": ew, **nifty}.items()})
     yr = 100 * (yr / yr.shift().fillna(begin) - 1)
-    show("Year by year, %", yr.reset_index(names="year"), 1)
-    proof["book"] = {**summary(navs[base], idx, deals[base]), "rule": {"names": bk.NAMES, "per_industry": bk.MAX_PER_INDUSTRY, "sell_under": round(100 * bk.SELL_UNDER)},
+    show("Year by year, %", yr.reset_index(names="year"), 1, "The book is the one the app runs, with both waits.")
+    proof["book"] = {**summary(navs[LIVE], idx, deals[LIVE]), "rule": {"names": bk.NAMES, "per_industry": bk.MAX_PER_INDUSTRY, "sell_under": round(100 * bk.SELL_UNDER)},
                      "others": {k: summary(np.where(first, v, np.nan), idx) for k, v in {"average stock": ew, **nifty}.items()},
                      "years": [{"year": int(y), **{k: round(float(v), 1) for k, v in r.items()}} for y, r in yr.iterrows()]}
     few = {"a year %": "a_year_pct", "worst fall %": "worst_fall_pct", "quarters ahead %": "quarters_ahead_pct", "profitable %": "profitable_pct"}
     by_period = lambda nav, trades=None: {r["period"]: {few[k]: round(float(v), 1) for k, v in r.items() if k in few and np.isfinite(v)} for r in stats(nav, idx, trades, bench)}
-    proof["book"]["periods"] = {"book": by_period(navs[base], deals[base]), **{k: by_period(np.where(first, v, np.nan)) for k, v in {"average stock": ew, **nifty}.items()}}
+    proof["book"]["periods"] = {"book": by_period(navs[LIVE], deals[LIVE]), "without the waits": by_period(navs[base], deals[base]), **{k: by_period(np.where(first, v, np.nan)) for k, v in {"average stock": ew, **nifty}.items()}}
     big_plan = "100 most traded only, 10 names, 3 an industry"
     proof["book"]["largest_only"] = by_period(navs[big_plan], deals[big_plan])
     print(f"book {time.time() - t0:.0f}s", file=sys.stderr)
@@ -343,32 +349,35 @@ def main():
     ex = {h: fwd[h].sub(fwd[h].mean(axis=1), axis=0).loc[dates].to_numpy() for h in HS}
     raw = {h: fwd[h].loc[dates].to_numpy() for h in HS}
     vol = -feats["low_vol"].loc[dates].to_numpy()
-    buckets = {"90-100": (.9, 1.01), "70-90": (.7, .9), "30-70": (.3, .7), "10-30": (.1, .3), "0-10": (0, .1)}
+    bands = {"90-100": (.9, 1.01), "70-90": (.7, .9), "30-70": (.3, .7), "10-30": (.1, .3), "0-10": (0, .1)}
     rows = []
-    proof["scores"], proof["largest"] = {}, {}
+    proof["labels"], proof["largest"] = {}, {}
     for scope, member, sc in (("all 300", inU, E), ("100 most traded", big, Ebig)):
         for h in (10, 21, 63):
-            for b, (lo, hi) in buckets.items():
-                k0 = member & (sc > lo) & (sc <= hi) & np.isfinite(raw[h])
+            groups = {b: (sc > lo) & (sc <= hi) for b, (lo, hi) in bands.items()}
+            groups |= {"Buy list": (sc > rk.BUY) & ~waits, "Wait": (sc > rk.BUY) & waits, "Hold": (sc > rk.KEEP) & (sc <= rk.BUY),
+                       "Neutral": (sc > rk.WEAK) & (sc <= rk.KEEP), "Avoid": sc <= rk.WEAK}
+            for b, inside_ in groups.items():
+                k0 = member & inside_ & np.isfinite(raw[h])
                 for label, (a, z) in {**PERIODS, "2016-26": (2016, 2026)}.items():
                     k = k0 & ((dyears >= a) & (dyears <= z))[:, None]
                     if k.sum() < 200:
                         continue
                     r = outcome(raw[h], ex[h], k, h, vol)
                     rows.append({"stocks": scope, "hold": h, "score": b, "period": label, **{n: v for n, v in r.items() if n != "z"}})
-                    if h != 10:
-                        at_ = proof["scores" if scope == "all 300" else "largest"].setdefault(str(h), {}).setdefault(b, {})
+                    if h != 10 and b not in bands:
+                        at_ = proof["labels" if scope == "all 300" else "largest"].setdefault(str(h), {}).setdefault(b, {})
                         at_["all" if label == "2016-26" else label] = {n: (v if n == "z" else round(v, 2)) for n, v in r.items() if scope == "all 300" or n != "z"}
     show("What each part of the list went on to do", pd.DataFrame(rows), 1, "Chosen score, out of sample. Excess = minus the average stock, before costs. t from weekly averages.")
 
     # ------------------------------------------------------------- 4. how many stocks
     rng, rows, n500 = np.random.default_rng(0), [], nifty.get("Nifty 500", ew)
     wk = [i for i in range(len(dates)) if np.isfinite(E[i]).sum() > 100 and at[i] + 64 < len(idx)]
-    for n in (1, 2, 3, 5, 10, 20):
+    for n in (1, 2, 3, 5, 10, 15):
         got, beat = [], []
         for i in wk:
-            top = np.flatnonzero((E[i] > .9) & np.isfinite(raw[63][i]))
-            if len(top) < 20:
+            top = np.flatnonzero((E[i] > rk.BUY) & ~waits[i] & np.isfinite(raw[63][i]))
+            if len(top) < 15:
                 continue
             b = n500[at[i] + 63] / n500[at[i]] - 1
             for _ in range(8):
@@ -377,7 +386,7 @@ def main():
         g = np.array(got)
         rows.append({"stocks held": n, "made money %": 100 * (g > 0).mean(), "beat the Nifty 500 %": 100 * np.mean(beat), "average %": 100 * g.mean(),
                      "worst tenth: at best %": 100 * np.quantile(g, .1), "worst hundredth: at best %": 100 * np.quantile(g, .01), "lost over 10% in": 100 * (g < -.1).mean()})
-    show("Holding only a few of the top tenth, for 63 sessions", pd.DataFrame(rows), 1)
+    show("Holding only a few of the buy list, for 63 sessions", pd.DataFrame(rows), 1)
     proof["how_many"] = [{k: round(float(v), 1) for k, v in r.items()} for r in rows]
 
     # ------------------------------------------------------------- 5. dips

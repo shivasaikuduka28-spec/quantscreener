@@ -10,7 +10,7 @@ import urllib.request
 text = open(sys.argv[1], encoding="utf-8").read()
 NAME = os.environ.get("CHECK_NAME") or "Live data report"
 LIMIT = 60000  # GitHub's cap per output field is 65,535 bytes; leave room for multi-byte characters
-parts = [text[i:i + LIMIT] for i in range(0, max(len(text), 1), LIMIT)][:12]
+parts = [text[i:i + LIMIT] for i in range(0, max(len(text), 1), LIMIT)][:24]
 for n, i in enumerate(range(0, len(parts), 2)):  # two fields per check run, as many runs as it takes
     output = {"title": NAME, "summary": parts[i]}
     if i + 1 < len(parts):

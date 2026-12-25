@@ -284,7 +284,7 @@ const sure = (t) => (num(t) === null ? "" : Math.abs(t) >= 3 ? "clear" : Math.ab
 const CAUTION = { surveillance: "On NSE's surveillance list", damage: "Lasting damage in the news", fall: "Unexplained fall", news: "Bad news" };
 const cautionTags = (r) => (r.cautions || []).map((c) => `<br><span class="tag ev" title="${esc(c.text)}">${dot("warn")}${esc(CAUTION[c.kind] || "Look twice")}</span>`).join("");
 const why0 = (note) => esc(String(note || "").split(/[(.]| on heavy/)[0].trim()); // the short form of a reason to wait
-const eventList = (evs, n = 9) => (evs || []).slice(0, n).map((e) => `<li><span class="muted">${dayOf(e.when)} · ${esc(e.kind === "sector" ? "its sector" : e.kind === "market" ? "the market" : e.kind === "filing" ? "filing" : e.source || "news")}</span> ` +
+const eventList = (evs, n = 9) => (evs || []).slice(0, n).map((e) => `<li><span class="muted">${dayOf(e.when)} · ${esc(e.kind === "sector" ? "its sector" : e.kind === "market" ? "the market" : e.kind === "filing" ? "filing" : (e.source || "news").replace(/^Google News.*/, "news"))}</span> ` +
   `${e.link ? `<a href="${esc(e.link)}" target="_blank" rel="noopener noreferrer">${esc(e.title)}</a>` : esc(e.title)}</li>`).join("");
 const events = (evs, n) => { const li = eventList(evs, n); return li ? `<ul class="events">${li}</ul>` : ""; };
 const rowOf = (sym) => (screen?.rows || []).find((r) => r.symbol === sym);

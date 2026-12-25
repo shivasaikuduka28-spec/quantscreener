@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 
 NEWSROOMS = re.compile(
-    r"economic ?times|\bet ?(?:now|cfo|markets?|bfsi|energyworld|auto|telecom|healthworld)\b|moneycontrol|business[- ]?standard|\b(?:live)?mint\b|ndtv|bloomberg|reuters|business ?line|\bthe hindu\b|cnbc|"
+    r"economic ?times|\bet ?(?:now|cfo|markets?|bfsi|energyworld|auto|telecom|healthworld|legalworld|retail|realty|infra|government|manufacturing)\b|moneycontrol|business[- ]?standard|\b(?:live)?mint\b|ndtv|bloomberg|reuters|business ?line|\bthe hindu\b|cnbc|"
     r"business today|india today|financial express|times of india|hindustan ?times|indian express|press trust|\bpti\b|\bani\b|\bians\b|the ?print\b|zee ?(?:business|news|biz)|fortune|outlook|businessworld|forbes|"
     r"telegraph|tribune|\bthe week\b|rediff|news18|times now|investing\.com|upstox|moneylife|free press journal|mid-?day|deccan|millennium ?post|statesman|dd (?:news|india)|india tv|the ken\b|inc42|entrackr|yourstory|"
     r"marketwatch|wall street journal|\bwsj\b|barron|financial times|yahoo!? finance|associated press|\bap news\b|\bcnn\b|new york times|nytimes|washington post|business insider|fox business|investor'?s business daily|"

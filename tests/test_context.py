@@ -173,7 +173,8 @@ def test_a_headline_about_several_companies_must_say_the_same_of_each():
 
 def test_what_was_reported_on_a_stock_s_big_days(ctx):
     """The newest headlines rarely explain a fall of last week: each big day brings its own, and none that points the other way."""
-    headline(ctx, "Nifty PSU Bank gains 2% as credit growth picks up", hours=5 * 24 - 8)                     # 10 December, 16:40: before the fall
+    headline(ctx, "Nifty PSU Bank gains 2% as credit growth picks up", hours=5 * 24 - 8)                     # 10 December, 16:40: about that day
+    headline(ctx, "PSU bank stocks recover 2% from lows as bond yields ease", hours=4 * 24 - 6)              # 11 December, 14:40
     headline(ctx, "PSU bank stocks slump 4% after pension ruling", hours=4 * 24 - 3)                         # 11 December, 11:40
     headline(ctx, "State Bank of India opens 40 branches", hours=4 * 24 - 4, symbols=["SBIN"])
     for h, t in enumerate(["SBI names new CFO", "SBI raises Rs 5,000 crore through bonds", "SBI ties up with a fintech", "SBI card fees go up"]):
@@ -182,9 +183,26 @@ def test_what_was_reported_on_a_stock_s_big_days(ctx):
     day = [e["title"] for e in ctx.on_big_days(big, SECTORS)["SBIN"]["2026-12-11"]]
     assert day == ["PSU bank stocks slump 4% after pension ruling", "State Bank of India opens 40 branches"]  # the one with a cause first
     assert "2026-12-11" not in ctx.on_big_days({"TCS": [("2026-12-10", "2026-12-11", -1)]}, SECTORS).get("TCS", {})
-    assert [e["title"] for e in ctx.on_big_days({"SBIN": [("2026-12-10", "2026-12-11", 1)]}, SECTORS)["SBIN"]["2026-12-11"]][0].startswith("Nifty PSU Bank gains")
+    assert [e["title"] for e in ctx.on_big_days({"SBIN": [("2026-12-10", "2026-12-11", 1)]}, SECTORS)["SBIN"]["2026-12-11"]][0].startswith("PSU bank stocks recover 2%")
     headline(ctx, "Bank Nifty prediction: index crashes 1,000 points this week; check support, resistance levels", hours=1)  # a tip, not news
     assert not any("prediction" in e["title"] for e in ctx.events(["HDFCBANK"], SECTORS).get("HDFCBANK", []))
+
+
+def test_nothing_trades_overnight_in_india(ctx):
+    """Bank of India, 4 December, 15:31: "Share Price Jumps Nearly 5%" is about that day, not the next session's rise."""
+    big = {"SBIN": [("2026-12-11", "2026-12-14", 1)]}
+    headline(ctx, "SBI Share Price Jumps Nearly 5% as PSU Bank Stocks Rally", hours=3 * 24 + 17, symbols=["SBIN"])   # 11 December, 15:40
+    headline(ctx, "Cyber fears fade, SBI stock rises 3%", hours=24 + 12, symbols=["SBIN"])                           # Sunday
+    assert ctx.on_big_days(big, SECTORS) == {}
+    headline(ctx, "SBI wins Rs 5,000 crore defence pension mandate", hours=3 * 24 + 16, symbols=["SBIN"])            # an event, not a price: the next session's
+    headline(ctx, "SBI shares rise 3% after pension mandate", hours=21, symbols=["SBIN"])                            # 14 December, 11:40
+    got = [e["title"] for e in ctx.on_big_days(big, SECTORS)["SBIN"]["2026-12-14"]]
+    assert got == ["SBI shares rise 3% after pension mandate", "SBI wins Rs 5,000 crore defence pension mandate"]
+    on = lambda title, when: ctx._on({"when": when, "kind": "news", "title": title}, "2026-12-11", "2026-12-14")
+    assert on("Infosys ADR shares fall 5% overnight after weak guidance", "2026-12-14T06:10:00+05:30")               # New York trades while Mumbai sleeps
+    assert not on("Infosys shares fall 5% after weak guidance", "2026-12-14T06:10:00+05:30")
+    ctx.m = get_markets(Settings(synthetic=True), "US")["US"]
+    assert on("Micron shares jump 8% after earnings beat", "2026-12-11T16:20:00-05:00")                              # after hours, in New York
 
 
 def test_why_the_whole_market_moved(ctx):
@@ -208,6 +226,9 @@ def test_why_the_whole_market_moved(ctx):
     up = [("2026-12-11", "2026-12-14", 1)]
     headline(ctx, "Markets rebound sharply on falling crude, Sensex jumps 752 points by closing", hours=16.6)  # crude falls, the market doesn't
     assert ctx.market_days(up)["2026-12-14"]["title"].startswith("Markets rebound")
+    headline(ctx, "GIFT Nifty falls over 150 pts, signals weak start for Sensex, Nifty; crude oil surges - Moneycontrol.com", hours=20, source="Google News: search")  # before the open
+    headline(ctx, "Sensex loses 170 points, Nifty slips amid mixed global cues", hours=16.4)                 # says nothing
+    assert ctx.market_days(days)["2026-12-14"]["title"].startswith("Sensex tanks 900")
     headline(ctx, "Sensex sinks 600 points after Fed rate hike", hours=25)                                   # 13 December, 07:40: about an earlier day
     assert "sinks 600" not in ctx.market_days(days)["2026-12-14"]["title"]
 

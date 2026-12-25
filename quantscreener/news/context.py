@@ -77,7 +77,7 @@ LIFTS = re.compile(r"\b(?:lifts?|boosts?|cheers?|buoys?|props? up)" + _PRICES, r
 MARKET = {"IN": re.compile(r"\bsensex\b|\bnifty(?: 50)?\b(?! ?(?:psu|bank|private|it\b|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare|mid|small|next|prediction|outlook))", re.I),
           "US": re.compile(r"\bs&p 500\b|\bwall street\b|\bdow\b|\bnasdaq\b|\bu\.?s\.? stocks\b", re.I)}
 TIPS = re.compile(r"\b(?:predictions?|outlook|support|resistance|strategy|buy or sell|to watch|check (?:key|support|levels?))\b", re.I)
-GUESS = re.compile(TIPS.pattern + r"|\?|\b(?:(?<!than )expected|likely|may|might|could|should|will|tomorrow|next week|check)\b", re.I)
+GUESS = re.compile(TIPS.pattern + r"|\?|\bgift nifty\b|\bfutures\b|\b(?:(?<!than )expected|likely|may|might|could|should|will|tomorrow|next week|check|(?:weak|strong|flat|muted|firm|soft|positive|negative|cautious) (?:start|opening))\b", re.I)
 WHY = re.compile(CAUSE.pattern + r"|\bahead of\b", re.I)
 ASKS = re.compile(r"\bwhy\b|\bwhat(?:'s|’s| is| has)? (?:driving|behind|fuel\w+|spook\w+|trigger\w+|sparked|led to)\b|\bhere(?:'s|’s) why\b|\breasons?\b|\bexplained\b|\bdecoded\b", re.I)  # the article says why
 # another country's: "US bank stocks", a stock exchange's index
@@ -86,17 +86,21 @@ ABROAD = re.compile(rf"\b(?:gse|ngx|psx|kse|dsex?|nepse)\b|\b{_THERE} (?:[\w-]+ 
                     r"drug ?makers?|car ?makers?|automakers?|steel ?makers?|developers?)\b", re.I)
 # what moves a whole market. "As IT and bank stocks drag" says which shares fell; "after the Fed's rate hike" says why
 DRIVER = re.compile(r"\b(?:fed(?:'s|’s)?|fomc|powell|warsh|(?:interest |repo )?rates?(?! of)|inflation|cpi|jobs (?:data|report)|payrolls?|(?:bond )?yields?|treasur(?:y|ies)|crude|oil|opec|tariffs?|"
-                    r"trade (?:deal|war|pact|uncertainty|tensions?|talks)|fiis?|fpis?|foreign (?:investors?|funds?|selling|outflows?|inflows?)|rupee|dollar|global (?:cues|headwinds|sell-?off|gloom|rout|rally|tensions)|"
+                    r"trade (?:deal|war|pact|uncertainty|tensions?|talks)|fiis?|fpis?|foreign (?:investors?|funds?|selling|outflows?|inflows?)|rupee|dollar|(?<!mixed )global (?:cues|headwinds|sell-?off|gloom|rout|rally|tensions)|"
                     r"geopolitic\w*|war|ceasefire|attacks?|iran|israel|russia|ukraine|china|taiwan|elections?|budget|gst|rbi|supreme court|\bsc\b|gdp|recession|earnings|profit[- ](?:booking|taking)|valuations?|"
                     r"ai (?:fears?|worries|trade|bubble|rout|boom))\b", re.I)
 _WHO = r"\b(?:sensex|nifty(?: ?50)?|markets?|indices|equit(?:y|ies)|shares|stocks|dalal street|s&p 500|dow(?: jones)?|nasdaq|wall street)\b(?:(?!\b(?:on|as|after|amid|despite|following)\b)[^,;:|]){0,30}?"
 MOVED = (re.compile(_WHO + r"\b(?:ris(?:e|es|ing)|rose|gain(?:s|ed)?|climb\w*|advanc\w+|up|surg\w+|soar\w*|rall(?:y|ies|ied)|jump\w*|zoom\w*|rebound\w*|recover\w*|higher)\b", re.I),
          re.compile(_WHO + r"\b(?:fall(?:s|ing)?|fell|drop\w*|slid\w*|slip\w*|declin\w+|shed\w*|los(?:e|es|ing|t)|down|sink\w*|sank|tumbl\w+|slump\w*|plung\w+|crash\w*|tank\w*|lower|sell-?off)\b", re.I))
+# "Bank of India share price jumps 5%": something that trades on the exchange moved
+TRADED = re.compile(r"\b(?:shares?|stocks?|scrip|index|sensex|nifty|markets?|banks)\b(?: prices?)?[^,;:|?]{0,25}?\b(?:ris(?:e|es|ing)|rose|gain(?:s|ed|ing)?|climb\w*|advanc(?:e|es|ed|ing)|surg\w+|soar\w*|rall(?:y|ies|ied|ying)|jump\w*|zoom\w*|rebound\w*|recover\w*|"
+                    r"fall(?:s|ing)?|fell|drop\w*|slid\w*|slip\w*|declin\w+|sink\w*|sank|tumbl\w+|slump\w*|plung\w+|crash\w*|tank\w*|tumbl\w+|lower|higher|(?:up|down) (?:by |over |nearly |about |around )?\d)", re.I)
+ELSEWHERE = re.compile(r"\badrs?\b|\bnyse\b|\bnasdaq\b|\bwall street\b|\bovernight\b|\bgift nifty\b", re.I)  # trades while India sleeps
 # "iPhone 17 Pro at Rs 49,990? Check Reliance Digital Christmas offer" is an advert
 # events that may move a stock, whichever way
 EVENT = re.compile(r"\b(?:stake|(?:block|bulk) deals?|qip|offer for sale|ofs|rights issue|fund ?rais\w+|(?:de)?mergers?|acqui\w+|takeover|buyback|(?:wins?|bags?|secures?|large|new|mega) (?:\w+ ){0,3}?(?:orders?|contracts?|deals?)|"
                    r"bagg?ing|results?|earnings|profit|margins?|nim|guidance|(?:price|profit|growth) targets?|target prices?|downgrad\w+|upgrad\w+|penalt(?:y|ies)|fine[ds]?|sebi|cbi|enforcement directorate|(?:tax|gst|legal|show[- ]cause) (?:notice|demand)|"
-                   r"court|verdict|msci|ftse|index (?:inclusion|exclusion|rejig)|lock-in|resign\w*|steps? down|quits|new (?:ceo|cfo|md)|usfda|form 483|tariffs?|outage|cyber\w*|strike|recall\w*|ex-dividend|bonus issue|stock split)\b", re.I)
+                   r"court|verdict|msci|ftse|index (?:inclusion|exclusion|rejig)|lock-in|resign\w*|steps? down|quits|new (?:ceo|cfo|md)|terminat\w+|clawback|usfda|form 483|tariffs?|outages?|cyber\w*|unauthori[sz]ed|hack(?:s|ed|ers?|ing)?|(?:data|security) breach|strike|recall\w*|ex-dividend|bonus issue|stock split)\b", re.I)
 GOOD = re.compile(r"\bupgrad\w+|\b(?:hikes?|raises?|lifts?|ups|boosts?|increases?)\b[^,;:|]{0,45}?\btarget|\bturns? (?:bullish|positive)|\b(?:wins?|bags?|secures?)\b|\bprofit (?:rises|jumps|surges|soars|climbs|grows|doubles|zooms)|\bbeats?\b", re.I)
 PROMO = re.compile(r"\b(?:christmas|diwali|dussehra|festive|new year|republic day|independence day|black friday|cyber monday|prime day|big billion)\b[^.;:]{0,30}"
                    r"\b(?:offers?|sale|deals?|discounts?)\b|\bexchange bonus\b|\bbank discount\b|\bprice drop\b|\bbest (?:deals|phones|laptops)\b", re.I)
@@ -107,6 +111,7 @@ MATERIAL = re.compile(r"press release|outcome of board|financial result|acquisit
 ROUTINE = re.compile(r"newspaper|trading window|certificate|esop|esos|esps|shareholders? meeting|investor meet|analyst|loss of|duplicate|depositor|record date|book closure|"
                      r"annual report|compliance|secretarial|voting result|scrutini", re.I)
 FILING_DAYS, KEEP_PER_STOCK, FETCH_EVERY = 45, 8, 20 * 60
+NEWS_DAYS = 37  # how far back headlines are used: the 23 sessions the search covers (lookup.py), with room for holidays
 
 
 def group_members(sectors: dict[str, str]) -> dict[str, set[str]]:
@@ -221,7 +226,7 @@ class Context:
         return t if len(t) <= n else t[:n].rsplit(" ", 1)[0] + "…"
 
     # ------------------------------------------------------------ headlines
-    def recent(self, days: int = 30) -> list[dict]:
+    def recent(self, days: int = NEWS_DAYS) -> list[dict]:
         """Stored headlines of the last weeks, newest first, each with the groups it is about."""
         if self._recent is None:
             since = (self.m.cal.now() - timedelta(days=days)).isoformat()
@@ -271,7 +276,7 @@ class Context:
         return out
 
     # ------------------------------------------------------------ both together
-    def _gather(self, symbols, sectors: dict[str, str], days: int = 30) -> tuple[dict[str, list[dict]], dict[str, list[list[dict]]], dict[tuple, int]]:
+    def _gather(self, symbols, sectors: dict[str, str], days: int = NEWS_DAYS) -> tuple[dict[str, list[dict]], dict[str, list[list[dict]]], dict[tuple, int]]:
         """(each stock's own filings and headlines, its groups' headlines that say which way they
         went, by group, and that way, by headline)."""
         want, members = set(symbols), group_members(sectors) if self.m.id == "IN" else {}
@@ -295,7 +300,7 @@ class Context:
                     by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g, "clear": bool(clear)})
         return got, {s: [by_group.get(g, []) for g, who in members.items() if s in who] for s in symbols}, says
 
-    def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = 30) -> dict[str, list[dict]]:
+    def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = NEWS_DAYS) -> dict[str, list[dict]]:
         """Per stock, newest first: filings, headlines about the company, clear ones about
         its sector. `since` limits each stock to what came on or after a date."""
         got, sector, _ = self._gather(symbols, sectors, days)
@@ -336,12 +341,15 @@ class Context:
 
     def _on(self, e: dict, before: str, day: str) -> bool:
         """Reported between the close of the session before and the end of that day. A report on the
-        market counts from the day's open: the evening before, it is about that evening's close. What
-        a company files after the close moves the next session, not this one."""
-        opens, closes, at = f"{self.m.cal.open:%H:%M}", f"{self.m.cal.close:%H:%M}", e["when"][:16]
+        market counts from the day's open: the evening before, it is about that evening's close. So does
+        any headline that says a price moved, in India, where nothing trades overnight. What a company
+        files after the close moves the next session, not this one."""
+        opens, closes, at, t = f"{self.m.cal.open:%H:%M}", f"{self.m.cal.close:%H:%M}", e["when"][:16], e["title"]
         if e["kind"] == "filing":
             return f"{before}T{closes}" < at <= f"{day}T{closes}"
-        return (f"{day}T{opens}" if WRAP.search(e["title"]) else f"{before}T{closes}") < at and at[:10] <= day
+        if WRAP.search(t) or self.m.id == "IN" and TRADED.search(PAPER.sub("", t)) and not ELSEWHERE.search(t):
+            return f"{day}T{opens}" <= at and at[:10] <= day
+        return f"{before}T{closes}" < at and at[:10] <= day
 
     @staticmethod
     def _explains(e: dict, way: int) -> int:

@@ -70,10 +70,6 @@ def main(which: str):
         print(f"* the market on {b} ({100 * r[followup.date.fromisoformat(b)]:+.1f}%): {e['title'][:200]}")
     vain(d, closes, idx, sectors, syms, groups)
     on = ctx.on_big_days(big, sectors)
-    for g in sorted({g for x in ctx.recent() for g in x["groups"] if which in g.lower()}):
-        print(f"\n## Every headline about {g}")
-        for x in [x for x in ctx.recent() if g in x["groups"]][:70]:
-            print(f"* {x['published'][5:16]} {x['source']}: {x['title'][:180]}")
     print(f"\n## {which}: {len(syms)} stocks")
     for s in syms:
         print(f"\n**{s}** ({groups.get(s)})")
@@ -90,13 +86,10 @@ def main(which: str):
     for kind, named in (("newsrooms", newsroom), ("generated, left out", generated), ("others", lambda *x: not newsroom(*x) and not generated(*x))):
         c = Counter(publisher(x["title"], x["source"]) for x in rows if named(x["title"], x["source"]))
         print(f"* {kind}: {sum(c.values())}: " + ", ".join(f"{k} {v}" for k, v in c.most_common(110)))
-    print("\n## Names\n")
-    for s in sorted(d.m.universe):
-        print(f"* {s} | {(d.m.names or {}).get(s)} | {', '.join(d.news.aliases.get(s) or [])}")
     print(f"\n## The matching: {len(changed)} of {len(rows)} stored headlines changed\n")
     for sign, at in (("no longer", 0), ("newly", 1)):
         print(f"* {sign} tied, by company: " + ", ".join(f"{s} {n}" for s, n in Counter(s for x in changed for s in x[at]).most_common(40)))
-    for gone, new, r in sorted(changed, key=lambda x: (sorted(x[0] | x[1]), x[2]["title"]))[::max(len(changed) // 260, 1)]:
+    for gone, new, r in sorted(changed, key=lambda x: (sorted(x[0] | x[1]), x[2]["title"]))[::max(len(changed) // 60, 1)]:
         print(f"* {' '.join(['-' + s for s in sorted(gone)] + ['+' + s for s in sorted(new)])} | {r['title'][:170]}")
 
 

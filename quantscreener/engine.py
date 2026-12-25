@@ -180,7 +180,7 @@ class MarketDesk:
     def _look_up(self, now: datetime):
         """Search the news for what moved a stock, a sector or the index when nothing stored says why."""
         rows = (self.screener.last or {}).get("rows", [])
-        n = self.s.news_lookups * (1 if self._active() else 3)
+        n = self.s.news_lookups * (1 if self._active() else 2)
         if n <= 0 or self.s.synthetic or not rows:
             return
         closes = followup.closes_frame({r["symbol"]: self.screener._prices[r["symbol"]] for r in rows if r["symbol"] in self.screener._prices})

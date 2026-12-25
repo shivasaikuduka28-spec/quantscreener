@@ -8,7 +8,7 @@ import pytest
 
 from quantscreener.config import Settings
 from quantscreener.data.base import IST, NSE
-from quantscreener.news.context import Context
+from quantscreener.news.context import NEWS_DAYS, Context
 from quantscreener.news.engine import NewsEngine
 from quantscreener.news.lookup import INDEX, Lookup, Move, quoted, says_why
 from quantscreener.storage import Store
@@ -106,7 +106,7 @@ def test_a_refused_search_is_tried_again(look):
     look.answers[""] = RuntimeError("429")
     look.asked.clear()
     got = run(look, many, n=60)
-    assert got["failed"] == len(look.asked) == 8 and got["searched"] == 0  # the first batch refused: the rest is left for later
+    assert got["failed"] == len(look.asked) == 4 and got["searched"] == 0  # the first batch refused: the rest is left for later
 
 
 def test_what_moved_with_its_kind_needs_the_sector_s_reason_not_its_own(look):
@@ -119,6 +119,23 @@ def test_what_moved_with_its_kind_needs_the_sector_s_reason_not_its_own(look):
     on = look.context.on_big_days({"PNB": [("2026-12-11", "2026-12-14", -1)]}, SECTORS)["PNB"]["2026-12-14"]
     assert [e["kind"] for e in on] == ["sector"] and "pension" in on[0]["title"]
     assert run(look, closes)["wanted"] == 0
+
+
+def test_only_days_the_page_has_news_for_are_searched(look):
+    """23 November's reason was found, and stored, and never shown: the page looked back thirty days, the search further."""
+    closes, late = prices(TCS={"2026-12-02": -0.05, "2026-12-10": -0.05}), NOW + timedelta(days=NEWS_DAYS - 16)      # 9 January
+    look.answers["tcs"] = [("2026-12-02T12:00", "TCS shares fall 5% after client exit - Mint"), ("2026-12-10T12:00", "TCS shares fall 5% after client exit in Europe - Mint")]
+    look.context.m.cal.now = lambda: late
+    assert [x.day for x in look.wanted(closes, FLAT, SECTORS, KINDS, set(), late)] == ["2026-12-10"]
+    assert run(look, closes, now=late)["found"] == 1
+    assert list(look.context.on_big_days({"TCS": [("2026-12-09", "2026-12-10", -1)]}, SECTORS)["TCS"]) == ["2026-12-10"]
+
+
+def test_a_timed_story_of_the_evening_before_is_about_that_evening(look):
+    mv = Move("BANKINDIA", "2026-12-04", "2026-12-07", 1, 0.04, 0.047)
+    at = lambda s, t: {"title": t, "summary": "", "link": None, "source": "Google News: search", "published": datetime.fromisoformat(s + ":00+05:30")}
+    assert look.choose(mv, [at("2026-12-04T15:31", "Bank of India Share Price Jumps Nearly 5% as PSU Bank Stocks Rally - Mint")], SECTORS) == []
+    assert look.choose(mv, [at("2026-12-07T11:31", "Bank of India shares rise 4% ahead of board meeting on fund raising - Business Today")], SECTORS)
 
 
 def test_the_index_is_explained_too(look):

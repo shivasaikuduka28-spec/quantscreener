@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import pandas as pd
 
-from .context import ASKS, EITHER_WAY, EVENT, GOOD, HITS, LIFTS, SAID, WHY, group_members, moved, own_news, tone
+from .context import ASKS, EITHER_WAY, EVENT, GOOD, HITS, LIFTS, NEWS_DAYS, SAID, WHY, group_members, moved, own_news, tone
 from .names import PAPER, SHORT
 from .papers import generated, newsroom
 
@@ -26,7 +26,7 @@ OWN, KIND, WHOLE = 0.02, 0.01, 0.004  # what counts as a move worth a search: of
 OWN_FOLLOWED = 0.01                   # the same for a stock the app has told people to buy or hold
 AGAIN = timedelta(hours=2)            # a day the papers haven't finished with is searched again
 SETTLED = timedelta(hours=5)          # after the close they have
-KEEP, REMEMBER, WORKERS = 3, 45, 8
+KEEP, REMEMBER, WORKERS = 3, 45, 4    # headlines kept a move, days a search is remembered, searches at once (at eight Google starts refusing)
 INDEX = "^index"
 INDIAN = re.compile(r"\b(?:nifty|sensex|psu|psbs?|rbi|sebi|dalal|indian?|bse|nse|crore)\b", re.I)
 WORDS = {"IN": {INDEX: '(Sensex OR Nifty) (closes OR ends OR settles OR falls OR gains)', "PSU banks": '"PSU bank" OR "PSU banks"', "private banks": '"private banks" OR "private bank stocks"', "banks": '"Bank Nifty" OR "bank stocks"',
@@ -87,6 +87,7 @@ class Lookup:
         """Moves nothing stored explains: the index first, then sectors, then stocks: those the app
         follows, the newest day, the largest move."""
         done, moves = self.searched(), closes.tail(look + 1).ffill().pct_change(fill_method=None).iloc[1:]
+        moves = moves[[d > (now - timedelta(days=NEWS_DAYS - 2)).date() for d in moves.index]]  # older headlines aren't used
         if moves.empty:
             return []
         before = dict(zip(moves.index, closes.index[-len(moves) - 1:-1]))
@@ -140,11 +141,11 @@ class Lookup:
     def look(self, x: Move) -> list[dict]:
         return self.news.search(self.query(x.what), date.fromisoformat(x.before) - timedelta(days=1), date.fromisoformat(x.day) + timedelta(days=2))
 
-    def written(self, at: datetime, mv: Move, clear: int, size: float | None) -> datetime | None:
+    def written(self, at: datetime, mv: Move, clear: int, size: float | None, title: str = "") -> datetime | None:
         """When a story about that day's move was written, or None when it isn't about that day.
         Of older stories Google gives only the date, that of California: in India such a story came
         out between 13:30 on that day and 13:30 on the next."""
-        e, tz = {"when": at.isoformat(), "kind": "news", "title": ""}, self.m.cal.tz
+        e, tz = {"when": at.isoformat(), "kind": "news", "title": title}, self.m.cal.tz
         if at.astimezone(timezone.utc).time() not in (time(8), time(7)) or self.m.id != "IN":
             return at if self.context._on(e, mv.before, mv.day) else None
         off = lambda move: abs(size - abs(move)) if move * mv.way > 0 else 9.0  # how badly the size given fits a session's move
@@ -180,12 +181,12 @@ class Lookup:
                 size = quoted(t) if clear else None
                 if clear == -mv.way or size is not None and size > 3 * abs(mv.size) + 0.02:  # the other way, or another period's move
                     continue
-                at = self.written(it["published"], mv, clear, size)
+                at = self.written(it["published"], mv, clear, size, title)
                 if at is None:
                     continue
                 row["published"] = at
                 first = self.news.tie(re.split(r"[;?|]|\. ", t)[0], "", "")  # "X's promoter sells a stake; A, B among buyers" is X's news
-                why, event = up != down and says_why(t, mv.way), mv.what in first and bool(EVENT.search(t)) and not LENDS.search(t)
+                why, event = up != down and says_why(t, mv.way), mv.what in first and "?" not in t and bool(EVENT.search(t)) and not LENDS.search(t)
                 rank = 4 + known + event if why and (known or not ASKS.search(t)) else 2 if event and known else None
             if rank is not None:
                 best.append((rank, row))
@@ -229,7 +230,7 @@ class Lookup:
                         self.store.save_news({**row, **self.news.score(row["title"])}, self.m.id)
                 found += bool(keep)
                 done[f"{x.what} {x.day}"] = now.isoformat()
-            if failed > WORKERS // 2:
+            if failed >= WORKERS // 2:
                 break  # refused or unreachable: the rest waits for the next refresh
         oldest = (now.date() - timedelta(days=REMEMBER)).isoformat()
         self.store.put(self.key, {k: v for k, v in done.items() if k.rsplit(" ", 1)[1] >= oldest})

@@ -7,6 +7,7 @@ from quantscreener.config import Settings
 from quantscreener.data.base import IST
 from quantscreener.markets import get_markets
 from quantscreener.news.context import Context, about_groups, group_members, moved, own_news, tone
+from quantscreener.news.names import names_for
 from quantscreener.news.engine import impact_weight, lexicon_sentiment
 from quantscreener.storage import Store
 
@@ -95,7 +96,8 @@ def test_what_a_headline_means():
 def test_groups():
     assert about_groups("Banking stocks slip as RBI tightens norms") == ["banks"] and about_groups("ITC shares rise") == []
     assert about_groups("Karnataka Bank shares jump 8%") == about_groups("Tata Steel shares surge") == about_groups("RBI fines three co-operative banks") == []
-    assert about_groups("Adani Power stocks up", ["adani power"]) == [] and about_groups("SBI, PNB: Nifty PSU Bank falls 3%", ["sbi", "pnb"]) == ["PSU banks"]
+    without = lambda t: about_groups(names_for("IN").blank(t))  # a company's own name says nothing about its sector
+    assert without("Adani Power stocks up") == [] and without("SBI, PNB: Nifty PSU Bank falls 3%") == ["PSU banks"]
     assert tone({"title": "RBI imposes penalty on private banks"}, group=True) == 0 and tone({"title": "IT stocks tumble on visa curbs"}, group=True) == -1
     assert about_groups("PSU banks slide, bank stocks weak") == ["PSU banks"] and about_groups("IT stocks rally as rupee weakens") == ["IT companies"]
     g = group_members(SECTORS)

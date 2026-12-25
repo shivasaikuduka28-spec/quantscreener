@@ -565,7 +565,7 @@ function daysTable(d, m) {
       const own = reportedOn(d, m.sym, x), all = d.market_days?.[x.day];
       const said = [...own, ...(all && Math.abs(x.market || 0) >= 0.005 && Math.sign(x.market) === Math.sign(x.r) ? [all] : [])];
       return `<tr class="day"><td class="l">${dayOf(x.day)}</td>${share(x.r)}${share(x.market)}${share(x.group)}</tr>` +
-        `<tr class="why"><td class="l" colspan="4">${said.length ? events(said, 3) : `<span class="muted">${d.news_from && x.day < d.news_from ? `Our stored headlines start on ${dayOf(d.news_from)}.` : "We saw no headline or filing that gives a reason."}</span>`}</td></tr>`;
+        `<tr class="why"><td class="l" colspan="4">${said.length ? events(said, 3) : `<span class="muted">${d.on_days?.[m.sym]?.[x.day] ? "We searched the news of that day and found no reason." : d.news_from && x.day < d.news_from ? `Our stored headlines start on ${dayOf(d.news_from)}.` : "We saw no headline or filing that gives a reason."}</span>`}</td></tr>`;
     }).join("") + "</tbody></table>";
 }
 /* What the tested rule does with a stock that stands here. */

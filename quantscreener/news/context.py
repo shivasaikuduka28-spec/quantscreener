@@ -12,6 +12,8 @@ import logging
 import re
 from datetime import datetime, timedelta
 
+from .names import PAPER
+
 log = logging.getLogger(__name__)
 
 PSU_BANKS = {"SBIN", "PNB", "BANKBARODA", "CANBK", "UNIONBANK", "INDIANB", "BANKINDIA", "MAHABANK", "IOB", "UCOBANK", "CENTRALBK", "PSB"}
@@ -65,6 +67,7 @@ COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|d
 ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
 # a sector's fall is a warning only when the headline says what caused it: the price already tells the rest
 CAUSE = re.compile(r"\b(?:after|as|amid|following|over(?! (?:\d|₹|rs\b))|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
+SAID = re.compile(r"\b(?:after|as|amid|despite)\b", re.I)  # what happened comes before it, why after
 # "pension liabilities hit PSU bank stocks", "a proposed bill lifts lenders": the cause comes first
 _PRICES = r"\b[^,;:|]{0,40}?\b(?:stocks?|shares?|banks?|lenders?|index|markets?)\b"
 HITS = re.compile(r"\b(?:hits?|drags?|dents?|weighs? on|spooks?|pressures?|batters?|hammers?|rattles?)" + _PRICES, re.I)
@@ -83,8 +86,11 @@ DRIVER = re.compile(r"\b(?:fed(?:'s|’s)?|fomc|powell|warsh|(?:interest |repo )
 _WHO = r"\b(?:sensex|nifty(?: ?50)?|markets?|indices|equit(?:y|ies)|shares|stocks|dalal street|s&p 500|dow(?: jones)?|nasdaq|wall street)\b(?:(?!\b(?:on|as|after|amid|despite|following)\b)[^,;:|]){0,30}?"
 MOVED = (re.compile(_WHO + r"\b(?:ris(?:e|es|ing)|rose|gain(?:s|ed)?|climb\w*|advanc\w+|up|surg\w+|soar\w*|rall(?:y|ies|ied)|jump\w*|zoom\w*|rebound\w*|recover\w*|higher)\b", re.I),
          re.compile(_WHO + r"\b(?:fall(?:s|ing)?|fell|drop\w*|slid\w*|slip\w*|declin\w+|shed\w*|los(?:e|es|ing|t)|down|sink\w*|sank|tumbl\w+|slump\w*|plung\w+|crash\w*|tank\w*|lower|sell-?off)\b", re.I))
-PAPER = re.compile(r"\s+[-|–] [^-|–]{2,60}$")  # Google News ends a headline with who wrote it
 # "iPhone 17 Pro at Rs 49,990? Check Reliance Digital Christmas offer" is an advert
+# events that may move a stock, whichever way
+EVENT = re.compile(r"\b(?:stake|(?:block|bulk) deals?|qip|offer for sale|ofs|rights issue|fund ?rais\w+|(?:de)?mergers?|acqui\w+|takeover|buyback|(?:wins?|bags?|secures?|large|new|mega) (?:\w+ ){0,3}?(?:orders?|contracts?|deals?)|"
+                   r"results?|earnings|profit|margins?|nim|guidance|(?:price|profit|growth) targets?|target price|downgrad\w+|upgrad\w+|penalt(?:y|ies)|fine[ds]?|sebi|cbi|enforcement directorate|(?:tax|gst|legal|show[- ]cause) (?:notice|demand)|"
+                   r"court|verdict|msci|ftse|index (?:inclusion|exclusion|rejig)|lock-in|resign\w*|steps? down|quits|new (?:ceo|cfo|md)|usfda|form 483|tariffs?|outage|cyber\w*|strike|recall\w*|ex-dividend|bonus issue|stock split)\b", re.I)
 PROMO = re.compile(r"\b(?:christmas|diwali|dussehra|festive|new year|republic day|independence day|black friday|cyber monday|prime day|big billion)\b[^.;:]{0,30}"
                    r"\b(?:offers?|sale|deals?|discounts?)\b|\bexchange bonus\b|\bbank discount\b|\bprice drop\b|\bbest (?:deals|phones|laptops)\b", re.I)
 
@@ -104,11 +110,8 @@ def group_members(sectors: dict[str, str]) -> dict[str, set[str]]:
     return out
 
 
-def about_groups(text: str, names: list[str] | tuple = ()) -> list[str]:
-    """Which groups a headline is about, once the companies it names are taken out
-    (a narrower one hides the wider: "PSU banks" is not all banks)."""
-    for n in names:
-        text = re.sub(rf"(?<![a-z]){re.escape(n)}(?![a-z])", "·", text, flags=re.I)
+def about_groups(text: str) -> list[str]:
+    """Which groups a headline is about (a narrower one hides the wider: "PSU banks" is not all banks)."""
     hits = [name for name, pat, _ in GROUPS_IN if re.search(pat, text, re.I)]
     if "PSU banks" in hits or "private banks" in hits:
         hits = [h for h in hits if h != "banks"]
@@ -124,7 +127,7 @@ def tone(it: dict, group: bool = False) -> int:
         return 0
     if BAD.search(t) and not group:
         return -1
-    said = re.split(r"\b(?:after|as|amid|despite)\b", t, maxsplit=1, flags=re.I)[0]  # "recovers after falling 5%"
+    said = SAID.split(t, maxsplit=1)[0]  # "recovers after falling 5%"
     if len(it.get("symbols") or []) > 1 and all(w.search(said) for w in EITHER_WAY):
         return 0  # several companies moving different ways: the headline doesn't say which did what
     up, down = UP.search(said), DOWN.search(said)
@@ -214,9 +217,17 @@ class Context:
         if self._recent is None:
             since = (self.m.cal.now() - timedelta(days=days)).isoformat()
             rows = sorted(self.store.recent_news(self.m.id, since), key=lambda r: r["published"], reverse=True)
-            names = getattr(self.news, "aliases", None) or {}
-            self._recent = [{**r, "groups": about_groups(r["title"], [n for s in r["symbols"] for n in names.get(s, [])]) if self.m.id == "IN" else []} for r in rows]
+            tie = getattr(self.news, "retie", None) or (lambda r: r["symbols"])
+            self._recent = [{**r, "symbols": syms, "groups": self._groups(r["title"], syms)} for r in rows for syms in [tie(r)]]
         return self._recent
+
+    def _groups(self, title: str, syms: list[str]) -> list[str]:
+        """The sectors a headline is about. "Axis Bank falls 2% as private banks slip" is about Axis Bank."""
+        if self.m.id != "IN":
+            return []
+        names = getattr(self.news, "names", None)
+        t = names.blank(title) if names else title
+        return about_groups(SAID.split(t, maxsplit=1)[0] if len(syms) == 1 else t)
 
     @staticmethod
     def _about(sym: str, it: dict, sectors: dict[str, str]) -> bool:
@@ -288,16 +299,28 @@ class Context:
                 out[s] = xs[:n] if len(xs) <= n else sorted(_mix(xs, n), key=lambda e: e["when"], reverse=True)
         return out
 
-    def on_big_days(self, big: dict[str, list[tuple[str, str, int]]], sectors: dict[str, str], n: int = 2) -> dict[str, dict[str, list[dict]]]:
+    def group_day(self, group: str, before: str, day: str, way: int) -> bool:
+        """Whether a stored headline says why a sector moved that way that day."""
+        for it in self.recent():
+            e = {"when": it["published"], "kind": "sector", "title": it["title"]}
+            if group in it["groups"] and self._on(e, before, day):
+                clear = tone(it, group=True) or moved(it["title"])
+                if clear == way and self._explains(e, clear) >= 4:
+                    return True
+        return False
+
+    def on_big_days(self, big: dict[str, list[tuple[str, str, int]]], sectors: dict[str, str], n: int = 2, own: bool = False) -> dict[str, dict[str, list[dict]]]:
         """{stock: {day: what may explain that day's move}} for each stock's big days (followup.big_days):
-        what names a cause first, and nothing that points the other way."""
+        what names a cause first, and nothing that points the other way. With `own`, only what is
+        about the company itself and says something."""
         got, sector, says = self._gather(list(big), sectors)
         out: dict[str, dict[str, list[dict]]] = {}
         for s, days in big.items():
-            mine = got[s] + [e for es in sector[s] for e in es]
+            mine = got[s] + ([] if own else [e for es in sector[s] for e in es])
             for before, day, way in days:
                 tones = {id(e): says.get((e["when"], e["title"]), 0) for e in mine}
-                fits = [e for e in _once(e for e in mine if self._on(e, before, day)) if tones[id(e)] != -way]
+                fits = [e for e in _once(e for e in mine if self._on(e, before, day)) if tones[id(e)] != -way
+                        and (not own or e["kind"] == "filing" or tones[id(e)] or EVENT.search(e["title"]))]
                 if fits:
                     out.setdefault(s, {})[day] = sorted(fits, key=lambda e: -self._explains(e, tones[id(e)]))[:n]
         return out
@@ -323,21 +346,23 @@ class Context:
         cause = CAUSE.search(t) or HITS.search(t) or LIFTS.search(t)
         return (2 if way else 0) + (2 if way and cause else 0) + bool(DRIVER.search(t)) + (e["kind"] == "news")
 
+    def why_market(self, it: dict, day: str, way: int) -> int | None:
+        """How well a headline says why the whole market moved that way that day (3 best, 0 worst), or None:
+        2 for naming a cause, 1 for being written after the close."""
+        at, t = it["published"][11:16], PAPER.sub("", it["title"])
+        if it["published"][:10] != day or at < f"{self.m.cal.open:%H:%M}" or not MARKET[self.m.id].search(t) or GUESS.search(t) or not (DRIVER.search(t) or WHY.search(t)) or moved(t) != way:
+            return None
+        return 2 * bool(DRIVER.search(t)) + (at >= f"{self.m.cal.close:%H:%M}")
+
     def market_days(self, days: list[tuple[str, str, int]]) -> dict[str, dict]:
         """{day: the headline that best says why the whole market moved that day}. One that names a
         cause goes first, then one written after the close; a forecast is not a reason."""
-        opens, closes, out = f"{self.m.cal.open:%H:%M}", f"{self.m.cal.close:%H:%M}", {}
+        out = {}
         for _, b, way in days:
             best = None
             for it in self.recent():  # newest first
-                at, t = it["published"][11:16], PAPER.sub("", it["title"])
-                if it["published"][:10] != b or at < opens or not MARKET[self.m.id].search(t) or GUESS.search(t) or not (DRIVER.search(t) or WHY.search(t)):
-                    continue
-                if moved(t) != way:
-                    continue
-                late = at >= closes
-                rank = (bool(DRIVER.search(t)), late)
-                if best is None or rank > best[0] or rank == best[0] and late:  # of those after the close, the first
+                rank = self.why_market(it, b, way)
+                if rank is not None and (best is None or rank > best[0] or rank == best[0] and rank % 2):  # of those after the close, the first
                     best = rank, {"when": it["published"], "kind": "market", "title": it["title"], "link": it.get("link"), "source": it.get("source")}
             if best:
                 out[b] = best[1]

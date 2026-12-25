@@ -2,7 +2,8 @@ import httpx
 import pandas as pd
 
 from quantscreener.data import nse_indices
-from quantscreener.news.engine import match_symbols, name_aliases
+from quantscreener.news.engine import match_symbols
+from quantscreener.news.names import name_aliases
 from quantscreener.picks import select
 
 CSV = "﻿Company Name,Industry,Symbol,Series,ISIN Code\n" + "\n".join(
@@ -66,8 +67,9 @@ def test_picks_take_up_to_three_per_segment_in_order():
 
 
 def test_company_names_become_headline_aliases():
-    a = name_aliases({"FEDERALBNK": "The Federal Bank Ltd.", "DIXON": "Dixon Technologies (India) Ltd.",
+    a = name_aliases({"FEDERALBNK": "The Federal Bank Ltd.", "DIXON": "Dixon Technologies (India) Ltd.", "NEWCO": "Newco Ltd.",
                       "BANKINDIA": "Bank of India", "MRF": "MRF Ltd.", "TCS": "Tata Consultancy Services Ltd."},
                      {"TCS": ["tcs"]})
-    assert a == {"FEDERALBNK": ["federal bank"], "DIXON": ["dixon technologies"], "BANKINDIA": ["bank of india"]}
-    assert match_symbols("Dixon Technologies jumps; Federal Bank slips", "IN", a) == ["FEDERALBNK", "DIXON"]
+    assert a == {"FEDERALBNK": ["federal bank"], "DIXON": ["dixon technologies", "dixon tech", "dixon"], "BANKINDIA": ["bank of india"],
+                 "MRF": ["mrf"], "NEWCO": []}                                       # one short word: found by its ticker only
+    assert match_symbols("Dixon jumps; Federal Bank slips; NEWCO flat; newco", "IN", a) == ["FEDERALBNK", "DIXON", "NEWCO"]

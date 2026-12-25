@@ -41,6 +41,7 @@ from .models.forecaster import MultiHorizonForecaster
 from .models.index import IndexService
 from .news.context import Context
 from .news.engine import NewsEngine
+from .news.lookup import Lookup
 from .notify.channels import Notifier
 from .options.analytics import market_forward
 from .options.bhavcopy import SETTLES_ON_AVERAGE
@@ -72,6 +73,7 @@ class MarketDesk:
         self.picks = DailyPicks(store, m)
         self.screener.implied_source = self._stock_implied_vols
         self.context = Context(self.news, store, m, provider)
+        self.lookup = Lookup(self.news, self.context, store, m)
         self.screener.news_source = lambda syms, sectors: self._safe(self.context.bad_news, syms, sectors)
         # the tested ranking and the paper portfolio run on it: India only (no rule passed the test for the US list)
         nse_files = (settings.nse_history_dir or Path(settings.cache_dir or "data/cache") / "nse_history") if provider.name != "synthetic" else None
@@ -157,6 +159,8 @@ class MarketDesk:
             if screen:
                 self._safe(self._log_signals)
             self._safe(self._score_signals)
+            if screen:
+                self._safe(self._look_up, now)
             self.state["followup"] = self._safe(self._follow_up)
             if self.m.has_options:
                 if opt:
@@ -172,6 +176,18 @@ class MarketDesk:
             self._run_alerts(news, fc, opt, new_picks)
             self.notifier.broadcast("update", {"market": self.m.id, "updated_at": now.isoformat()})
             return self.state
+
+    def _look_up(self, now: datetime):
+        """Search the news for what moved a stock, a sector or the index when nothing stored says why."""
+        rows = (self.screener.last or {}).get("rows", [])
+        n = self.s.news_lookups * (1 if self._active() else 3)
+        if n <= 0 or self.s.synthetic or not rows:
+            return
+        closes = followup.closes_frame({r["symbol"]: self.screener._prices[r["symbol"]] for r in rows if r["symbol"] in self.screener._prices})
+        idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
+        t = time.time()
+        got = self.lookup.run(closes, idx, self.screener.universe, followup.groups_of(rows), self._safe(self._followed) or set(), now, n)
+        log.info("%s news searches: %s in %.0fs", self.m.id, got, time.time() - t)
 
     def _models(self, sentiment: float, inputs: dict, data) -> dict:
         """The CPU-heavy part of a refresh (runs on the compute thread)."""
@@ -535,6 +551,9 @@ class MarketDesk:
         new = self._safe(lambda: ctx.events(syms, self.screener.universe, n=3)) or {}
         big = followup.big_days(followup.closes_frame({s: df for s, df in self.screener._prices.items() if s in set(syms)}), n=12)
         on = self._safe(lambda: ctx.on_big_days(big, self.screener.universe)) or {}
+        for s, days in (self._safe(self.lookup.nothing_found) or {}).items():  # searched in vain: the page says so
+            for d in days & {b for _, b, _ in big.get(s, [])}:
+                on.setdefault(s, {}).setdefault(d, [])
         whole = idx.dropna().to_frame("index").set_axis([ts.date() for ts in idx.dropna().index])
         market = self._safe(lambda: ctx.market_days(followup.big_days(whole, n=12, least=0.004).get("index", []))) or {}
         # a sector's story is every member's: told once, and pointed to

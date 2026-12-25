@@ -17,19 +17,22 @@ import math
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from urllib.parse import quote_plus
 
 import numpy as np
 
 from ..data.base import IST, NSE, now_ist
 from ..universe import NIFTY50
+from .names import headline, name_aliases, names_for
 
 log = logging.getLogger(__name__)
 
 BRIEF_LEAD = timedelta(minutes=75)  # a session's market brief is written from this long before the open
 BRIEF_SHOWN = timedelta(hours=18)   # and shown until it is yesterday's news
 
+RETIED = "2026-12-27"  # headlines from then on were tied to companies by names.py when they were stored
 FEEDS_IN = {
     "Google News: Nifty/Sensex": "https://news.google.com/rss/search?q=Nifty+OR+Sensex+OR+%22stock+market%22+India+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
     "Google News: RBI/economy": "https://news.google.com/rss/search?q=RBI+OR+inflation+OR+GDP+India+economy+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
@@ -139,54 +142,6 @@ HIGH_IMPACT_US = {
 }
 MARKET_IMPACT = {"IN": HIGH_IMPACT_IN, "US": HIGH_IMPACT_US}
 
-ALIASES_IN = {
-    "RELIANCE": ["reliance industries", "ril", "reliance"], "TCS": ["tcs", "tata consultancy"],
-    "HDFCBANK": ["hdfc bank"], "ICICIBANK": ["icici bank"], "INFY": ["infosys"], "SBIN": ["sbi", "state bank"],
-    "BHARTIARTL": ["airtel", "bharti"], "ITC": ["itc"], "LT": ["larsen", "l&t"], "KOTAKBANK": ["kotak"],
-    "AXISBANK": ["axis bank"], "HINDUNILVR": ["hul", "hindustan unilever"], "BAJFINANCE": ["bajaj finance"],
-    "BAJAJFINSV": ["bajaj finserv"], "MARUTI": ["maruti"], "M&M": ["mahindra", "m&m"], "SUNPHARMA": ["sun pharma"],
-    "TITAN": ["titan"], "ASIANPAINT": ["asian paints"], "WIPRO": ["wipro"], "HCLTECH": ["hcl tech", "hcltech"],
-    "TECHM": ["tech mahindra"], "ULTRACEMCO": ["ultratech"], "NTPC": ["ntpc"], "POWERGRID": ["power grid"],
-    "ONGC": ["ongc"], "COALINDIA": ["coal india"], "ADANIENT": ["adani enterprises", "adani"],
-    "ADANIPORTS": ["adani ports"], "TATASTEEL": ["tata steel"], "TMPV": ["tata motors"], "JSWSTEEL": ["jsw steel"],
-    "HINDALCO": ["hindalco"], "GRASIM": ["grasim"], "NESTLEIND": ["nestle"], "CIPLA": ["cipla"],
-    "DRREDDY": ["dr reddy"], "APOLLOHOSP": ["apollo hospitals"], "EICHERMOT": ["eicher", "royal enfield"],
-    "BAJAJ-AUTO": ["bajaj auto"], "HDFCLIFE": ["hdfc life"], "SBILIFE": ["sbi life"], "BEL": ["bharat electronics"],
-    "TRENT": ["trent", "zudio"], "ETERNAL": ["eternal", "zomato", "blinkit"], "JIOFIN": ["jio financial"],
-    "SHRIRAMFIN": ["shriram finance"], "INDIGO": ["indigo", "interglobe"], "TATACONSUM": ["tata consumer"],
-    "MAXHEALTH": ["max healthcare"],
-}
-ALIASES = ALIASES_IN
-# Company names as they appear in US headlines. Ambiguous words (Target, Visa
-# the travel document, "ups") are avoided; tickers are matched separately.
-ALIASES_US = {
-    "AAPL": ["apple", "iphone"], "MSFT": ["microsoft"], "NVDA": ["nvidia"], "AVGO": ["broadcom"],
-    "ORCL": ["oracle"], "CRM": ["salesforce"], "ADBE": ["adobe"], "AMD": ["amd", "advanced micro devices"],
-    "CSCO": ["cisco"], "ACN": ["accenture"], "IBM": ["ibm"], "QCOM": ["qualcomm"], "TXN": ["texas instruments"],
-    "INTU": ["intuit"], "NOW": ["servicenow"], "AMAT": ["applied materials"], "MU": ["micron"], "INTC": ["intel"],
-    "GOOGL": ["alphabet", "google", "youtube", "waymo"], "META": ["meta platforms", "meta", "facebook", "instagram",
-                                                                   "whatsapp"],
-    "NFLX": ["netflix"], "DIS": ["disney"], "CMCSA": ["comcast"], "T": ["at&t"], "VZ": ["verizon"],
-    "TMUS": ["t-mobile"], "AMZN": ["amazon", "aws"], "TSLA": ["tesla"], "HD": ["home depot"],
-    "MCD": ["mcdonald's", "mcdonalds"], "NKE": ["nike"], "SBUX": ["starbucks"], "LOW": ["lowe's", "lowes"],
-    "BKNG": ["booking holdings"], "TJX": ["tjx"], "WMT": ["walmart"], "PG": ["procter & gamble", "p&g"],
-    "KO": ["coca-cola"], "PEP": ["pepsico", "pepsi"], "COST": ["costco"], "PM": ["philip morris"],
-    "MO": ["altria"], "MDLZ": ["mondelez"], "BRK-B": ["berkshire"], "JPM": ["jpmorgan", "jp morgan"],
-    "V": ["visa inc"], "MA": ["mastercard"], "BAC": ["bank of america"], "WFC": ["wells fargo"],
-    "GS": ["goldman sachs", "goldman"], "MS": ["morgan stanley"], "AXP": ["american express", "amex"],
-    "BLK": ["blackrock"], "C": ["citigroup", "citi"], "SCHW": ["charles schwab", "schwab"],
-    "SPGI": ["s&p global"], "LLY": ["eli lilly", "lilly"], "UNH": ["unitedhealth"],
-    "JNJ": ["johnson & johnson", "j&j"], "ABBV": ["abbvie"], "MRK": ["merck"], "PFE": ["pfizer"],
-    "TMO": ["thermo fisher"], "ABT": ["abbott"], "DHR": ["danaher"], "AMGN": ["amgen"],
-    "ISRG": ["intuitive surgical"], "GILD": ["gilead"], "CAT": ["caterpillar"],
-    "GE": ["general electric", "ge aerospace"], "HON": ["honeywell"], "UNP": ["union pacific"],
-    "UPS": ["united parcel"], "RTX": ["rtx", "raytheon"], "BA": ["boeing"], "DE": ["deere"],
-    "LMT": ["lockheed"], "XOM": ["exxon"], "CVX": ["chevron"], "COP": ["conocophillips"],
-    "NEE": ["nextera"], "DUK": ["duke energy"], "SO": ["southern company"], "PLD": ["prologis"],
-    "AMT": ["american tower"], "LIN": ["linde"],
-}
-MARKET_ALIASES = {"IN": ALIASES_IN, "US": ALIASES_US}
-# Upper-case tickers that are also everyday words: only matched as $TICK or EXCH:TICK.
 # A headline is kept only if it names a stock in the universe or one of these
 # market terms: the general business feeds also carry film, lifestyle and
 # gadget stories, which would clutter the list and dilute the sentiment.
@@ -215,6 +170,7 @@ def is_relevant(text: str, symbols: list[str], market: str = "IN") -> bool:
     return bool(symbols) or bool(MARKET_TERMS.get(market, MARKET_TERMS["IN"]).search(text))
 
 
+# upper-case tickers that are also everyday words: only matched as $TICK or EXCH:TICK
 _TICKER_WORDS = {"NOW", "LOW", "CAT", "COST", "ALL", "ON", "IT", "AI", "SO", "DE", "GE", "HD", "MA", "MS", "GS",
                  "PG", "PM", "MO", "KO", "BA", "C", "T", "V", "DIS", "LIN", "AMT", "UPS", "HON", "NEE", "MU", "CL"}
 
@@ -251,43 +207,19 @@ def impact_weight(text: str, market: str = "IN") -> float:
     return float(min(1.0, 0.3 + max([w for k, w in table.items() if re.search(rf"\b{re.escape(k)}\b", t)], default=0.0)))
 
 
-_SUFFIXES = re.compile(r"(?:\b(?:limited|ltd\.?|co\.?|company|corporation|corp\.?|inc\.?)|\(india\))\s*$")
-
-
-def name_aliases(names: dict[str, str], known: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Headline aliases from company names for symbols without hand-written
-    ones: "Federal Bank Ltd." -> "federal bank". Short single words are skipped
-    (too many false matches)."""
-    out = {}
-    for sym, name in (names or {}).items():
-        if sym in known or not name or name == sym:
-            continue
-        n = name.lower().strip()
-        for _ in range(4):
-            n = _SUFFIXES.sub("", n).strip(" .,&")
-        n = re.sub(r"^the\s+", "", n)
-        if len(n.split()) >= 2 or len(n) >= 7:
-            out[sym] = [n]
-    return out
-
-
 def match_symbols(text: str, market: str = "IN", aliases: dict | None = None) -> list[str]:
-    t = " " + text.lower() + " "
-    aliases = aliases or MARKET_ALIASES.get(market, ALIASES)
-    out = []
-    for sym, names in aliases.items():
-        # whole words only, and not inside hyphenated words ("meta-analysis", "start-ups")
-        if any(re.search(rf"(?<![a-z])(?<![a-z]-){re.escape(n)}(?![a-z])(?!-[a-z])", t) for n in names):
-            out.append(sym)
+    """The companies a text is about (names.py), and in US text also $NVDA, (NASDAQ: NVDA),
+    NYSE:KO, or a bare upper-case ticker that is not a common word."""
+    names = names_for(market, aliases)
+    out = names.symbols(text)
     if market == "US":
-        # $NVDA, (NASDAQ: NVDA), NYSE:KO, or a bare upper-case ticker that is not a common word
         for m in re.finditer(r"(?:\$|\b(?:NYSE|NASDAQ|Nasdaq)\s*:\s*)([A-Z]{1,5}(?:[.-][A-Z])?)\b", text):
             sym = m.group(1).replace(".", "-")
-            if sym in aliases and sym not in out:
+            if sym in names.aliases and sym not in out:
                 out.append(sym)
         for m in re.finditer(r"(?<![A-Za-z$])([A-Z]{3,5})(?![A-Za-z])", text):
             sym = m.group(1)
-            if sym in aliases and sym not in _TICKER_WORDS and sym not in out:
+            if sym in names.aliases and sym not in _TICKER_WORDS and sym not in out:
                 out.append(sym)
     return out
 
@@ -301,8 +233,9 @@ class NewsEngine:
         self.mid = market.id if market is not None else "IN"
         self.feeds = FEEDS_US if self.mid == "US" else FEEDS_IN
         self.universe = set(market.universe) if market is not None else set(NIFTY50)
-        base = MARKET_ALIASES.get(self.mid, ALIASES)
-        self.aliases = {**base, **name_aliases(getattr(market, "names", None) or {}, base)}
+        names = getattr(market, "names", None) or {}
+        self.aliases = name_aliases({s: names.get(s) for s in (market.universe if market is not None else NIFTY50)}, {}, self.mid)
+        self.names = names_for(self.mid, self.aliases)
         self.tz = market.cal.tz if market is not None else IST
         self.synthetic = synthetic
         self.items: dict[str, dict] = {}
@@ -323,7 +256,7 @@ class NewsEngine:
                 self.items[r["id"]] = {"id": r["id"], "title": r["title"], "summary": "", "link": r.get("link"),
                                        "source": r.get("source"), "published": ts.astimezone(self.tz),
                                        "market": self.mid, "sentiment": r.get("sentiment") or 0.0,
-                                       "impact": r.get("impact") or 0.0, "symbols": r.get("symbols") or [],
+                                       "impact": r.get("impact") or 0.0, "symbols": self.retie(r),
                                        "scored_by": r.get("scored_by") or "lexicon"}
             b = self.store.get(f"news_brief:{self.mid}") or {}
             # until 25 December 2026 a refused call stamped the old text with the new time: those dates are wrong
@@ -334,20 +267,58 @@ class NewsEngine:
     def _now(self) -> datetime:
         return now_ist().astimezone(self.tz)
 
+    def tie(self, title: str, summary: str = "", source: str = "") -> list[str]:
+        """The companies a story is about: those its headline names, else the only one its
+        summary does (Google's repeats the headline and who wrote it)."""
+        syms = match_symbols(headline(title, source), self.mid, self.aliases)
+        if syms or not summary or source.startswith("Google News"):
+            return syms
+        said = match_symbols(summary, self.mid, self.aliases)
+        return said if len(said) == 1 else []
+
+    def retie(self, r: dict) -> list[str]:
+        """The companies of a stored headline. Those stored before RETIED were matched by a rule
+        that took SBI Life for the State Bank of India and Kotak Neo's reports for Kotak Bank."""
+        syms = r.get("symbols") or []
+        if r["published"] >= RETIED:
+            return syms
+        t = headline(r["title"], r.get("source") or "")
+        named = match_symbols(t, self.mid, self.aliases)
+        read = r.get("scored_by") == "grok"  # an AI may know better whom a story concerns
+        return named + [s for s in syms if read and s not in named and not self.names.looks_like(t, s)]
+
     # ------------------------------------------------------------
     def _fetch_feed(self, name: str, url: str) -> list[dict]:
         try:
-            import feedparser
-            import httpx
-
-            r = httpx.get(url, timeout=12, follow_redirects=True,
-                          headers={"User-Agent": "Mozilla/5.0 (QuantScreener news reader)"})
-            feed = feedparser.parse(r.content)
+            return self._read_feed(name, url)
         except Exception as e:
             log.info("feed %s failed: %s", name, e)
             return []
+
+    def search(self, query: str, after: date, before: date) -> list[dict]:
+        """Google News on a query between two dates. Raises when it can't be read."""
+        q = quote_plus(f"{query} after:{after.isoformat()} before:{before.isoformat()}")
+        return self._read_feed("Google News: search", f"https://news.google.com/rss/search?q={q}&{self._place()}", limit=100, strict=True)
+
+    def _place(self) -> str:
+        return "hl=en-US&gl=US&ceid=US:en" if self.mid == "US" else "hl=en-IN&gl=IN&ceid=IN:en"
+
+    def score(self, text: str) -> dict:
+        """The word lists' reading of a text."""
+        return {"sentiment": lexicon_sentiment(text, self.mid), "impact": impact_weight(text, self.mid)}
+
+    def _read_feed(self, name: str, url: str, limit: int = 40, strict: bool = False) -> list[dict]:
+        import feedparser
+        import httpx
+
+        r = httpx.get(url, timeout=12, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 (QuantScreener news reader)"})
+        if strict:
+            r.raise_for_status()
+        feed = feedparser.parse(r.content)
+        if strict and not feed.get("version"):
+            raise ValueError("no feed in the answer")
         out = []
-        for e in feed.entries[:40]:
+        for e in feed.entries[:limit]:
             # some feeds escape their titles twice ("&amp;amp;"); the dashboard escapes once itself
             title = html.unescape(html.unescape(re.sub(r"\s+", " ", e.get("title", "")))).strip()
             if not title:
@@ -369,7 +340,6 @@ class NewsEngine:
                 "Nasdaq {d} as chip stocks {w2}", "{c} wins large Pentagon contract",
                 "DOJ antitrust probe into {c} weighs on shares", "Oil prices {d} as OPEC weighs output",
             ]
-            aliases = ALIASES_US
         else:
             templates = [
                 "Nifty {d} as FIIs {f} ahead of RBI policy", "{c} shares {d} after Q3 results {b} estimates",
@@ -377,7 +347,7 @@ class NewsEngine:
                 "Rupee {d} against dollar as US yields {m}", "{c} bags large order worth Rs 2,000 crore",
                 "SEBI probe into {c} unit, stock under pressure", "Wall Street rallies overnight; Asian markets open higher",
             ]
-            aliases = ALIASES_IN
+        aliases = {s: ns for s, ns in self.aliases.items() if ns}
         syms = list(aliases)
         out = []
         for i in range(12):
@@ -392,16 +362,13 @@ class NewsEngine:
         return out
 
     # ------------------------------------------------------------
-    def refresh(self, extra_queries: list[str] | None = None) -> dict:
+    def refresh(self) -> dict:
         if not self._hydrated:
             self._hydrate()
         if self.synthetic:
             raw = self._synthetic_items()
         else:
             feeds = dict(self.feeds)
-            loc = "hl=en-US&gl=US&ceid=US:en" if self.mid == "US" else "hl=en-IN&gl=IN&ceid=IN:en"
-            for q in extra_queries or []:
-                feeds[f"Google News: {q}"] = f"https://news.google.com/rss/search?q={q.replace(' ', '+')}+when:2d&{loc}"
             with ThreadPoolExecutor(max_workers=8) as ex:
                 raw = [x for lst in ex.map(lambda kv: self._fetch_feed(*kv), feeds.items()) for x in lst]
         new = []
@@ -411,11 +378,10 @@ class NewsEngine:
                 if key in self.items:
                     continue
                 text = f"{it['title']}. {it['summary']}"
-                syms = match_symbols(text, self.mid, self.aliases)
+                syms = self.tie(it["title"], it["summary"], it["source"])
                 if not is_relevant(text, syms, self.mid):
                     continue
-                it.update({"id": key, "market": self.mid, "sentiment": lexicon_sentiment(text, self.mid),
-                           "impact": impact_weight(text, self.mid), "symbols": syms, "scored_by": "lexicon"})
+                it.update({"id": key, "market": self.mid, **self.score(text), "symbols": syms, "scored_by": "lexicon"})
                 self.items[key] = it
                 new.append(it)
             cutoff = self._now() - timedelta(days=3)

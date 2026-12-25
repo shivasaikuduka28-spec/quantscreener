@@ -188,6 +188,35 @@ def test_what_was_reported_on_a_stock_s_big_days(ctx):
     assert not any("prediction" in e["title"] for e in ctx.events(["HDFCBANK"], SECTORS).get("HDFCBANK", []))
 
 
+@pytest.mark.parametrize("title", [
+    "PSU bank stocks beat others, surge up to 27% in one month",                 # a stretch of time
+    "PSU bank index zooms 18% this year as credit grows",
+    "PSU banks: Nifty PSU Bank fared best, gains 50% in 2026",
+])
+def test_a_month_or_a_year_does_not_explain_a_day(ctx, title):
+    headline(ctx, title, hours=20)
+    assert ctx.on_big_days({"SBIN": [("2026-12-11", "2026-12-14", 1)]}, SECTORS) == {}
+    headline(ctx, "PSU banks rally 4%, their biggest gain in three years", hours=19)  # a day's story, whatever it is compared with
+    assert len(ctx.on_big_days({"SBIN": [("2026-12-11", "2026-12-14", 1)]}, SECTORS)["SBIN"]["2026-12-14"]) == 1
+
+
+def test_a_market_round_up_is_not_news_of_a_sector(ctx):
+    headline(ctx, "Stock Market Live Updates: Sensex tumbles 376 points; FMCG, bank stocks slump 2%", hours=5)
+    assert ctx.events(["HDFCBANK"], SECTORS) == {}
+    headline(ctx, "Bank stocks slump 2% after RBI tightens provisioning", hours=5)
+    assert [e["title"] for e in ctx.events(["HDFCBANK"], SECTORS)["HDFCBANK"]] == ["Bank stocks slump 2% after RBI tightens provisioning"]
+
+
+def test_a_report_on_the_open_is_half_a_day_s_story(ctx):
+    days = [("2026-12-11", "2026-12-14", -1)]
+    headline(ctx, "Sensex slips marginally as crude rises - Mint", hours=22, source="Google News: Nifty/Sensex")
+    assert ctx.market_days(days) == {}                                             # "marginally" isn't this day
+    headline(ctx, "Nifty, Sensex open lower as crude surges above $90 - Mint", hours=22.5, source="Google News: Nifty/Sensex")
+    assert "open lower" in ctx.market_days(days)["2026-12-14"]["title"]            # better than nothing
+    headline(ctx, "Sensex falls 377 points as crude near $90 weighs - The Indian Awaaz", hours=15, source="Google News: Nifty/Sensex")
+    assert "377 points" in ctx.market_days(days)["2026-12-14"]["title"]
+
+
 def test_nothing_trades_overnight_in_india(ctx):
     """Bank of India, 4 December, 15:31: "Share Price Jumps Nearly 5%" is about that day, not the next session's rise."""
     big = {"SBIN": [("2026-12-11", "2026-12-14", 1)]}

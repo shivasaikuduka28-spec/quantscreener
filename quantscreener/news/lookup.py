@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import pandas as pd
 
-from .context import ASKS, EITHER_WAY, EVENT, GOOD, HITS, LIFTS, NEWS_DAYS, SAID, WHY, group_members, moved, own_news, tone
+from .context import ASKS, EITHER_WAY, HITS, LIFTS, NEWS_DAYS, PERIOD, SAID, WHY, group_members, happened, moved, own_news, tone, view
 from .names import PAPER, SHORT
 from .papers import generated, newsroom
 
@@ -171,13 +171,15 @@ class Lookup:
             if mv.what == INDEX:
                 rank = ctx.why_market({**row, "published": e["when"]}, mv.day, mv.way)
             elif mv.what in groups:
-                clear = tone(row, group=True) or moved(title)
+                clear, size = tone(row, group=True) or moved(title), quoted(t)
+                if size is not None and size > 3 * abs(mv.size) + 0.02 or PERIOD.search(t):  # another period's move
+                    continue
                 if clear == mv.way and (known or INDIAN.search(t)) and ctx._on(e, mv.before, mv.day) and ctx._explains(e, clear) >= 4:  # the move alone is known already
                     rank = ctx._explains(e, clear) + known
             elif mv.what in syms and not groups and own_news(title, "financ" in (sectors.get(mv.what) or "").lower()):
                 said = SAID.split(t, maxsplit=1)[0]
                 up, down = (bool(w.search(said)) for w in EITHER_WAY)
-                clear = tone(row) or moved(title) or (0 if up == down else 1 if up else -1) or bool(GOOD.search(t))
+                clear = tone(row) or moved(title) or (0 if up == down else 1 if up else -1) or view(title)
                 size = quoted(t) if clear else None
                 if clear == -mv.way or size is not None and size > 3 * abs(mv.size) + 0.02:  # the other way, or another period's move
                     continue
@@ -186,7 +188,7 @@ class Lookup:
                     continue
                 row["published"] = at
                 first = self.news.tie(re.split(r"[;?|]|\. ", t)[0], "", "")  # "X's promoter sells a stake; A, B among buyers" is X's news
-                why, event = up != down and says_why(t, mv.way), mv.what in first and "?" not in t and bool(EVENT.search(t)) and not LENDS.search(t)
+                why, event = up != down and says_why(t, mv.way), mv.what in first and happened(title) and not LENDS.search(t)
                 rank = 4 + known + event if why and (known or not ASKS.search(t)) else 2 if event and known else None
             if rank is not None:
                 best.append((rank, row))

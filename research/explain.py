@@ -29,8 +29,14 @@ def vain(d, closes, idx, sectors, syms, groups, n=14):
     done, look.searched = look.searched(), dict  # as if nothing had been searched yet
     left = [x for x in look.wanted(closes, idx, {s: sectors[s] for s in syms}, groups, set(syms), d.cal.now()) if x.what in closes]
     look.searched = lambda: done
-    with ThreadPoolExecutor(8) as ex:
-        found = list(ex.map(look.look, left))
+
+    def ask(x):
+        try:
+            return look.look(x)
+        except Exception:  # Google refuses after a few hundred
+            return []
+    with ThreadPoolExecutor(4) as ex:
+        found = list(ex.map(ask, left))
     print(f"\n## In vain: {len(left)} days\n")
     for x, items in zip(left, found):
         mine = [i for i in items if x.what in d.news.tie(i["title"], "", i["source"]) and x.before <= f"{i['published']:%Y-%m-%d}" <= x.day]

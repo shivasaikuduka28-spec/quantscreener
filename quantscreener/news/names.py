@@ -109,6 +109,7 @@ CALL = re.compile(rf"^{_WORDS} (?:(?:up|down)grades?|initiates?|reiterates?|reco
                   r"lowers?|boosts?|ups|retains?|maintains?|sets?|keeps?)\b[^,;:|]{0,60}?\b(?:price targets?|target prices?|targets? (?:on|for)|ratings?|stance|(?:buy|sell|hold|neutral|overweight|underweight|outperform|add|reduce) (?:call|on)))\b")
 VIEW = re.compile(rf"^{_WORDS} (?:says?|sees?|expects?|predicts?|forecasts?|projects?|warns?|bets?|picks?|prefers?|likes?|lists?|names?|flags?|suggests?|pegs?|thinks?|believes?|estimates?|strategists?|economists?|analysts?)\b")
 QUOTED = (re.compile(r"(?:\b(?:says?|said|according to|as per|per|by|from|at)|[:\-–—|]) ?$"), re.compile(r"^(?:$|\)| ?[-–—|]|'s (?:analysts?|economists?|strategists?|chief))"))
+RATED_AT = re.compile(r"\b(?:targets?|ratings?|upgraded?|downgraded?|initiated|coverage|reiterated|maintained|(?:to|at) (?:buy|sell|hold|neutral|overweight|underweight|outperform|underperform|equal[- ]weight))\b[^,;:|]{0,30}?\b(?:at|by|from) $")
 ELSEWHERE = re.compile(r"\b(?:nifty|sensex|stocks|markets?|gold|silver|crude|oil|rupee|dollar|gdp|inflation|economy|recession|rate (?:cuts?|hikes?)|fed|rbi|fomc|s&p 500|nasdaq|bitcoin|tariffs?|sectors?|earnings growth|treasur(?:y|ies)|yields?|pmi)\b")
 OWN = re.compile(r"\b(?:shares|stock (?:price|falls?|rises?|jumps?|slips?)|(?:net )?profit|net interest|q[1-4]|results|deposits?|npas?|loan growth|branch(?:es)?)\b")
 FAKE = re.compile(r"\b(?:fake|bogus|posing as|pretending to be|impersonat\w+)(?: an?)?(?: official| employee| officer| staff)?(?: of| from)? $")  # a fraud in a bank's name isn't the bank's
@@ -186,7 +187,7 @@ class Names:
     @staticmethod
     def _opinion(low: str, a: int, b: int, others: bool) -> bool:
         before, after = low[:a], low[b:]
-        if CALL.search(after):
+        if CALL.search(after) or others and RATED_AT.search(before):  # "Accenture gets a price target lift at Citi on ..."
             return True
         about_others = (others or bool(ELSEWHERE.search(before + after))) and not OWN.search(before + after)
         return about_others and bool(VIEW.search(after) or QUOTED[0].search(before) and QUOTED[1].search(after))

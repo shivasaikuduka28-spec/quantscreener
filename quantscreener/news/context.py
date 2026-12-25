@@ -74,6 +74,8 @@ _PRICES = r"\b[^,;:|]{0,40}?\b(?:stocks?|shares?|banks?|lenders?|index|markets?)
 HITS = re.compile(r"\b(?:hits?|drags?|dents?|weighs? on|spooks?|pressures?|batters?|hammers?|rattles?)" + _PRICES, re.I)
 LIFTS = re.compile(r"\b(?:lifts?|boosts?|cheers?|buoys?|props? up)" + _PRICES, re.I)
 # reports on the whole market; "Nifty Bank" and the like are about a sector
+OPENING = re.compile(r"\bopen(?:s|ed|ing)?\b|\b(?:early|morning|opening) (?:trade|deals|session)\b|\bintraday\b", re.I)  # half a day's story
+MILD = re.compile(r"\b(?:modest(?:ly)?|marginal(?:ly)?|slight(?:ly)?|flat|muted|unchanged|range-?bound)\b", re.I)
 MARKET = {"IN": re.compile(r"\bsensex\b|\bnifty(?: 50)?\b(?! ?(?:psu|bank|private|it\b|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare|mid|small|next|prediction|outlook))", re.I),
           "US": re.compile(r"\bs&p 500\b|\bwall street\b|\bdow\b|\bnasdaq\b|\bu\.?s\.? stocks\b", re.I)}
 TIPS = re.compile(r"\b(?:predictions?|outlook|support|resistance|strategy|buy or sell|to watch|check (?:key|support|levels?))\b", re.I)
@@ -101,7 +103,14 @@ ELSEWHERE = re.compile(r"\badrs?\b|\bnyse\b|\bnasdaq\b|\bwall street\b|\bovernig
 EVENT = re.compile(r"\b(?:stake|(?:block|bulk) deals?|qip|offer for sale|ofs|rights issue|fund ?rais\w+|(?:de)?mergers?|acqui\w+|takeover|buyback|(?:wins?|bags?|secures?|large|new|mega) (?:\w+ ){0,3}?(?:orders?|contracts?|deals?)|"
                    r"bagg?ing|results?|earnings|profit|margins?|nim|guidance|(?:price|profit|growth) targets?|target prices?|downgrad\w+|upgrad\w+|penalt(?:y|ies)|fine[ds]?|sebi|cbi|enforcement directorate|(?:tax|gst|legal|show[- ]cause) (?:notice|demand)|"
                    r"court|verdict|msci|ftse|index (?:inclusion|exclusion|rejig)|lock-in|resign\w*|steps? down|quits|new (?:ceo|cfo|md)|terminat\w+|clawback|usfda|form 483|tariffs?|outages?|cyber\w*|unauthori[sz]ed|hack(?:s|ed|ers?|ing)?|(?:data|security) breach|strike|recall\w*|ex-dividend|bonus issue|stock split)\b", re.I)
-GOOD = re.compile(r"\bupgrad\w+|\b(?:hikes?|raises?|lifts?|ups|boosts?|increases?)\b[^,;:|]{0,45}?\btarget|\bturns? (?:bullish|positive)|\b(?:wins?|bags?|secures?)\b|\bprofit (?:rises|jumps|surges|soars|climbs|grows|doubles|zooms)|\bbeats?\b", re.I)
+GOOD = re.compile(r"\bupgrad\w+|\b(?:hikes?|raises?|lifts?|ups|boosts?|increases?)\b[^,;:|]{0,45}?\btarget|\bturns? (?:bullish|positive)|\b(?:wins?|bags?|secures?)\b|\bprofit (?:rises|jumps|surges|soars|climbs|grows|doubles|zooms)|\bbeats?\b|\btargets?(?: price)?\b[^,;:|]{0,12}?\b(?:raised?|lift(?:ed)?|hiked?|boost(?:ed)?|increased?)\b", re.I)
+POOR = re.compile(r"\bdowngrad\w+|\b(?:cuts?|lowers?|trims?|slash(?:es)?|reduces?)\b[^,;:|]{0,45}?\btarget|\btargets?(?: price)?\b[^,;:|]{0,12}?\b(?:cut|lowered|trimmed|slashed|reduced)\b|\bturns? (?:bearish|negative|cautious)", re.I)
+# a date in the diary, not what came of it
+DIARY = re.compile(r"\bto (?:hold|host|announce|report|release|publish|present|participate|webcast|attend|speak)\b|\bconference call\b|\b(?:earnings|results?) (?:date|preview|calendar|call|transcript)\b|\bwhat to expect\b", re.I)
+# "up 27% in one month", "17% in November": a stretch of time, not a day. "Biggest fall in three years" is a day's
+_MONTHS = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+PERIOD = re.compile(rf"(?:%|per ?cent|pc)!? (?:returns? )?(?:(?:in|over|within|during) (?:the )?(?:last |past |just )?(?:(?:an?|one|two|three|four|five|six|twelve|\d+) (?:weeks?|months?|years?)|(?:two|three|four|five|six|[2-9]|\d\d) (?:sessions|days))|in (?:20\d\d|{_MONTHS})\b|since \w+|"
+                    r"so far\b|ytd\b|this (?:week|month|year)\b)|\b(?:fared|performed|gained|lost|returned) in 20\d\d\b|\b(?:weekly|monthly|yearly|annual) (?:gains?|loss(?:es)?|falls?|rise)\b", re.I)
 PROMO = re.compile(r"\b(?:christmas|diwali|dussehra|festive|new year|republic day|independence day|black friday|cyber monday|prime day|big billion)\b[^.;:]{0,30}"
                    r"\b(?:offers?|sale|deals?|discounts?)\b|\bexchange bonus\b|\bbank discount\b|\bprice drop\b|\bbest (?:deals|phones|laptops)\b", re.I)
 
@@ -157,6 +166,18 @@ def moved(title: str) -> int:
     t = PAPER.sub("", title)
     up, down = bool(MOVED[0].search(t) or LIFTS.search(t)), bool(MOVED[1].search(t) or HITS.search(t))
     return 0 if up == down else 1 if up else -1
+
+
+def view(title: str) -> int:
+    """Which way brokers changed their mind about a company: 1 or -1, else 0."""
+    t = PAPER.sub("", title)
+    return bool(GOOD.search(t)) - bool(POOR.search(t))
+
+
+def happened(title: str) -> bool:
+    """Whether a headline reports an event that may move a stock: no date in the diary, no question."""
+    t = PAPER.sub("", title)
+    return bool(EVENT.search(t)) and "?" not in t and not DIARY.search(t)
 
 
 def own_news(title: str, financial: bool = False) -> bool:
@@ -291,11 +312,11 @@ class Context:
         for it in self.recent():
             e = {"when": it["published"], "kind": "news", "title": it["title"], "link": it.get("link"), "source": it.get("source"), "sentiment": it.get("sentiment")}
             clear = tone(it, group=bool(it["groups"]))
-            way = says[(e["when"], e["title"])] = clear or moved(it["title"])
+            way = says[(e["when"], e["title"])] = clear or moved(it["title"]) or (0 if it["groups"] else view(it["title"]))
             for s in it.get("symbols") or []:
                 if s in want and self._about(s, it, sectors):
                     got[s].append(e)
-            if it["groups"] and way and not TIPS.search(it["title"]):
+            if it["groups"] and way and not TIPS.search(it["title"]) and not PERIOD.search(PAPER.sub("", it["title"])):
                 for g in it["groups"]:
                     by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g, "clear": bool(clear)})
         return got, {s: [by_group.get(g, []) for g, who in members.items() if s in who] for s in symbols}, says
@@ -307,7 +328,8 @@ class Context:
         out = {}
         for s in symbols:
             first = (since or {}).get(s)
-            xs = _once(e for e in got[s] + [e for es in sector[s] for e in [e for e in es if e["clear"]][:6]] if not first or e["when"][:10] >= first)
+            theirs = [e for es in sector[s] for e in [e for e in es if e["clear"] and not WRAP.search(e["title"])][:6]]
+            xs = _once(e for e in got[s] + theirs if not first or e["when"][:10] >= first)
             if xs:
                 # filings and sector news must not be crowded out by a stock with many headlines
                 out[s] = xs[:n] if len(xs) <= n else sorted(_mix(xs, n), key=lambda e: e["when"], reverse=True)
@@ -319,7 +341,7 @@ class Context:
             e = {"when": it["published"], "kind": "sector", "title": it["title"]}
             if group in it["groups"] and self._on(e, before, day):
                 clear = tone(it, group=True) or moved(it["title"])
-                if clear == way and self._explains(e, clear) >= 4:
+                if clear == way and self._explains(e, clear) >= 4 and not PERIOD.search(PAPER.sub("", it["title"])):
                     return True
         return False
 
@@ -334,7 +356,7 @@ class Context:
             for before, day, way in days:
                 tones = {id(e): says.get((e["when"], e["title"]), 0) for e in mine}
                 fits = [e for e in _once(e for e in mine if self._on(e, before, day)) if tones[id(e)] != -way
-                        and (not own or EVENT.search(e["title"]) or e["kind"] != "filing" and self._explains(e, tones[id(e)]) >= 4)]
+                        and (not own or happened(e["title"]) or e["kind"] != "filing" and self._explains(e, tones[id(e)]) >= 4)]
                 if fits:
                     out.setdefault(s, {})[day] = sorted(fits, key=lambda e: (-self._explains(e, tones[id(e)]), not newsroom(e["title"], e["source"])))[:n]
         return out
@@ -364,12 +386,12 @@ class Context:
         return (2 if way else 0) + (2 if way and cause else 0) + bool(DRIVER.search(t)) + (e["kind"] == "news")
 
     def why_market(self, it: dict, day: str, way: int) -> int | None:
-        """How well a headline says why the whole market moved that way that day (7 best, 0 worst), or None:
-        4 for naming a cause, 2 for a newsroom's, 1 for being written after the close."""
+        """How well a headline says why the whole market moved that way that day (7 is best), or None: 4 for
+        naming a cause, 2 for a newsroom's, 1 for being written after the close, 2 less for one on the open."""
         at, t = it["published"][11:16], PAPER.sub("", it["title"])
-        if it["published"][:10] != day or at < f"{self.m.cal.open:%H:%M}" or not MARKET[self.m.id].search(t) or GUESS.search(t) or not (DRIVER.search(t) or WHY.search(t)) or moved(t) != way:
+        if it["published"][:10] != day or at < f"{self.m.cal.open:%H:%M}" or not MARKET[self.m.id].search(t) or GUESS.search(t) or not (DRIVER.search(t) or WHY.search(t)) or MILD.search(t) or PERIOD.search(t) or moved(t) != way:
             return None
-        return 4 * bool(DRIVER.search(t)) + 2 * newsroom(it["title"], it.get("source")) + (at >= f"{self.m.cal.close:%H:%M}")
+        return 4 * bool(DRIVER.search(t)) + 2 * newsroom(it["title"], it.get("source")) + (at >= f"{self.m.cal.close:%H:%M}") - 2 * bool(OPENING.search(t))
 
     def market_days(self, days: list[tuple[str, str, int]]) -> dict[str, dict]:
         """{day: the headline that best says why the whole market moved that day}. One that names a

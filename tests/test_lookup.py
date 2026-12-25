@@ -180,6 +180,9 @@ FELL = Move("AXISBANK", "2026-12-17", "2026-12-18", -1, -0.03)
     "Axis Bank Issues Notice on Unclaimed Dividend; Shares Fall 3% - HDFC Sky",                  # a cause that isn't one
     "Police bust fake Axis Bank loan fraud - Mint",
     "Axis Bank opens festive exhibition - Mint",
+    "Axis Bank to announce Q3 results on January 16 - Mint",                                     # a date in the diary
+    "Axis Bank share price target raised to Rs 1,600 by Citi - Mint",                            # good news again
+    "Should you buy Axis Bank shares amid stake sale talk? - Mint",
 ])
 def test_what_is_not_a_reason(look, title):
     assert chosen(look, FELL, title) == []
@@ -191,9 +194,18 @@ def test_what_is_not_a_reason(look, title):
     "Why are Axis Bank shares falling today? - The Economic Times",                              # the article says why
     "Citi downgrades Axis Bank on margins - Reuters",
     "Axis Bank gets tax demand of Rs 900 crore - Moneycontrol.com",
+    "Axis Bank suspends Kenya app after unauthorised access attempt - ETLegalWorld",
+    "Axis Bank target price cut to Rs 1,200 at Citi - Mint",
 ])
 def test_what_is_a_reason(look, title):
     assert len(chosen(look, FELL, title)) == 1
+
+
+def test_a_sector_s_reason_is_about_that_day(look):
+    rose = Move("PSU banks", "2026-12-08", "2026-12-09", 1, 0.018)
+    at = lambda t: story(t, "2026-12-09T11:00:00+05:30")
+    assert chosen(look, rose, at("PSU bank stocks beat private lenders, surge up to 27% in one month as rates rise - The Economic Times"),
+                  at("PSU bank stocks jump 14% after a record quarter - Mint"), at("PSU bank stocks rise 2% as RBI eases rules - Mint")) == ["PSU bank stocks rise 2% as RBI eases rules"]
 
 
 def test_a_cause_goes_before_an_event_and_a_story_counts_once(look):

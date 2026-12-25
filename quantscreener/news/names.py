@@ -45,7 +45,7 @@ IN = {
     "IRCTC": "irctc", "IREDA": "ireda", "IRFC": "irfc", "ITC": "itc", "ITCHOTELS": "itc hotels|itc hotel", "ITI": "iti ltd|iti limited|iti shares|iti share price", "JBMA": "jbm auto",
     "JINDALSTEL": "jindal steel", "JIOFIN": "jio financial|jio finance|jiofin", "JSWINFRA": "jsw infra|jsw infrastructure", "JSWSTEEL": "jsw steel", "JUBLFOOD": "jubilant foodworks|jubilant food",
     "JYOTICNC": "jyoti cnc", "KALYANKJIL": "kalyan jewellers|kalyan jeweller", "KARURVYSYA": "karur vysya", "KAYNES": "kaynes", "KEC": "kec international", "KEI": "kei industries",
-    "KFINTECH": "kfin tech|kfintech", "KIRLOSENG": "kirloskar oil", "KOTAKBANK": "kotak mahindra bank|kotak mahindra|kotak bank|kotak", "KPITTECH": "kpit tech|kpit", "LALPATHLAB": "lal pathlabs|lal pathlab",
+    "KFINTECH": "kfin technologies|kfin tech|kfintech|kfin", "KIRLOSENG": "kirloskar oil", "KOTAKBANK": "kotak mahindra bank|kotak mahindra|kotak bank|kotak", "KPITTECH": "kpit tech|kpit", "LALPATHLAB": "lal pathlabs|lal pathlab",
     "LAURUSLABS": "laurus labs|laurus lab|laurus", "LENSKART": "lenskart", "LGEINDIA": "lg electronics", "LICHSGFIN": "lic housing|lic hfl",
     "LICI": "life insurance corporation|lic shares|lic share|lic stock|lic profit|lic net profit|lic results|lic q1|lic q2|lic q3|lic q4|lic ofs", "LODHA": "lodha|macrotech",
     "LT": "larsen & toubro|larsen and toubro|larsen|l&t", "LTF": "l&t finance", "LTM": "ltimindtree|lti mindtree|ltm shares|ltm share|ltm stock|ltm ltd|ltm limited", "LTTS": "l&t technology|l&t tech|ltts",
@@ -67,7 +67,7 @@ IN = {
     "TATASTEEL": "tata steel", "TATATECH": "tata technologies|tata tech", "TCS": "tata consultancy|tcs", "TDPOWERSYS": "td power", "TECHM": "tech mahindra|techm", "TIINDIA": "tube investments",
     "TITAN": "titan company|titan", "TMCV": "tata motors cv|tata motors commercial vehicles|tata motors commercial|tmcv|tata motors",
     "TMPV": "tata motors passenger vehicles|tata motors passenger|tata motors pv|tmpv|jaguar land rover|jlr|tata motors", "TORNTPHARM": "torrent pharma", "TRENT": "trent|zudio", "TVSMOTOR": "tvs motor|tvs motors",
-    "ULTRACEMCO": "ultratech", "UNIONBANK": "union bank of india|union bank", "UNITDSPR": "united spirits|diageo india", "UPL": "upl ltd|upl limited|upl shares|upl share", "URBANCO": "urban company", "VBL": "varun beverages", "VEDL": "vedanta",
+    "ULTRACEMCO": "ultratech", "UNIONBANK": "union bank of india|union bank", "UNITDSPR": "united spirits|diageo india", "UPL": "upl ltd|upl limited|upl shares|upl share", "URBANCO": "urban company", "VAML": "vedanta aluminium metal|vedanta aluminium", "VBL": "varun beverages", "VEDL": "vedanta", "VEDPOWER": "vedanta power",
     "VMM": "vishal mega mart", "VOLTAS": "voltas", "WAAREEENER": "waaree energies|waaree", "WELCORP": "welspun corp", "WIPRO": "wipro", "WOCKPHARMA": "wockhardt", "YESBANK": "yes bank",
     "ZYDUSLIFE": "zydus life|zydus",
 }
@@ -91,7 +91,7 @@ NOT_THEM = {
           r"reliance (?:on|upon|power|infra\w*|capital|communications?|comm|home|naval|general|securities|nippon|group|adag|health|money)|anand mahindra|club mahindra|mahindra (?:life\w*|holidays?|logistics|universit\w+|cie|racing)|"
           r"adani (?:realty|foundation|universit\w+|wilmar|cements?)|itc (?:claims?|refunds?|rules?|reversals?|mismatch|availment|fraud)|(?:gst|fake|input tax credit|ineligible) \(?itc|(?:tds|gst)(?:,| and| &|/|-)? ?tcs|"
           r"tcs (?:rates?|rules?|credits?|collected|on (?:foreign|remittances?|lrs|overseas|luxury|sale))|indigo paints?|titan (?:biotech|intech|securit\w+|submersible)|trent (?:boult|bridge|alexander\w*)|"
-          r"(?:reserve|central|state|exim|export-import|small industries development|industrial development|land development) bank of india|south indian bank|muthoot (?:microfin|fincorp|capital)|pnb (?:metlife|gilts)|"
+          r"(?:reserve|central|state|exim|export-import|small industries development|industrial development|land development) bank of india|south indian bank|muthoot (?:microfin|fincorp|capital)|pnb (?:metlife|gilts|rock)|(?:first|home|washington|citizens) federal bank|federal bank of|"
           r"inox (?:green|clean|india|leisure|air)|pvr inox|jindal (?:stainless|saw|worldwide|poly\w*|drilling)|vedanta (?:aluminium|power|oil|iron|steel)|motherson wiring|glenmark life|sun pharma advanced|waaree renewable\w*|zydus wellness|"
           r"wipro (?:consumer|lighting|enterprises|ge)|nmdc steel|iifl (?:securities|capital|wealth|samasta)|idbi (?:capital|trusteeship)|canara (?:robeco|hsbc)|siemens (?:healthineers|gamesa)|sri aurobindo|bosch (?:home|rexroth)|"
           r"tata motors finance|power grid (?:failures?|collapses?|outages?|operators?)|groww (?:mutual|amc|mf)|jio (?:financial|platforms)(?= services ipo)|angel one (?:mutual|amc)|hdfc bank (?:mutual|securities)|eternal (?:flame|love|youth)",
@@ -111,6 +111,7 @@ VIEW = re.compile(rf"^{_WORDS} (?:says?|sees?|expects?|predicts?|forecasts?|proj
 QUOTED = (re.compile(r"(?:\b(?:says?|said|according to|as per|per|by|from|at)|[:\-–—|]) ?$"), re.compile(r"^(?:$|\)| ?[-–—|]|'s (?:analysts?|economists?|strategists?|chief))"))
 ELSEWHERE = re.compile(r"\b(?:nifty|sensex|stocks|markets?|gold|silver|crude|oil|rupee|dollar|gdp|inflation|economy|recession|rate (?:cuts?|hikes?)|fed|rbi|fomc|s&p 500|nasdaq|bitcoin|tariffs?|sectors?|earnings growth|treasur(?:y|ies)|yields?|pmi)\b")
 OWN = re.compile(r"\b(?:shares|stock (?:price|falls?|rises?|jumps?|slips?)|(?:net )?profit|net interest|q[1-4]|results|deposits?|npas?|loan growth|branch(?:es)?)\b")
+FAKE = re.compile(r"\b(?:fake|bogus|posing as|pretending to be|impersonat\w+)(?: an?)?(?: official| employee| officer| staff)?(?: of| from)? $")  # a fraud in a bank's name isn't the bank's
 _SUFFIXES = re.compile(r"(?:\b(?:limited|ltd\.?|co\.?|company|corporation|corp\.?|inc\.?)|\(india\))\s*$")
 PAPER = re.compile(r"\s+[-|–] [^-|–]{2,60}$")  # Google News ends a headline with who wrote it
 _SAME = str.maketrans({"’": "'", "‘": "'", "é": "e", "É": "E", "\u00a0": " ", "–": "-", "‑": "-"})
@@ -152,7 +153,7 @@ class Names:
         others = {n for s, ns in SHORT.get(market, {}).items() if s not in aliases for n in ns}  # known, but not followed: nobody's headline
         words = sorted(set(self.by) | others, key=len, reverse=True)
         longer = "|".join(re.escape(w) for w in words)
-        self.rx = re.compile(rf"(?<![a-z0-9])(?<![a-z]-)(?:{'|'.join(x for x in (NOT_THEM.get(market), longer) if x)})(?![a-z0-9])(?!-[a-z])")
+        self.rx = re.compile(rf"(?<![a-z0-9])(?<![a-z]-)(?:{'|'.join(x for x in (NOT_THEM.get(market), longer) if x)})(?![a-z0-9])(?!-(?!led\b)[a-z])")
         caps = {s: s for s in aliases if len(s) >= 3 and s.isupper() and s not in _NOT_TICKERS} if market == "IN" else {}
         caps |= {c: s for c, s in _CAPS.get(market, {}).items() if s in aliases}
         self.caps = caps
@@ -175,8 +176,10 @@ class Names:
         named = {s for _, _, ss in got for s in ss}
         out = set()
         for a, b, ss in got:
+            if FAKE.search(low[:a]):
+                continue
             for s in ss:
-                if not (s in HOUSES and self._opinion(low, a, b, bool(named - set(ss)))):
+                if not (s in HOUSES and (low.startswith("-led", b) or self._opinion(low, a, b, bool(named - set(ss))))):
                     out.add(s)
         return [s for s in self.aliases if s in out]
 

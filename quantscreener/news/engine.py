@@ -26,6 +26,7 @@ import numpy as np
 from ..data.base import IST, NSE, now_ist
 from ..universe import NIFTY50
 from .names import headline, name_aliases, names_for
+from .papers import generated
 
 log = logging.getLogger(__name__)
 
@@ -252,6 +253,8 @@ class NewsEngine:
         try:
             since = (self._now() - timedelta(days=3)).isoformat()
             for r in self.store.recent_news(self.mid, since):
+                if generated(r["title"], r.get("source")):
+                    continue
                 ts = datetime.fromisoformat(r["published"])
                 self.items[r["id"]] = {"id": r["id"], "title": r["title"], "summary": "", "link": r.get("link"),
                                        "source": r.get("source"), "published": ts.astimezone(self.tz),
@@ -379,7 +382,7 @@ class NewsEngine:
                     continue
                 text = f"{it['title']}. {it['summary']}"
                 syms = self.tie(it["title"], it["summary"], it["source"])
-                if not is_relevant(text, syms, self.mid):
+                if generated(it["title"], it["source"]) or not is_relevant(text, syms, self.mid):
                     continue
                 it.update({"id": key, "market": self.mid, **self.score(text), "symbols": syms, "scored_by": "lexicon"})
                 self.items[key] = it

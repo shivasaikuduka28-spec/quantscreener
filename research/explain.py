@@ -20,6 +20,23 @@ from quantscreener import followup  # noqa: E402
 from quantscreener.data.base import to_tz  # noqa: E402
 from quantscreener.engine import Engine  # noqa: E402
 from quantscreener.news.context import MARKET, PAPER, group_members  # noqa: E402
+from quantscreener.news.papers import generated, newsroom, publisher  # noqa: E402
+
+
+def vain(d, closes, idx, sectors, syms, groups, n=14):
+    """What Google had to say on the days of these stocks for which nothing was good enough."""
+    look = d.lookup
+    done, look.searched = look.searched(), dict  # as if nothing had been searched yet
+    left = [x for x in look.wanted(closes, idx, {s: sectors[s] for s in syms}, groups, set(syms), d.cal.now()) if x.what in closes]
+    look.searched = lambda: done
+    with ThreadPoolExecutor(8) as ex:
+        found = list(ex.map(look.look, left))
+    print(f"\n## In vain: {len(left)} days\n")
+    for x, items in zip(left, found):
+        mine = [i for i in items if x.what in d.news.tie(i["title"], "", i["source"]) and x.before <= f"{i['published']:%Y-%m-%d}" <= x.day]
+        print(f"\n**{x.what} {x.day}: {x.size:+.1%}** (the day before {x.prior:+.1%}, the day after {x.later:+.1%}), {len(items)} found, {len(mine)} about it")
+        for i in mine[:n]:
+            print(f"* {i['published']:%m-%d %H:%M} {i['title'][:190]}")
 
 
 def main(which: str):
@@ -41,6 +58,7 @@ def main(which: str):
     closes = followup.closes_frame(px)
     big = followup.big_days(closes, n=12)
     groups = followup.groups_of([{"symbol": s, "industry": None, "sector": sectors[s]} for s in syms])
+    rows = d.store.recent_news("IN", ctx.recent()[-1]["published"])
     print("\n## The search")
     had = {r["id"] for r in ctx.recent()}
     for wave in (1, 2):
@@ -48,6 +66,9 @@ def main(which: str):
         print(f"* wave {wave}: {d.lookup.run(closes, idx, {s: sectors[s] for s in syms}, groups, set(syms), d.cal.now(), 120)} in {time.time() - t:.0f} s")
     for x in sorted((x for x in ctx.recent() if x["id"] not in had), key=lambda x: x["published"]):
         print(f"* {x['published'][5:16]} {','.join(x['symbols']) or ','.join(x['groups']) or 'market'}: {x['title'][:200]}")
+    for b, e in sorted(ctx.market_days(days).items()):
+        print(f"* the market on {b} ({100 * r[followup.date.fromisoformat(b)]:+.1f}%): {e['title'][:200]}")
+    vain(d, closes, idx, sectors, syms, groups)
     on = ctx.on_big_days(big, sectors)
     for g in sorted({g for x in ctx.recent() for g in x["groups"] if which in g.lower()}):
         print(f"\n## Every headline about {g}")
@@ -64,8 +85,14 @@ def main(which: str):
                 print(f"  * {e['when'][5:16]} {e['kind']}, {e['source']}: {e['title'][:200]}")
             if not on.get(s, {}).get(b) and b in d.lookup.nothing_found().get(s, set()):
                 print("  * searched, nothing found")
-    rows = d.store.recent_news("IN", ctx.recent()[-1]["published"])
     changed = [(set(r["symbols"]) - set(new), set(new) - set(r["symbols"]), r) for r in rows for new in [d.news.retie(r)] if set(new) != set(r["symbols"])]
+    print("\n## Who wrote it\n")
+    for kind, named in (("newsrooms", newsroom), ("generated, left out", generated), ("others", lambda *x: not newsroom(*x) and not generated(*x))):
+        c = Counter(publisher(x["title"], x["source"]) for x in rows if named(x["title"], x["source"]))
+        print(f"* {kind}: {sum(c.values())}: " + ", ".join(f"{k} {v}" for k, v in c.most_common(110)))
+    print("\n## Names\n")
+    for s in sorted(d.m.universe):
+        print(f"* {s} | {(d.m.names or {}).get(s)} | {', '.join(d.news.aliases.get(s) or [])}")
     print(f"\n## The matching: {len(changed)} of {len(rows)} stored headlines changed\n")
     for sign, at in (("no longer", 0), ("newly", 1)):
         print(f"* {sign} tied, by company: " + ", ".join(f"{s} {n}" for s, n in Counter(s for x in changed for s in x[at]).most_common(40)))

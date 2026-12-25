@@ -10,7 +10,7 @@ from quantscreener.config import Settings
 from quantscreener.data.base import IST, NSE
 from quantscreener.news.context import Context
 from quantscreener.news.engine import NewsEngine
-from quantscreener.news.lookup import INDEX, Lookup
+from quantscreener.news.lookup import INDEX, Lookup, Move, quoted, says_why
 from quantscreener.storage import Store
 
 PRIVATE = ["AXISBANK", "HDFCBANK", "ICICIBANK", "KOTAKBANK", "YESBANK", "RBLBANK"]
@@ -105,7 +105,8 @@ def test_a_refused_search_is_tried_again(look):
     many = prices(**{s: {"2026-12-17": (-1) ** i * 0.05, "2026-12-18": (-1) ** i * -0.06} for i, s in enumerate(PRIVATE + STATE)})
     look.answers[""] = RuntimeError("429")
     look.asked.clear()
-    assert run(look, many, n=60)["failed"] == len(look.asked) == 8  # the first batch refused: the rest is left for later
+    got = run(look, many, n=60)
+    assert got["failed"] == len(look.asked) == 8 and got["searched"] == 0  # the first batch refused: the rest is left for later
 
 
 def test_what_moved_with_its_kind_needs_the_sector_s_reason_not_its_own(look):
@@ -132,5 +133,79 @@ def test_the_index_is_explained_too(look):
 def test_the_most_useful_searches_come_first(look):
     closes = prices(AXISBANK={"2026-12-04": -0.05, "2026-12-18": -0.03}, SBIN={"2026-12-10": 0.012}, TCS={"2026-12-18": 0.06})
     want = look.wanted(closes, FLAT, SECTORS, KINDS, {"SBIN"}, NOW)
-    assert [(w, d) for w, _, d, _ in want] == [("SBIN", "2026-12-10"), ("TCS", "2026-12-18"), ("AXISBANK", "2026-12-18"), ("AXISBANK", "2026-12-04")]  # a followed stock's smaller move first
+    assert [(x.what, x.day) for x in want] == [("SBIN", "2026-12-10"), ("TCS", "2026-12-18"), ("AXISBANK", "2026-12-18"), ("AXISBANK", "2026-12-04")]  # a followed stock's smaller move first
     assert look.wanted(closes.iloc[:1], FLAT, SECTORS, KINDS, set(), NOW) == [] and np.isfinite(closes.to_numpy()).all()
+
+
+def story(title, at="2026-12-18T11:00:00+05:30"):
+    return {"title": title, "summary": "", "link": None, "source": "Google News: search", "published": datetime.fromisoformat(at)}
+
+
+def chosen(look, mv, *stories):
+    return [x["title"].rsplit(" - ", 1)[0] for x in look.choose(mv, [x if isinstance(x, dict) else story(x) for x in stories], SECTORS)]
+
+
+FELL = Move("AXISBANK", "2026-12-17", "2026-12-18", -1, -0.03)
+
+
+@pytest.mark.parametrize("title", [
+    "Axis Bank Share Price Target 2030: Fall After Results Explained - Univest",               # written to be found
+    "Axis Bank Q2FY27 Results: Net profit falls to Rs 5,000 crore - scanx.trade",               # last quarter's, under today's date
+    "Axis Bank shares fall 3% - The Economic Times",                                             # the move alone is known already
+    "Axis Bank shares fall 30% in six months as growth slows - Mint",                            # another period's move
+    "Axis Bank shares may fall 40% as deposits dry up, says CLSA - Mint",
+    "Bernstein upgrades Axis Bank, raises target price - Mint",                                  # good news on a bad day
+    "Axis Bank wins large government contract - Business Standard",
+    "Sansera promoters sell stake for Rs 1,660 crore; Axis Bank, SBI among buyers - Mint",       # another company's news
+    "Sprng taps Axis Bank for Rs 14,000 crore acquisition loan - The Economic Times",
+    "Axis Bank stake sale rumours swirl - My Trading Blog",                                      # not a newsroom, and no move
+    "Why are Axis Bank shares falling today? - My Trading Blog",
+    "Axis Bank Issues Notice on Unclaimed Dividend; Shares Fall 3% - HDFC Sky",                  # a cause that isn't one
+    "Police bust fake Axis Bank loan fraud - Mint",
+    "Axis Bank opens festive exhibition - Mint",
+])
+def test_what_is_not_a_reason(look, title):
+    assert chosen(look, FELL, title) == []
+
+
+@pytest.mark.parametrize("title", [
+    "Axis Bank shares fall 3% after Bain Capital sells stake - My Trading Blog",                 # says the move and its cause
+    "Axis Bank slides 3% as margin worries mount - Mint",
+    "Why are Axis Bank shares falling today? - The Economic Times",                              # the article says why
+    "Citi downgrades Axis Bank on margins - Reuters",
+    "Axis Bank gets tax demand of Rs 900 crore - Moneycontrol.com",
+])
+def test_what_is_a_reason(look, title):
+    assert len(chosen(look, FELL, title)) == 1
+
+
+def test_a_cause_goes_before_an_event_and_a_story_counts_once(look):
+    assert chosen(look, FELL, "Axis Bank gets tax demand of Rs 900 crore - Moneycontrol.com", "Axis Bank shares fall 3% after tax demand - My Trading Blog",
+                  "Axis Bank shares fall 3% after tax demand - Mint", "Axis Bank slides 3% as margin worries mount - Mint", "Citi downgrades Axis Bank on margins - Reuters") == [
+        "Axis Bank shares fall 3% after tax demand", "Axis Bank slides 3% as margin worries mount", "Axis Bank gets tax demand of Rs 900 crore"]
+
+
+def test_google_gives_old_stories_only_a_date(look):
+    """A stamp of 8:00 GMT is midnight in California: in India the story came out between 13:30 that day and 13:30 the next."""
+    fell, rose = "Axis Bank shares fall 3% after rating cut - Mint", "Axis Bank shares rise 3% after rating cut is withdrawn - Mint"
+    stamped = lambda t, d: story(t, f"2026-12-{d}T13:30:00+05:30")
+    alone, after_a_rise = FELL._replace(prior=0.0), FELL._replace(prior=0.02)
+    assert chosen(look, alone, stamped(fell, 18)) and chosen(look, after_a_rise, stamped(fell, 17))
+    got = look.choose(after_a_rise, [stamped(fell, 17)], SECTORS)[0]["published"]
+    assert got == datetime(2026, 12, 18, 9, 15, tzinfo=IST)                                     # so that it is read as that day's news later on
+    assert not chosen(look, after_a_rise, stamped(rose, 17)) and not chosen(look, after_a_rise, stamped(fell, 16))
+    assert not chosen(look, FELL._replace(prior=-0.03), stamped(fell, 17))                      # the day before fell as much: its story, more likely
+    assert chosen(look, FELL._replace(prior=-0.011), stamped(fell, 17))                         # "3%" fits this day better
+    assert not chosen(look, FELL._replace(size=-0.012, later=-0.03), stamped(fell, 18))         # and here the next one
+    assert not chosen(look, after_a_rise, stamped("Axis Bank gets tax demand - Mint", 17))      # nothing in it says which day
+
+
+def test_another_country_s_banks(look):
+    banks = Move("banks", "2026-12-17", "2026-12-18", -1, -0.02)
+    assert chosen(look, banks, "Bank stocks pull the GSE financial index down 2% as cocoa rises - 3News", "US bank stocks tumble as credit worries spread - Reuters",
+                  "Bank stocks tumble as RBI tightens lending rules - Kotak Neo") == ["Bank stocks tumble as RBI tightens lending rules"]
+
+
+def test_reading_a_headline():
+    assert quoted("Axis Bank falls 5% after a 20% rally") == 0.05 and quoted("Axis Bank falls after a 20% rally") is None
+    assert says_why("Axis Bank falls on weak margins", -1) and says_why("Margin worries drag Axis Bank shares", -1) and not says_why("On weak margins, Axis Bank falls", -1)

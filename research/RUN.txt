@@ -1,2 +1,2 @@
-# what each of the app's labels went on to do (25 Dec 2026)
+# what each of the app's labels went on to do, and the portfolio month by month (25 Dec 2026)
 strategy.py

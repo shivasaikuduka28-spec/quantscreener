@@ -341,6 +341,8 @@ def main():
     few = {"a year %": "a_year_pct", "worst fall %": "worst_fall_pct", "quarters ahead %": "quarters_ahead_pct", "profitable %": "profitable_pct"}
     by_period = lambda nav, trades=None: {r["period"]: {few[k]: round(float(v), 1) for k, v in r.items() if k in few and np.isfinite(v)} for r in stats(nav, idx, trades, bench)}
     proof["book"]["periods"] = {"book": by_period(navs[LIVE], deals[LIVE]), "without the waits": by_period(navs[base], deals[base]), **{k: by_period(np.where(first, v, np.nan)) for k, v in {"average stock": ew, **nifty}.items()}}
+    month = pd.DataFrame({k: pd.Series(np.where(first, v, np.nan), index=idx).dropna().resample("ME").last() for k, v in {"book": navs[LIVE], "average stock": ew, **nifty}.items()})
+    proof["book"]["curve"] = {"dates": [min(d, idx[-1]).date().isoformat() for d in month.index], **{k: [round(100 * float(x), 1) for x in month[k] / begin[k]] for k in month}}
     big_plan = "100 most traded only, 10 names, 3 an industry"
     proof["book"]["largest_only"] = by_period(navs[big_plan], deals[big_plan])
     print(f"book {time.time() - t0:.0f}s", file=sys.stderr)
@@ -357,6 +359,9 @@ def main():
     for scope, member, sc in (("all 300", inU, E), ("100 most traded, by the same labels", big, E), ("100 most traded, ranked among themselves", big, Ebig)):
         for h in (10, 21, 63):
             groups = {b: (sc > lo) & (sc <= hi) for b, (lo, hi) in bands.items()}
+            on = sc > rk.BUY
+            before = np.stack([np.vstack([np.zeros((w, sc.shape[1]), bool), on[:-w]]) for w in range(1, 9)])
+            groups |= {"on the buy list, not in the 4 weeks before": on & ~waits & ~before[:4].any(0), "on the buy list for 8 weeks or more": on & ~waits & before.all(0)}
             groups |= {"Buy list": (sc > rk.BUY) & ~waits, "Wait": (sc > rk.BUY) & waits, "Hold": (sc > rk.KEEP) & (sc <= rk.BUY),
                        "Neutral": (sc > rk.WEAK) & (sc <= rk.KEEP), "Avoid": sc <= rk.WEAK}
             for b, inside_ in groups.items():
@@ -367,7 +372,7 @@ def main():
                         continue
                     r = outcome(raw[h], ex[h], k, h, vol)
                     rows.append({"stocks": scope, "hold": h, "score": b, "period": label, **{n: v for n, v in r.items() if n != "z"}})
-                    if scope in into and b not in bands:
+                    if scope in into and b in ("Buy list", "Wait", "Hold", "Neutral", "Avoid"):
                         at_ = proof[into[scope]].setdefault(str(h), {}).setdefault(b, {})
                         at_["all" if label == "2016-26" else label] = {n: (v if n == "z" else round(v, 2)) for n, v in r.items() if scope == "all 300" or n != "z"}
     show("What each part of the list went on to do", pd.DataFrame(rows), 1, "Chosen score, out of sample. Excess = minus the average stock, before costs. t from weekly averages.")

@@ -284,7 +284,7 @@ const sure = (t) => (num(t) === null ? "" : Math.abs(t) >= 3 ? "clear" : Math.ab
 const CAUTION = { surveillance: "On NSE's surveillance list", damage: "Lasting damage in the news", fall: "Unexplained fall", news: "Bad news" };
 const cautionTags = (r) => (r.cautions || []).map((c) => `<br><span class="tag ev" title="${esc(c.text)}">${dot("warn")}${esc(CAUTION[c.kind] || "Look twice")}</span>`).join("");
 const why0 = (note) => esc(String(note || "").split(/[(.]| on heavy/)[0].trim()); // the short form of a reason to wait
-const eventList = (evs, n = 9) => (evs || []).slice(0, n).map((e) => `<li><span class="muted">${dayOf(e.when)} · ${esc(e.kind === "sector" ? "its sector" : e.kind === "filing" ? "filing" : e.source || "news")}</span> ` +
+const eventList = (evs, n = 9) => (evs || []).slice(0, n).map((e) => `<li><span class="muted">${dayOf(e.when)} · ${esc(e.kind === "sector" ? "its sector" : e.kind === "market" ? "the market" : e.kind === "filing" ? "filing" : e.source || "news")}</span> ` +
   `${e.link ? `<a href="${esc(e.link)}" target="_blank" rel="noopener noreferrer">${esc(e.title)}</a>` : esc(e.title)}</li>`).join("");
 const events = (evs, n) => { const li = eventList(evs, n); return li ? `<ul class="events">${li}</ul>` : ""; };
 const rowOf = (sym) => (screen?.rows || []).find((r) => r.symbol === sym);
@@ -538,11 +538,35 @@ function splitMove(d, sym, day, paid) {
   let j = d.dates.length - 1;
   while (j > i && c[j] == null) j--;
   if (i >= d.dates.length) return { error: `No prices for ${sym} after ${day}.` };
-  const mv = (a) => (a[i] && a[j] ? a[j] / a[i] - 1 : null), price = paid || c[i];
-  const peers = Object.keys(d.closes).filter((s) => s !== sym && d.groups[s] && d.groups[s] === d.groups[sym]).map((s) => mv(d.closes[s])).filter((x) => x != null);
-  const total = c[j] / price - 1, market = mv(d.index), group = peers.length >= 4 && market != null ? peers.reduce((a, b) => a + b, 0) / peers.length - market : null;
-  return { sym, from: d.dates[i], to: d.dates[j], price, last: c[j], total, market, group, groupName: d.groups[sym], peers: peers.length,
-           own: market == null ? null : total - market - (group || 0) };
+  const mv = (a, p = i, q = j) => (a[p] && a[q] ? a[q] / a[p] - 1 : null), price = paid || c[i];
+  const others = Object.keys(d.closes).filter((s) => s !== sym && d.groups[s] && d.groups[s] === d.groups[sym]);
+  const peers = (p, q) => { const xs = others.map((s) => mv(d.closes[s], p, q)).filter((x) => x != null); return { n: xs.length, avg: xs.length >= 4 ? xs.reduce((a, b) => a + b, 0) / xs.length : null }; };
+  const total = c[j] / price - 1, market = mv(d.index), g = peers(i, j), group = g.avg == null || market == null ? null : g.avg - market;
+  // the sessions that did most of it, each next to the market and to its own kind
+  const days = [];
+  for (let p = i, q = i + 1; q <= j; q++) {
+    if (c[q] == null) continue;
+    const r = mv(c, p, q);
+    if (Math.sign(r) === Math.sign(c[j] / c[i] - 1) && Math.abs(r) >= 0.01) days.push({ day: d.dates[q], before: d.dates[p], r, market: mv(d.index, p, q), group: peers(p, q).avg });
+    p = q;
+  }
+  return { sym, from: d.dates[i], to: d.dates[j], price, last: c[j], total, market, group, groupName: d.groups[sym], peers: g.n, own: market == null ? null : total - market - (group || 0),
+           days: days.sort((a, b) => Math.abs(b.r) - Math.abs(a.r)).slice(0, 3) };
+}
+const lower = (name) => (/^[A-Z][a-z]/.test(name) ? name[0].toLowerCase() + name.slice(1) : name); // but not "IT Services"
+const storiesOf = (d, sym) => (d.events?.[sym] || []).map((k) => d.stories[k]);
+/* What was reported between the close before a day and the end of that day. */
+const reportedOn = (d, sym, x) => storiesOf(d, sym).filter((e) => e.when.slice(0, 16) > `${x.before}T${MK.close_time}` && e.when.slice(0, 10) <= x.day);
+function daysTable(d, m) {
+  if (!m.days.length) return "";
+  const share = (v) => `<td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td>`;
+  return `<h3 class="mt">The days that did most of it</h3><div class="table-wrap"><table class="days"><thead><tr><th class="l">Day</th><th>${esc(m.sym)}</th><th>${esc(MK.index_name)}</th>` +
+    `<th>${m.groupName ? `Other ${esc(lower(m.groupName))}` : "Its industry"}</th><th class="l">What was reported</th></tr></thead><tbody>` +
+    m.days.map((x) => {
+      const own = reportedOn(d, m.sym, x).slice(0, 2), all = d.market_events?.[x.day];
+      const said = [...own, ...(all && Math.abs(x.market || 0) >= 0.005 && Math.sign(x.market) === Math.sign(x.r) ? [all] : [])];
+      return `<tr><td class="l">${dayOf(x.day)}</td>${share(x.r)}${share(x.market)}${share(x.group)}<td class="l wrap">${said.length ? events(said, 3) : '<span class="muted">We saw no headline or filing that gives a reason.</span>'}</td></tr>`;
+    }).join("") + "</tbody></table></div>";
 }
 /* What the tested rule does with a stock that stands here. */
 function ruleText(r) {
@@ -555,7 +579,7 @@ function ruleText(r) {
 }
 function ownText(m, row, sig) {
   const w = (x) => pct(100 * x, 1), out = [];
-  const parts = [["the market", m.market], [m.groupName ? `its industry (${m.groupName})` : "its industry", m.group], ["the stock itself", m.own]].filter(([, v]) => v != null);
+  const parts = [["the market", m.market], [m.groupName ? `its industry, ${lower(m.groupName)}` : "its industry", m.group], ["the stock itself", m.own]].filter(([, v]) => v != null);
   const same = parts.filter(([, v]) => Math.sign(v) === Math.sign(m.total)).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   out.push(`${esc(m.sym)} is ${m.total < 0 ? "down" : "up"} ${fmt(Math.abs(100 * m.total), 1)}% since ${dayOf(m.from)}.` +
     (same.length && Math.abs(m.total) > 0.004 ? ` The biggest part is ${esc(same[0][0])} (${w(same[0][1])})${same[1] && Math.abs(same[1][1]) > 0.004 ? `, then ${esc(same[1][0])} (${w(same[1][1])})` : ""}.` : ""));
@@ -583,11 +607,12 @@ $("own-form").addEventListener("submit", async (e) => {
     if (m.error) { $("own-out").innerHTML = `<p class="muted">${esc(m.error)}</p>`; return; }
     const sig = (followup?.signals || []).filter((x) => x.symbol === sym && x.action !== "closed").pop();
     const line = (n, v, note = "") => `<tr><td class="l">${n}${note ? ` <span class="muted">${note}</span>` : ""}</td><td>${v == null ? "–" : `<span class="${cls(v)}">${pct(100 * v, 1)}</span>`}</td></tr>`;
-    const news = events((d.events?.[sym] || []).filter((x) => x.when.slice(0, 10) >= m.from), 5);
+    const told = new Set(m.days.flatMap((x) => reportedOn(d, sym, x).slice(0, 2)));
+    const news = events(storiesOf(d, sym).filter((x) => x.when.slice(0, 10) >= m.from && !told.has(x)), 4);
     $("own-out").innerHTML = ownText(m, rowOf(sym), sig).map((t) => `<p class="verdict">${t}</p>`).join("") +
       `<table class="parts"><tbody>${line("Market", m.market, esc(MK.index_name))}${line("Industry beyond the market", m.group, m.group == null ? "too few of its peers followed" : `${esc(m.groupName)}, ${m.peers} others`)}` +
-      `${line("The stock itself", m.own, "including the difference between your price and that day's close")}${line(`Your purchase at ${fmt(m.price)}, now ${fmt(m.last)}`, m.total)}</tbody></table>` +
-      (news ? `<h3 class="mt">News and filings since then</h3>${news}` : "");
+      `${line("The stock itself", m.own, "including the difference between your price and that day's close")}${line(`Your purchase at ${fmt(m.price)}, now ${fmt(m.last)}`, m.total)}</tbody></table>` + daysTable(d, m) +
+      (news ? `<h3 class="mt">${told.size ? "Other news" : "News"} and filings since then</h3>${news}` : "");
   } catch (err) { $("own-out").innerHTML = `<p class="muted">Prices could not be loaded: ${esc(err.message)}</p>`; }
 });
 

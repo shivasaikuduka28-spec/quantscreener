@@ -529,8 +529,15 @@ class MarketDesk:
     def closes(self) -> dict:
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "1y"), self.cal.tz)["close"]
         rows = (self.screener.last or {}).get("rows", [])
-        return {"market": self.m.id, "index_name": self.m.index_name, **followup.closes_payload(self.screener._prices, idx, rows),
-                "events": self._safe(lambda: self.context.events([r["symbol"] for r in rows], self.screener.universe, n=3)) or {}}
+        big = followup.big_days(followup.closes_frame(self.screener._prices))
+        ev = self._safe(lambda: self.context.events([r["symbol"] for r in rows], self.screener.universe, n=3, around=big)) or {}
+        whole = idx.dropna().to_frame("index").set_axis([ts.date() for ts in idx.dropna().index])
+        said = self._safe(lambda: self.context.market_days(followup.big_days(whole, n=12, least=0.004).get("index", []))) or {}
+        # a sector's story is every member's: told once, and pointed to
+        stories = list({(e["when"], e["title"]): e for xs in ev.values() for e in xs}.values())
+        at = {(e["when"], e["title"]): i for i, e in enumerate(stories)}
+        return {"market": self.m.id, "index_name": self.m.index_name, **followup.closes_payload(self.screener._prices, idx, rows), "stories": stories,
+                "events": {s: [at[(e["when"], e["title"])] for e in xs] for s, xs in ev.items()}, "market_events": said}
 
     # options desk: paper-trade the top pick, settle at expiry
     OPTION_ENTRY_AFTER = dtime(10, 0)  # skip the noisy first 45 minutes of the session

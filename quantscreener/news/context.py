@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 PSU_BANKS = {"SBIN", "PNB", "BANKBARODA", "CANBK", "UNIONBANK", "INDIANB", "BANKINDIA", "MAHABANK", "IOB", "UCOBANK", "CENTRALBK", "PSB"}
 PRIVATE_BANKS = {"HDFCBANK", "ICICIBANK", "AXISBANK", "KOTAKBANK", "INDUSINDBK", "YESBANK", "FEDERALBNK", "IDFCFIRSTB", "BANDHANBNK", "RBLBANK", "CUB",
-                 "KARURVYSYA", "KTKBANK", "SOUTHBANK", "DCBBANK", "TMB", "J&KBANK", "CSBBANK"}
+                 "KARURVYSYA", "KTKBANK", "SOUTHBANK", "DCBBANK", "TMB", "J&KBANK", "CSBBANK", "IDBI"}  # the RBI has counted IDBI as private since 2019
 SMALL_FINANCE = {"AUBANK", "UJJIVANSFB", "EQUITASBNK", "JSFB", "SURYODAY", "UTKARSHBNK", "ESAFSFB", "CAPITALSFB"}
 OIL_MARKETING = {"IOC", "BPCL", "HINDPETRO"}
 DEFENCE = {"HAL", "BEL", "BDL", "MAZDOCK", "COCHINSHIP", "GRSE", "BEML", "DATAPATTNS", "ZENTEC", "PARAS", "SOLARINDS", "ASTRAMICRO", "MTARTECH"}
@@ -64,7 +64,13 @@ ECONOMY = re.compile(r"\b(?:gdp|rupee|inflation|repo|economy|economic|forex|emis
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
 ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
 # a sector's fall is a warning only when the headline says what caused it: the price already tells the rest
-CAUSE = re.compile(r"\b(?:after|as|amid|following|over|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
+CAUSE = re.compile(r"\b(?:after|as|amid|following|over(?! (?:\d|₹|rs\b))|due to|on(?! (?:\w+day\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d)))\b", re.I)
+# reports on the whole market; "Nifty Bank" and the like are about a sector
+MARKET = {"IN": re.compile(r"\bsensex\b|\bnifty(?: 50)?\b(?! ?(?:psu|bank|private|it\b|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare|mid|small|next|prediction|outlook))", re.I),
+          "US": re.compile(r"\bs&p 500\b|\bwall street\b|\bdow\b|\bnasdaq\b|\bu\.?s\.? stocks\b", re.I)}
+TIPS = re.compile(r"\b(?:predictions?|outlook|support|resistance|strategy|buy or sell|to watch|check (?:key|support|levels?))\b", re.I)
+GUESS = re.compile(TIPS.pattern + r"|\?|\b(?:(?<!than )expected|likely|may|might|could|should|will|tomorrow|next week|check)\b", re.I)
+WHY = re.compile(CAUSE.pattern + r"|\bahead of\b", re.I)
 PAPER = re.compile(r"\s+[-|–] [^-|–]{2,60}$")  # Google News ends a headline with who wrote it
 # "iPhone 17 Pro at Rs 49,990? Check Reliance Digital Christmas offer" is an advert
 PROMO = re.compile(r"\b(?:christmas|diwali|dussehra|festive|new year|republic day|independence day|black friday|cyber monday|prime day|big billion)\b[^.;:]{0,30}"
@@ -226,13 +232,16 @@ class Context:
         return out
 
     # ------------------------------------------------------------ both together
-    def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = 30) -> dict[str, list[dict]]:
+    def events(self, symbols: list[str], sectors: dict[str, str], since: dict[str, str] | None = None, n: int = 4, days: int = 30,
+               around: dict[str, list[tuple[str, str, int]]] | None = None) -> dict[str, list[dict]]:
         """Per stock, newest first: filings, headlines about the company, clear ones about
-        its sector. `since` limits each stock to what came on or after a date."""
+        its sector. `since` limits each stock to what came on or after a date. `around` adds
+        to the newest what may explain each of a stock's big days (followup.big_days)."""
         want, members = set(symbols), group_members(sectors) if self.m.id == "IN" else {}
         groups_of = {s: [g for g, who in members.items() if s in who] for s in symbols}
         oldest = (self.m.cal.now() - timedelta(days=days)).isoformat()
         got: dict[str, list[dict]] = {s: [] for s in symbols}
+        says: dict[tuple, int] = {}  # good or bad news, by headline
         for s, fs in (self.filings().get("items") or {}).items():
             if s in want:
                 got[s] += [{"when": f["time"], "kind": "filing", "title": f"{f['subject']}: {f['text']}" if f["text"] else f["subject"], "link": f.get("link"), "source": "NSE filing"}
@@ -240,29 +249,65 @@ class Context:
         by_group: dict[str, list[dict]] = {}
         for it in self.recent():
             e = {"when": it["published"], "kind": "news", "title": it["title"], "link": it.get("link"), "source": it.get("source"), "sentiment": it.get("sentiment")}
+            says[(e["when"], e["title"])] = tone(it, group=bool(it["groups"]))
             for s in it.get("symbols") or []:
                 if s in want and self._about(s, it, sectors):
                     got[s].append(e)
-            if it["groups"] and tone(it, group=True):
+            if it["groups"] and tone(it, group=True) and not TIPS.search(it["title"]):
                 for g in it["groups"]:
                     by_group.setdefault(g, []).append({**e, "kind": "sector", "sector": g})
         out = {}
         for s in symbols:
-            first, told = (since or {}).get(s), {}
-            for e in got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])[:6]]:
-                if not first or e["when"][:10] >= first:
-                    told.setdefault(same(e["title"]) if e["kind"] != "filing" else (e["when"], e["title"]), e)  # one story, several papers: once
-            xs = sorted(told.values(), key=lambda e: e["when"], reverse=True)
-            if xs:
-                # filings and sector news must not be crowded out by a stock with many headlines
-                top = xs[:n] if len(xs) <= n else sorted(_mix(xs, n), key=lambda e: e["when"], reverse=True)
-                out[s] = top
+            first = (since or {}).get(s)
+            xs = _once(e for e in got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])[:6]] if not first or e["when"][:10] >= first)
+            # filings and sector news must not be crowded out by a stock with many headlines
+            top = xs[:n] if len(xs) <= n else _mix(xs, n)
+            for a, b, way in (around or {}).get(s, []):
+                day = _once(e for e in got[s] + [e for g in groups_of[s] for e in by_group.get(g, [])] if self._on(e, a, b))
+                fits = sorted((e for e in day if says.get((e["when"], e["title"]), 0) != -way), key=lambda e: says.get((e["when"], e["title"]), 0) != way)
+                top = top + [e for e in fits[:2] if e not in top]
+            if top:
+                out[s] = sorted(top, key=lambda e: e["when"], reverse=True)
+        return out
+
+    def _on(self, e: dict, before: str, day: str) -> bool:
+        """Reported between the close of the session before and the end of that day."""
+        return f"{before}T{self.m.cal.close:%H:%M}" < e["when"][:16] and e["when"][:10] <= day
+
+    def market_days(self, days: list[tuple[str, str, int]]) -> dict[str, dict]:
+        """{day: the headline that gives a reason for the whole market's move that day}. Reports from
+        the close on come first, then the day's latest; a forecast is not a reason."""
+        out = {}
+        for a, b, way in days:
+            best = None
+            for it in self.recent():  # newest first
+                t = PAPER.sub("", it["title"])
+                if not self._on({"when": it["published"]}, a, b) or not MARKET[self.m.id].search(t) or GUESS.search(t) or not WHY.search(t):
+                    continue
+                up, down = (bool(w.search(WHY.split(t, maxsplit=1)[0])) for w in EITHER_WAY)
+                if up == down or (1 if up else -1) != way:
+                    continue
+                e = {"when": it["published"], "kind": "market", "title": it["title"], "link": it.get("link"), "source": it.get("source")}
+                if it["published"][:10] == b and it["published"][11:16] >= f"{self.m.cal.close:%H:%M}":
+                    best = e  # the first report after the close, once the day is known
+                elif best is None:
+                    best = e
+            if best:
+                out[b] = best
         return out
 
 
 def same(title: str) -> str:
     """A headline without its paper, case and punctuation: agency stories run in several papers."""
     return re.sub(r"[^a-z0-9%]+", " ", PAPER.sub("", title).lower().replace("’s", "s").replace("'s", "s")).strip()
+
+
+def _once(xs) -> list[dict]:
+    """One story in several papers counts once; newest first."""
+    told: dict = {}
+    for e in xs:
+        told.setdefault(same(e["title"]) if e["kind"] != "filing" else (e["when"], e["title"]), e)
+    return sorted(told.values(), key=lambda e: e["when"], reverse=True)
 
 
 def _mix(xs: list[dict], n: int) -> list[dict]:

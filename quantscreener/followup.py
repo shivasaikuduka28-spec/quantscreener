@@ -21,12 +21,16 @@ import pandas as pd
 
 from .book import SELL_UNDER, next_review, sold_on
 from .equity.ranking import _day
+from .news.context import PRIVATE_BANKS, PSU_BANKS, SMALL_FINANCE
 from .storage import RANKED
 
 KEEP_DAYS = 45      # closed signals stay on the page this long
 MIN_PEERS = 4       # an industry average needs this many other stocks
 CLOSES = 130        # sessions of closes published for the "stock you own" check
 BAD_FLAGS = ("structural_hit", "bad_news")
+# state-run and private banks often part ways, and an average of all banks hides it: from 11 to 24 December 2026
+# the first lagged the Nifty by 5% and the second beat it by 1.5%
+KINDS = {"State-run banks": PSU_BANKS, "Private banks": PRIVATE_BANKS | SMALL_FINANCE}
 
 
 def closes_frame(prices: dict[str, pd.DataFrame], n: int | None = None) -> pd.DataFrame:
@@ -41,9 +45,13 @@ def closes_frame(prices: dict[str, pd.DataFrame], n: int | None = None) -> pd.Da
 
 
 def groups_of(rows: list[dict]) -> dict[str, str]:
-    """Each stock's comparison group: its industry where we follow enough of
-    them, else its sector."""
+    """Each stock's comparison group: its kind of bank, its industry where we
+    follow enough of them, else its sector."""
     ind = pd.Series({r["symbol"]: r.get("industry") for r in rows}, dtype=object)
+    for kind, who in KINDS.items():
+        here = [s for s in ind.index if s in who]
+        if len(here) > MIN_PEERS:
+            ind[here] = kind
     sec = pd.Series({r["symbol"]: r.get("sector") for r in rows}, dtype=object)
     n = ind.value_counts()
     return {s: (ind[s] if isinstance(ind[s], str) and n.get(ind[s], 0) > MIN_PEERS else sec[s]) for s in ind.index
@@ -59,6 +67,20 @@ def group_move(closes: pd.DataFrame, groups: dict[str, str], sym: str, start: da
         return None
     r = (w.iloc[-1] / w.iloc[0] - 1).dropna()
     return float(r.mean()) if len(r) >= MIN_PEERS else None
+
+
+def big_days(closes: pd.DataFrame, n: int = 6, look: int = 23, least: float = 0.01) -> dict[str, list[tuple[str, str, int]]]:
+    """Each column's largest daily moves of the last month or so, by at least 1%:
+    (the session before, that session, 1 for up or -1 for down)."""
+    moves = closes.tail(look + 1).ffill().pct_change(fill_method=None).iloc[1:]
+    before = dict(zip(moves.index, closes.index[-len(moves) - 1:-1])) if len(moves) else {}
+    out = {}
+    for s in moves:
+        r = moves[s].dropna()
+        r = r[r.abs() >= least]
+        if len(r):
+            out[s] = [(before[d].isoformat(), d.isoformat(), 1 if r[d] > 0 else -1) for d in r.abs().nlargest(n).index]
+    return out
 
 
 def index_move(index: pd.Series, start: date, end: date) -> float | None:

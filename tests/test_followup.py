@@ -118,3 +118,23 @@ def test_closes_payload_is_compact_and_aligned(m):
     c = fu.closes_payload(prices, index, rows, n=10)
     assert len(c["dates"]) == len(c["index"]) == len(c["closes"]["BANK0"]) == 10
     assert c["groups"]["BANK0"] == "Banks - Regional" and c["closes"]["BANK0"][-1] == 920.0
+
+
+def test_banks_are_compared_with_their_own_kind():
+    """State-run and private banks part ways too often for one average to say why either moved."""
+    state, private = ["SBIN", "PNB", "CANBK", "UNIONBANK", "INDIANB"], ["AXISBANK", "HDFCBANK", "ICICIBANK", "KOTAKBANK", "AUBANK", "IDBI"]
+    g = fu.groups_of([{"symbol": s, "industry": "Banks - Regional", "sector": "Financial Services"} for s in state + private])
+    assert {g[s] for s in state} == {"State-run banks"} and {g[s] for s in private} == {"Private banks"}
+    g = fu.groups_of([{"symbol": s, "industry": "Banks - Regional", "sector": "Financial Services"} for s in state[:2] + private])
+    assert g["SBIN"] == "Financial Services" and g["AXISBANK"] == "Private banks"  # too few of a kind: the wider group
+
+
+def test_big_days_are_the_largest_moves_of_the_last_month(m):
+    prices, rows, index, ix = world(m)
+    c = fu.closes_frame(prices)
+    c.iloc[-3, c.columns.get_loc("IT0")] *= 1.05           # up 5% and back the next session
+    big = fu.big_days(c, n=2)
+    days = [d.isoformat() for d in c.index]
+    assert big["IT0"] == [(days[-4], days[-3], 1), (days[-3], days[-2], -1)]
+    assert len(big["BANK0"]) == 2 and all(w == -1 for *_, w in big["BANK0"]) and "IT1" not in big  # never moved 1% in a day
+    assert fu.big_days(c.iloc[:1]) == {} and fu.big_days(pd.DataFrame()) == {}

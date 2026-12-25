@@ -167,3 +167,37 @@ def test_a_headline_about_several_companies_must_say_the_same_of_each():
     assert t("TechM drops 4%, HUL falls 3%, Grasim shares rise 1%", "TECHM", "HINDUNILVR", "GRASIM") == 0
     assert t("Gold financiers under pressure: Muthoot Finance, Manappuram, IIFL fall up to 35% in 2026", "MUTHOOTFIN", "MANAPPURAM", "IIFL") == -1
     assert t("Tata Steel falls 4% as profit rises less than hoped", "TATASTEEL") == -1  # one company: what it did is said first
+
+
+def test_what_was_reported_on_a_stock_s_big_days(ctx):
+    """The newest headlines rarely explain a fall of last week: each big day brings its own, and none that points the other way."""
+    headline(ctx, "Nifty PSU Bank gains 2% as credit growth picks up", hours=5 * 24 - 8)                     # 10 December, 16:40: before the fall
+    headline(ctx, "PSU bank stocks slump 4% after pension ruling", hours=4 * 24 - 3)                         # 11 December, 11:40
+    headline(ctx, "State Bank of India opens 40 branches", hours=4 * 24 - 4, symbols=["SBIN"])
+    for h, t in enumerate(["SBI names new CFO", "SBI raises Rs 5,000 crore through bonds", "SBI ties up with a fintech", "SBI card fees go up"]):
+        headline(ctx, t, hours=20 + h, symbols=["SBIN"])
+    big = {"SBIN": [("2026-12-10", "2026-12-11", -1)]}
+    plain, more = (ctx.events(["SBIN"], SECTORS, n=3, around=a)["SBIN"] for a in (None, big))
+    assert not any("pension" in e["title"] for e in plain[:2]) and len(plain) == 3
+    day = [e["title"] for e in more if e["when"][:10] == "2026-12-11"]
+    assert day[0].startswith("PSU bank stocks slump") or day[1].startswith("PSU bank stocks slump")
+    assert not any("gains 2%" in e["title"] for e in more) and more == sorted(more, key=lambda e: e["when"], reverse=True)
+    assert len({e["title"] for e in more}) == len(more)
+    headline(ctx, "Bank Nifty prediction: index crashes 1,000 points this week; check support, resistance levels", hours=1)  # a tip, not news
+    assert not any("prediction" in e["title"] for e in ctx.events(["HDFCBANK"], SECTORS).get("HDFCBANK", []))
+
+
+def test_why_the_whole_market_moved(ctx):
+    days = [("2026-12-11", "2026-12-14", -1)]  # a Monday: the weekend's news counts
+    assert ctx.market_days(days) == {}
+    headline(ctx, "Sensex crashes over 900 points", hours=17)                                                # no reason given
+    headline(ctx, "Sensex, Nifty may fall further as FIIs sell", hours=17.1)                                 # a forecast
+    headline(ctx, "Nifty Bank falls 2% after RBI circular", hours=17.2)                                      # a sector
+    headline(ctx, "Sensex rises 300 points as crude cools", hours=17.3)                                      # the other way
+    assert ctx.market_days(days) == {}
+    headline(ctx, "Sensex slips 200 points in early trade on weak global cues", hours=22.5)                  # 10:10
+    assert ctx.market_days(days)["2026-12-14"]["title"].startswith("Sensex slips 200")
+    headline(ctx, "Sensex tanks 900 points as US Fed signals fewer cuts than expected", hours=16.5)          # 16:10
+    headline(ctx, "Closing bell: Nifty falls below 25,300 amid global sell-off", hours=14)
+    got = ctx.market_days(days)["2026-12-14"]
+    assert got["title"].startswith("Sensex tanks 900") and got["kind"] == "market"                           # the first report once the day was over

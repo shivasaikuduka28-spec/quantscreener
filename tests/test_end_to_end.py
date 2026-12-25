@@ -164,3 +164,6 @@ def test_follow_up_and_closes(client, mid):
     n = len(c["dates"])
     assert n > 60 and len(c["index"]) == n and all(len(v) == n for v in c["closes"].values())
     assert set(c["groups"]) <= set(c["closes"]) and len(c["closes"]) >= 40
+    # what was reported, for the days that moved a stock: each story once, and pointed to
+    assert all(0 <= k < len(c["stories"]) for ks in c["events"].values() for k in ks) and set(c["events"]) <= set(c["closes"])
+    assert len({(e["when"], e["title"]) for e in c["stories"]}) == len(c["stories"]) and set(c["market_events"]) <= set(c["dates"])

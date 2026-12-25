@@ -1,3 +1,2 @@
-# dress rehearsal of the new version on the hosted app's saved state: today with the backtests, Monday before the open,
-# Monday in the session
-rehearse.py now=backtests 2026-12-28T0820 2026-12-28T1040
+# what the page says moved the market and the banks, on the headlines the hosted app has stored
+explain.py banks

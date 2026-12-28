@@ -74,7 +74,7 @@ class MarketDesk:
         self.screener.implied_source = self._stock_implied_vols
         self.context = Context(self.news, store, m, provider)
         self.lookup = Lookup(self.news, self.context, store, m)
-        self.screener.news_source = lambda syms, sectors: self._safe(self.context.bad_news, syms, sectors)
+        self.screener.news_source = lambda syms, sectors: self._safe(lambda: self.context.bad_news(syms, sectors, moves=self.screener.moves()))
         # the tested ranking and the paper portfolio run on it: India only (no rule passed the test for the US list)
         nse_files = (settings.nse_history_dir or Path(settings.cache_dir or "data/cache") / "nse_history") if provider.name != "synthetic" else None
         self.ranker = Ranker(store, m, nse_files) if m.id == "IN" else None
@@ -704,7 +704,7 @@ class MarketDesk:
             cands += rules.index_alerts(fc, self.s, self.m)
         if self.m.has_options and self.cal.is_open():
             cands += rules.options_alerts(opt, self.s, self.m)
-        cands += rules.news_alerts(news, self.s, self.m, self._safe(self._followed) or set())
+        cands += rules.news_alerts(news, self.s, self.m, self._safe(self._followed) or set(), self._safe(self.screener.moves))
         now = self.cal.now()
         orders = (self.state.get("portfolio") or {}).get("orders")
         if orders and orders.get("pending") is not None and orders["for"] >= now.date().isoformat() and not orders.get("done"):

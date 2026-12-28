@@ -122,12 +122,20 @@ def test_the_word_lists_send_no_market_wide_alerts(title, s):
     assert alerts.news_alerts({"items": [_it(title, s=s)]}, Settings(_env_file=None), M, {"SBIN"}) == []
 
 
+def test_an_alert_names_only_the_stocks_that_moved():
+    it = _it("Why SBI, TCS shares fall up to 10% today", syms=["SBIN", "TCS"], s=-.8)
+    send = lambda moves: [a[2] for a in alerts.news_alerts({"items": [it]}, Settings(_env_file=None), M, {"SBIN", "TCS"}, moves)]
+    assert send(None) == ["India: bad news for SBIN, TCS"]
+    assert send({"SBIN": .01, "TCS": .10}) == ["India: bad news for TCS"] and send({"SBIN": .01, "TCS": .01}) == []
+
+
 def test_alerts_without_an_ai_are_about_followed_stocks_only():
     send = lambda *items: alerts.news_alerts({"items": list(items)}, Settings(_env_file=None), M, {"SBIN"})
     (_, kind, title, body, _, payload), = send(_it("SBI fined, penalty of Rs 2 crore by RBI", syms=["SBIN"], s=-.6))
     assert kind == "news" and title == "India: bad news for SBIN" and "penalty" in body and payload["symbol"] == "SBIN"
     assert send(_it("TCS shares crash 8% after profit warning", syms=["TCS"], s=-.9)) == []         # nobody was told to buy it
     assert send(_it("GAIL, SBI, HAL: best PSU stocks to buy before Budget", syms=["SBIN"], s=.8)) == []  # a broker's list
+    assert send(_it("SBI shares down 13% YTD; what does 2027 hold?", syms=["SBIN"], s=-.8)) == []
     (_, _, title, *_), = send(_it("RBI cuts repo rate by 50 bps", by="grok", s=.9))                 # an AI says it matters to the market
     assert "high-impact positive" in title
 

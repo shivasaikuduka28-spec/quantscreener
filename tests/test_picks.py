@@ -186,3 +186,15 @@ def test_one_bad_symbol_does_not_hide_the_rest(tmp_path):
         return _flat(date(2026, 12, 1), 8)
     got = {p["symbol"]: p["status"] for p in dp.report(hist, datetime(2026, 12, 9, 18, 0, tzinfo=NSE.tz))["positions"]}
     assert got == {"A": "open", "BAD": "error"}
+
+
+def test_the_furthest_a_price_went_in_the_last_sessions():
+    """What a headline's figure is held against: from the close before, up or down, the day's extremes included."""
+    from quantscreener.equity.screener import Screener
+    ix = pd.date_range("2026-12-14", periods=9, freq="B")
+    df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}, index=ix)
+    df.loc[ix[1], "low"] = 60.0                         # too long ago
+    df.loc[ix[-2], ["low", "close"]] = [88.0, 95.0]     # 12% down on the day, half of it won back
+    s = Screener.__new__(Screener)
+    s._prices = {"A": df, "NEW": df.tail(1)}
+    assert s.moves() == {"A": pytest.approx(0.12)}

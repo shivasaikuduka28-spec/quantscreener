@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import pandas as pd
 
-from .context import ASKS, EITHER_WAY, HITS, LIFTS, NEWS_DAYS, PERIOD, SAID, caused, group_members, happened, moved, own_news, tone, view
+from .context import ASKS, EITHER_WAY, HITS, LIFTS, NEWS_DAYS, PERIOD, SAID, another_days, caused, group_members, happened, moved, own_news, quoted, tone, view
 from .names import PAPER, SHORT
 from .papers import generated, newsroom
 
@@ -40,14 +40,6 @@ WORDS = {"IN": {INDEX: '(Sensex OR Nifty) (closes OR ends OR settles OR falls OR
 # moves of the sessions on the calendar days before and after it (0 when there was none)
 Move = namedtuple("Move", "what before day way size prior later", defaults=(0.0, 0.0, 0.0))
 LENDS = re.compile(r"\btaps\b|\b(?:loans?|borrow\w*|funds?|crore|cr) from\b", re.I)  # a borrower's news, not the bank's
-PERCENT = re.compile(r"(\d{1,3}(?:\.\d+)?) ?(?:%|per ?cent\b|pc\b)", re.I)
-
-
-def quoted(title: str) -> float | None:
-    """The size of the move a headline gives: 0.05 for "falls 5% after a 20% rally"."""
-    m = PERCENT.search(SAID.split(title, maxsplit=1)[0])
-    return float(m.group(1)) / 100 if m else None
-
 
 def says_why(title: str, way: int) -> bool:
     """Whether a headline names the cause of that move ("falls 3% after ..."), or asks for it."""
@@ -172,7 +164,7 @@ class Lookup:
                 rank = ctx.why_market({**row, "published": e["when"]}, mv.day, mv.way)
             elif mv.what in groups:
                 clear, size = tone(row, group=True) or moved(title), quoted(t)
-                if size is not None and size > 3 * abs(mv.size) + 0.02 or PERIOD.search(t):  # another period's move
+                if another_days(size, mv.size) or PERIOD.search(t):
                     continue
                 if clear == mv.way and (known or INDIAN.search(t)) and ctx._on(e, mv.before, mv.day) and ctx._explains(e, clear) >= 4:  # the move alone is known already
                     rank = ctx._explains(e, clear) + known
@@ -181,7 +173,7 @@ class Lookup:
                 up, down = (bool(w.search(said)) for w in EITHER_WAY)
                 clear = tone(row) or moved(title) or (0 if up == down else 1 if up else -1) or view(title)
                 size = quoted(t) if clear else None
-                if clear == -mv.way or size is not None and size > 3 * abs(mv.size) + 0.02:  # the other way, or another period's move
+                if clear == -mv.way or another_days(size, mv.size):
                     continue
                 at = self.written(it["published"], mv, clear, size, title)
                 if at is None:

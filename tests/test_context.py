@@ -199,8 +199,49 @@ def test_adverts_and_brokers_lists_are_not_company_news(title, ours):
 def test_a_headline_about_several_companies_must_say_the_same_of_each():
     t = lambda title, *symbols: tone({"title": title, "symbols": list(symbols)})
     assert t("TechM drops 4%, HUL falls 3%, Grasim shares rise 1%", "TECHM", "HINDUNILVR", "GRASIM") == 0
-    assert t("Gold financiers under pressure: Muthoot Finance, Manappuram, IIFL fall up to 35% in 2026", "MUTHOOTFIN", "MANAPPURAM", "IIFL") == -1
+    assert t("Gold financiers under pressure: Muthoot Finance, Manappuram, IIFL fall up to 6%", "MUTHOOTFIN", "MANAPPURAM", "IIFL") == -1
     assert t("Tata Steel falls 4% as profit rises less than hoped", "TATASTEEL") == -1  # one company: what it did is said first
+
+
+@pytest.mark.parametrize("title,sign", [
+    # what a share did over months or a year, or could yet do, is no news of the day
+    ("HDFC Bank down 13% YTD, set to snap 12-yr winning run; what does 2027 hold?", 0),
+    ("RR Kabel shares fall 38% in 3 months - Is cable stock a value buy now? Choice sees 50% returns; check target price", 0),
+    ("Gold financier stocks under pressure: Muthoot Finance, Manappuram, IIFL fall up to 35% in 2026; buy or sell?", 0),
+    ("ITC Share Has Fallen 35% In Two Years, Can A Cigarette Earnings Recovery Finally Turn The Tide In 2027?", 0),
+    ("717% rally in 5 yrs: Karur Vysya Bank stock in focus due mobile banking app services news - Here's what happened", 0),
+    ("Reliance Industries stock falls 10% in a month; Will Venezuela oil deal revive investor interest? Buy?", 0),
+    ("Angel One, Motilal, KFin rally up to 50% in Dec quarter; what charts say?", 0),
+    ("Broadcom Stock Is Down 27% From Its High. History Says a $5,000 Investment Made Now Will Be Worth This Much by 2027.", 0),
+    ("Netflix Stock Fell 33% in 2026. Is It Finally a Buy?", 0),
+    ("3 reasons why Nvidia stock could rise 63.7% and beat the S&P 500 in 2027", 0),
+    # the day's own move next to it still counts, and so does an event
+    ("Bank of Maharashtra shares: Up 50% in 2026! Stock rises 5% after long-term consolidation; do you own?", 1),
+    ("KEC International shares rise 8% despite 57% fall in 2026 so far | What should investors do? Target, stop-loss", 1),
+    ("Bosch share price slips 11% on huge volume after 34% rally in one month", -1),
+    ("IIFL Finance share price crashes 13% to 6-month low on ₹9,292 crore tax penalty threat; key levels to watch", -1),
+    ("City Union Bank Shares Crash 10% As RBI Tightens Gold Loan Rules, Triggering Biggest Fall In Over Three Years", -1),
+    ("Kalyan Jewellers, PC Jeweller, Senco Gold: Why Jewellery Stocks Fall Up To 10% In Today's Trade", -1),
+    ("PFE Down 5% on Soft 2027 Outlook, Expects $5B Hit From Patent Losses", -1),
+    ("After 58% wealth erosion in 2026 YTD: BofA Securities downgrades PI Industries", -1),
+    # what the business did over a quarter: that is how results are told
+    ("Dabur net profit rises 12% in December quarter", 1), ("Maruti Suzuki sales fall 9% in December", -1),
+])
+def test_only_what_happened_today_is_the_day_s_news(title, sign):
+    assert tone({"title": title, "symbols": ["X"]}) == sign
+
+
+def test_a_move_the_stock_never_made_is_no_warning(ctx):
+    """However a year's review is worded, its figures aren't the day's: the app knows what the price did."""
+    bad = lambda **most: set(ctx.bad_news(list(SECTORS), SECTORS, moves=most or None))
+    headline(ctx, "Wealth destroyers: TCS among large caps to plunge up to 40%", symbols=["TCS"])
+    assert bad() == {"TCS"}                                           # without prices there is no telling
+    assert bad(TCS=0.02) == set() and bad(TCS=0.14) == {"TCS"}
+    headline(ctx, "HDFC Bank shares slip 3% on margin worries", symbols=["HDFCBANK"])
+    headline(ctx, "UltraTech profit falls 45%, stock down 2%", symbols=["ULTRACEMCO"])          # a profit, not the price
+    headline(ctx, "Promoter sells 30% stake in SBI Cards as shares slump", symbols=["SBIN"])
+    headline(ctx, "PNB crashes 40% in biggest scandal: CBI raids offices over fraud", symbols=["PNB"])
+    assert bad(**dict.fromkeys(SECTORS, 0.02)) == {"HDFCBANK", "ULTRACEMCO", "PNB"}
 
 
 def test_what_was_reported_on_a_stock_s_big_days(ctx):

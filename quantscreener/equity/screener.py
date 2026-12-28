@@ -71,6 +71,16 @@ class Screener:
         self._prices: dict = {}
         self._stage = None
 
+    def moves(self, days: int = 5) -> dict[str, float]:
+        """The furthest each price went, up or down, from the close before in one of the last sessions."""
+        out = {}
+        for s, h in self._prices.items():
+            x = h[["high", "low", "close"]].tail(days + 1)
+            most = x[["high", "low"]].div(x["close"].shift(), axis=0).sub(1).abs().max().max()
+            if most == most:
+                out[s] = float(most)
+        return out
+
     # -------------------------------------------------------------
     def load(self):
         """Prices and fundamentals for the whole universe (network I/O, so the

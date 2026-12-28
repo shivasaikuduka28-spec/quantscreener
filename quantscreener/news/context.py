@@ -63,7 +63,7 @@ WRAP = re.compile(r"\bsensex\b|\bstock market\b|\bclosing bell\b|\bstocks? to (?
                   r"\b(?:top|biggest|major) (?:gainers?|losers?|movers?)\b|\bgainers? (?:and|&|,) losers?\b|\b(?:buzzing|trending) stocks\b|\bstocks in (?:news|focus)\b|"
                   r"\bmarket (?:wrap|live|highlights|closing)\b|\b(?:share|stock) price (?:highlights|history|live|today|updates?|chart)\b|"
                   r"\bnifty(?: 50)?\b(?! (?:psu|bank|private|it|auto|pharma|metal|realty|fmcg|energy|oil|media|financial|healthcare))", re.I)
-ECONOMY = re.compile(r"\b(?:ipo|pay commission|gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
+ECONOMY = re.compile(r"\b(?:ipo|pay commission|gdp|rupee|inflation|repo|economy|economic|forex|emis?|rbi|fed|fiscal|budget|imports?|exports?|rate (?:hikes?|cuts?|pause)|\d+[- ]bps)\b", re.I)
 COMPANY = re.compile(r"\b(?:shares?|stock|profit|results?|loan (?:book|growth)|deposits?|npas?|stake)\b", re.I)
 ANALYSTS = re.compile(r"\b(?:research|securities|mutual fund)\b", re.I)
 # a sector's fall is a warning only when the headline says what caused it: the price already tells the rest
@@ -119,6 +119,19 @@ DIARY = re.compile(r"\bto (?:hold|host|announce|report|release|publish|present|p
 _MONTHS = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 PERIOD = re.compile(rf"(?:%|per ?cent|pc)!? (?:returns? )?(?:(?:in|over|within|during) (?:the )?(?:last |past |just )?(?:(?:an?|one|two|three|four|five|six|twelve|\d+) (?:weeks?|months?|years?)|(?:two|three|four|five|six|[2-9]|\d\d) (?:sessions|days))|in (?:20\d\d|{_MONTHS})\b|since \w+|"
                     r"so far\b|ytd\b|this (?:week|month|year)\b)|\b(?:fared|performed|gained|lost|returned) in 20\d\d\b|\b(?:weekly|monthly|yearly|annual) (?:gains?|loss(?:es)?|falls?|rise)\b", re.I)
+# A share that is down 13% for the year, or could soar in the next, has done nothing today. What the
+# business did over a quarter is another matter: that is how results are told.
+_MOVE = (r"\b(?:ris(?:e[ns]?|ing)|rose|gain\w*|climb\w*|advanc\w+|up|surg\w+|soar\w*|rall(?:y|ies|ied|ying)|jump\w*|zoom\w*|rebound\w*|recover\w*|return(?:s|ed)?|"
+         r"fall\w*|fell|drop\w*|slid\w*|slip\w*|declin\w+|shed\w*|los(?:e|es|ing|t)|down|sink\w*|sank|tumbl\w+|slump\w*|plung\w+|crash\w*|tank\w*|erosion)\b")
+_GAP, _PCT = r"(?:(?!\bon\b)[^,;:|?!%]){0,22}?", r"\d[\d.,]*\+? ?(?:%|per ?cent\b|pc\b)"
+_SPAN = (rf"\b(?:(?:in|over|within|during) (?:the )?(?:last |past |just )?(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)[- ]?(?:months?|years?|yrs?|quarters?|decades?)|"
+         rf"in (?:the )?(?:(?:last|past|{_MONTHS}) )?(?:month|quarter|year)|in (?:cy ?)?20\d\d|in {_MONTHS}|since (?:{_MONTHS}|20\d\d|listing)|so far|ytd|year[- ]to[- ]date|this (?:month|quarter|year))\b")
+STRETCH = re.compile(rf"{_MOVE}{_GAP}{_PCT}{_GAP}{_SPAN}|{_PCT}{_GAP}{_MOVE}{_GAP}{_SPAN}|{_MOVE}{_GAP}\b(?:in|into|for|by) (?:cy ?)?20\d\d\b|"
+                     rf"\bdown\b{_GAP}{_PCT}{_GAP}\bfrom (?:[\w-]+ ){{0,3}}?(?:highs?|peaks?)\b|"
+                     r"\b(?:can|could|may|might|should|would)\b[^;:|?!]{0,60}?\b(?:surg|soar|rall|jump|zoom|rebound|recover|ris[ei]|gain|climb)\w*[^,;:|?!]{0,40}", re.I)
+JUMP = re.compile(rf"{_MOVE}{_GAP}({_PCT})|({_PCT}){_GAP}{_MOVE}", re.I)
+SUBJECT = re.compile(r"\b(?:(?P<business>profit|pat|revenue|sales|income|earnings|ebitda|nii|margins?|deposits?|loans?|disbursements?|orders?|bookings?|exports?|imports?|volumes?|output|production|premiums?|aum|"
+                     r"registrations|dispatches|deliveries|wholesales|subscribers|traffic|demand|growth|capex|costs?)|(?P<price>shares?|stocks?|scrip|index|market cap))\b", re.I)
 PROMO = re.compile(r"\b(?:christmas|diwali|dussehra|festive|new year|republic day|independence day|black friday|cyber monday|prime day|big billion)\b[^.;:]{0,30}"
                    r"\b(?:offers?|sale|deals?|discounts?)\b|\bexchange bonus\b|\bbank discount\b|\bprice drop\b|\bbest (?:deals|phones|laptops)\b", re.I)
 
@@ -149,6 +162,17 @@ def about_groups(text: str) -> list[str]:
     return hits
 
 
+def _business(before: str) -> bool:
+    """Whether a headline has just been talking of sales, profits and the like, and not of the price."""
+    told = [x.lastgroup for x in SUBJECT.finditer(re.split(r"[;:|?!]| - ", before)[-1])]
+    return bool(told) and told[-1] == "business"
+
+
+def day_only(text: str) -> str:
+    """A headline without what a share did over months or a year, or could yet do."""
+    return STRETCH.sub(lambda m: m.group() if _business(text[:m.start()]) else " ", text)
+
+
 def tone(it: dict, group: bool = False) -> int:
     """-1 or 1 when a headline is clearly bad or good news for whom it is about, else 0.
     For a group only its price move (or an AI's reading) says so: a fine on three
@@ -158,7 +182,7 @@ def tone(it: dict, group: bool = False) -> int:
         return 0
     if BAD.search(t) and not group:
         return -1
-    said = SAID.split(t, maxsplit=1)[0]  # "recovers after falling 5%"
+    said = day_only(SAID.split(t, maxsplit=1)[0])  # "recovers after falling 5%"
     if len(it.get("symbols") or []) > 1 and all(w.search(said) for w in EITHER_WAY):
         return 0  # several companies moving different ways: the headline doesn't say which did what
     up, down = UP.search(said), DOWN.search(said)
@@ -167,6 +191,32 @@ def tone(it: dict, group: bool = False) -> int:
     # nothing plain in the words: an AI's reading counts, the word list's doesn't
     s, impact = it.get("sentiment") or 0.0, it.get("impact") or 0.0
     return 0 if it.get("scored_by") in (None, "lexicon") or abs(s) < 0.4 or impact < 0.5 else 1 if s > 0 else -1
+
+
+PERCENT = re.compile(r"(\d{1,3}(?:\.\d+)?) ?(?:%|per ?cent\b|pc\b)", re.I)
+
+
+def quoted(title: str) -> float | None:
+    """The size of the move a headline gives: 0.05 for "falls 5% after a 20% rally"."""
+    m = PERCENT.search(SAID.split(title, maxsplit=1)[0])
+    return float(m.group(1)) / 100 if m else None
+
+
+def another_days(size: float | None, day: float | None) -> bool:
+    """Whether a headline's figure is far more than the price moved that day: it is a month's or a year's, or another stock's."""
+    return size is not None and day is not None and size > 3 * abs(day) + 0.02
+
+
+def news_of_the_day(it: dict, most: float | None = None) -> int:
+    """tone() of a headline that names a stock, or 0 where it tells of a move that stock hasn't
+    made in days: "among the year's worst, down up to 40%". `most` is its largest of late."""
+    sign, t = tone(it), PAPER.sub("", it["title"])
+    if not sign or most is None or BAD.search(t):
+        return sign
+    said = day_only(SAID.split(t, maxsplit=1)[0])
+    m = JUMP.search(said)
+    size = float(re.sub(r"[^\d.]", "", m.group(1) or m.group(2))) / 100 if m and not _business(said[:m.start()]) else None
+    return 0 if another_days(size, most) else sign
 
 
 def moved(title: str) -> int:
@@ -296,9 +346,10 @@ class Context:
     def _about(sym: str, it: dict, sectors: dict[str, str]) -> bool:
         return not it["groups"] and own_news(it["title"], "financ" in (sectors.get(sym) or "").lower())
 
-    def bad_news(self, symbols: list[str], sectors: dict[str, str], days: int = 3) -> dict[str, dict]:
+    def bad_news(self, symbols: list[str], sectors: dict[str, str], days: int = 3, moves: dict[str, float] | None = None) -> dict[str, dict]:
         """Stocks whose latest clear news is bad: {symbol: {title, date, sector, link}}.
-        Its own latest clear headline decides; without one, its sector's does."""
+        Its own latest clear headline decides; without one, its sector's does.
+        `moves` is the most each price moved on one of those days."""
         since, members = (self.m.cal.now() - timedelta(days=days)).isoformat(), group_members(sectors) if self.m.id == "IN" else {}
         own, sector = {}, {}
         for it in self.recent():
@@ -313,9 +364,9 @@ class Context:
                 if sign:
                     sector.setdefault(it["groups"][0], (sign, it, it["groups"][0]))
                 continue
-            sign = tone(it)
-            for s in (it.get("symbols") or []) if sign else []:
-                if self._about(s, it, sectors):
+            for s in (it.get("symbols") or []) if tone(it) else []:
+                sign = news_of_the_day(it, (moves or {}).get(s))
+                if sign and self._about(s, it, sectors):
                     own.setdefault(s, (sign, it, None))
         out = {}
         for s in symbols:

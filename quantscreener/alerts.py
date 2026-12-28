@@ -271,13 +271,13 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
              {"market": m.id, "date": now.date().isoformat(), "session": day.isoformat()})]
 
 
-def news_alerts(news: dict, s, m=None, followed=()) -> list[tuple]:
+def news_alerts(news: dict, s, m=None, followed=(), moves: dict[str, float] | None = None) -> list[tuple]:
     """Headlines worth interrupting someone for. An AI's reading says which
     matter to the market. The word lists can't: every market-wide alert they
     sent in December was noise ("Toyota car sales fall", "best PSU stocks to
     buy"). Without an AI only plain good or bad news about a stock the app
     follows (its signals, picks and model portfolio) is sent."""
-    from .news.context import own_news, tone
+    from .news.context import news_of_the_day, own_news
     mid = m.id if m is not None else "IN"
     tz = m.cal.tz if m is not None else None
     out = []
@@ -287,8 +287,10 @@ def news_alerts(news: dict, s, m=None, followed=()) -> list[tuple]:
         if it["published"] < cutoff:
             continue
         if it.get("scored_by") != "grok":
-            syms, sign = [x for x in it.get("symbols") or [] if x in followed], tone(it)
-            if syms and sign and own_news(it["title"]):
+            said = {x: news_of_the_day(it, (moves or {}).get(x)) for x in it.get("symbols") or [] if x in followed}
+            syms = [x for x, sign in said.items() if sign]
+            if syms and own_news(it["title"]):
+                sign = said[syms[0]]
                 out.append((f"{mid}:news:{it['id']}", "news", f"{SHORT.get(mid, mid)}: {'good' if sign > 0 else 'bad'} news for {', '.join(syms)}",
                             f"{it['title']} [{it['source']}]", "default", {"link": it.get("link"), "market": mid, **({"symbol": syms[0]} if len(syms) == 1 else {})}))
             continue

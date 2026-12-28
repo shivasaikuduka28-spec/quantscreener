@@ -1,2 +1,4 @@
-# which stored headlines count as news of a company: a year-end review must not count as the day's
-flags.py 3
+# the news rules that count only the day's own moves, and the new closing rule, on the hosted app's own record
+rehearse.py now
+
+flags.py 2

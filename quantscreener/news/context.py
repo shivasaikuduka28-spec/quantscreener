@@ -124,7 +124,7 @@ PERIOD = re.compile(rf"(?:%|per ?cent|pc)!? (?:returns? )?(?:(?:in|over|within|d
 _MOVE = (r"\b(?:ris(?:e[ns]?|ing)|rose|gain\w*|climb\w*|advanc\w+|up|surg\w+|soar\w*|rall(?:y|ies|ied|ying)|jump\w*|zoom\w*|rebound\w*|recover\w*|return(?:s|ed)?|"
          r"fall\w*|fell|drop\w*|slid\w*|slip\w*|declin\w+|shed\w*|los(?:e|es|ing|t)|down|sink\w*|sank|tumbl\w+|slump\w*|plung\w+|crash\w*|tank\w*|erosion)\b")
 _GAP, _PCT = r"(?:(?!\bon\b)[^,;:|?!%]){0,22}?", r"\d[\d.,]*\+? ?(?:%|per ?cent\b|pc\b)"
-_SPAN = (rf"\b(?:(?:in|over|within|during) (?:the )?(?:last |past |just )?(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)[- ]?(?:months?|years?|yrs?|quarters?|decades?)|"
+_SPAN = (rf"\b(?:(?:in|over|within|during) (?:the )?(?:last |past |just )?(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)[- ]?(?:months?|years?|yrs?|quarters?|decades?)(?! (?:highs?|lows?|peaks?)\b)|"
          rf"in (?:the )?(?:(?:last|past|{_MONTHS}) )?(?:month|quarter|year)|in (?:cy ?)?20\d\d|in {_MONTHS}|since (?:{_MONTHS}|20\d\d|listing)|so far|ytd|year[- ]to[- ]date|this (?:month|quarter|year))\b")
 STRETCH = re.compile(rf"{_MOVE}{_GAP}{_PCT}{_GAP}{_SPAN}|{_PCT}{_GAP}{_MOVE}{_GAP}{_SPAN}|{_MOVE}{_GAP}\b(?:in|into|for|by) (?:cy ?)?20\d\d\b|"
                      rf"\bdown\b{_GAP}{_PCT}{_GAP}\bfrom (?:[\w-]+ ){{0,3}}?(?:highs?|peaks?)\b|"

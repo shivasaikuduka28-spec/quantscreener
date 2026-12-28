@@ -6,7 +6,7 @@ import pytest
 from quantscreener.config import Settings
 from quantscreener.data.base import IST
 from quantscreener.markets import get_markets
-from quantscreener.news.context import Context, about_groups, group_members, moved, own_news, says_why, tone
+from quantscreener.news.context import Context, about_groups, group_members, moved, news_of_the_day, own_news, says_why, tone
 from quantscreener.news.names import names_for
 from quantscreener.news.engine import impact_weight, lexicon_sentiment
 from quantscreener.storage import Store
@@ -217,6 +217,7 @@ def test_a_headline_about_several_companies_must_say_the_same_of_each():
     ("3 reasons why Nvidia stock could rise 63.7% and beat the S&P 500 in 2027", 0),
     # the day's own move next to it still counts, and so does an event
     ("Bank of Maharashtra shares: Up 50% in 2026! Stock rises 5% after long-term consolidation; do you own?", 1),
+    ("YES Bank shares surge 9.5% to over 2-month high, recover 34% from October lows to cross ₹20: What's behind the rally?", 1),
     ("KEC International shares rise 8% despite 57% fall in 2026 so far | What should investors do? Target, stop-loss", 1),
     ("Bosch share price slips 11% on huge volume after 34% rally in one month", -1),
     ("IIFL Finance share price crashes 13% to 6-month low on ₹9,292 crore tax penalty threat; key levels to watch", -1),
@@ -242,6 +243,8 @@ def test_a_move_the_stock_never_made_is_no_warning(ctx):
     headline(ctx, "Promoter sells 30% stake in SBI Cards as shares slump", symbols=["SBIN"])
     headline(ctx, "PNB crashes 40% in biggest scandal: CBI raids offices over fraud", symbols=["PNB"])
     assert bad(**dict.fromkeys(SECTORS, 0.02)) == {"HDFCBANK", "ULTRACEMCO", "PNB"}
+    it = {"title": "YES Bank shares surge 9.5% to over 2-month high, recover 34% from October lows to cross ₹20", "symbols": ["YESBANK"]}
+    assert news_of_the_day(it, 0.096) == 1 and news_of_the_day(it, 0.01) == 0
 
 
 def test_what_was_reported_on_a_stock_s_big_days(ctx):

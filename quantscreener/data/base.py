@@ -166,7 +166,7 @@ class Calendar:
         return self._early(d) or self.close
 
     def is_open(self, ts: datetime | None = None) -> bool:
-        ts = (ts or now_ist()).astimezone(self.tz)
+        ts = (ts or self.now()).astimezone(self.tz)
         return self.is_trading_day(ts.date()) and self.open <= ts.time() <= self.close_time(ts.date())
 
     def next_trading_days(self, start: date, n: int, include_start: bool = False) -> list[date]:

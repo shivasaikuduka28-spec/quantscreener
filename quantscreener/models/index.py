@@ -168,8 +168,9 @@ class IndexService:
         return pd.Series(pd.Index(idx.date).map(s), index=idx, dtype=float).ffill()
 
     def _complete_daily(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Drop today's still-forming daily bar while the market is open."""
-        if len(df) and self.cal.is_open() and df.index[-1].date() == self.cal.now().date():
+        """Drop today's daily bar until the market has closed: it is still forming."""
+        now = self.cal.now()
+        if len(df) and df.index[-1].date() == now.date() and now <= self.cal.session_close(now.date()):
             return df.iloc[:-1]
         return df
 

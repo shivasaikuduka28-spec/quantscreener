@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -204,9 +204,10 @@ class DailyPicks:
         return res
 
     @staticmethod
-    def mark(pick: dict, made: date, before_open: bool, bars: pd.DataFrame, sessions_after: list[date]) -> dict:
+    def mark(pick: dict, made: date, before_open: bool, bars: pd.DataFrame, sessions_after: list[date], over: date) -> dict:
         """A pick from before the ranking, through the plan it was published with:
-        target, stop, or 10 sessions. A day that touched both counts as the stop."""
+        target, stop, or 10 sessions. A day that touched both counts as the stop.
+        `over`: the last day that has closed."""
         if bars is None or bars.empty:
             return {"status": "no data"}
         win = bars[(bars.index.date >= made)] if before_open else bars[bars.index.date > made]
@@ -229,7 +230,7 @@ class DailyPicks:
             if out:
                 break
         last_d = win.index[-1].date()
-        if out is None and due is not None and last_d == due:
+        if out is None and due is not None and last_d == due <= over:
             out = ("time", due, float(win["close"].iloc[-1]))
         if out:
             status, d, px = out
@@ -269,7 +270,7 @@ class DailyPicks:
                         res = self.follow(p, made, rec.get("before_open", True), hist(p["symbol"]), reviews, cal, now, index)
                     else:
                         after = cal.next_trading_days(made, HOLD_SESSIONS, include_start=rec.get("before_open", True))
-                        res = self.mark(p, made, rec.get("before_open", True), hist(p["symbol"]), after)
+                        res = self.mark(p, made, rec.get("before_open", True), hist(p["symbol"]), after, now.date() - timedelta(days=now < cal.session_close(now.date())))
                 except Exception as e:  # one bad symbol must not hide the rest
                     res = {"status": "error", "error": str(e)}
                 row = {**p, **res, "since": None}

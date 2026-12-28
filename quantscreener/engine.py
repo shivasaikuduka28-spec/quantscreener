@@ -469,7 +469,7 @@ class MarketDesk:
         entry = self._open_on(df, date.fromisoformat(r["entry_date"])) or r["entry"]  # on today's price basis
         if r["due_date"]:
             due = date.fromisoformat(r["due_date"])
-            if now < self.cal.session_close(due) + timedelta(minutes=30):
+            if due > self._last_over(now):
                 return False
             c = df["close"][[ts.date() <= due for ts in df.index]].dropna()
             i = idx["close"][[ts.date() <= due for ts in idx.index]].dropna()
@@ -485,30 +485,36 @@ class MarketDesk:
             self.store.close_signal(r["id"], out[0].isoformat(), out[1], out[2], out[3], entry=entry)
         return bool(out)
 
+    CLOSE_IS_OUT = timedelta(minutes=45)  # after the session: the closing auction and the data source need their time
+
+    def _last_over(self, now: datetime) -> date:
+        """The last day whose official close is out. "The market is shut" doesn't say
+        that: it is shut before the open too, when a source may already have a bar
+        for the day, made from the morning's auction."""
+        return now.date() - timedelta(days=now < self.cal.session_close(now.date()) + self.CLOSE_IS_OUT)
+
     def _score_signals(self):
         """Close paper trades that are over. The ranking's by its weekly rule; those
         from before it once their target, stop or time limit was reached. Days
         are checked from the session after entry; if a day touched both the stop
         and the target, the stop is assumed (the conservative reading)."""
+        now = self.cal.now()
+        over = self._last_over(now)
         open_ = self.store.open_signals(self.m.id)
         if not open_:
             return
-        today = self.cal.now().date()
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "2y"), self.cal.tz)
         idx_close = {d: float(c) for d, c in zip(idx.index.date, idx["close"])}
         for r in open_:
             if r["signal"] in RANKED:
-                self._safe(self._close_ranked, r, idx, self.cal.now())
+                self._safe(self._close_ranked, r, idx, now)
                 continue
             h = to_tz(self.p.history(self.m.ysym(r["symbol"]), "1d", "1y"), self.cal.tz)
             if h.empty:
                 continue
             entry_d = date.fromisoformat(r["entry_date"])
             due_d = date.fromisoformat(r["due_date"])
-            done = due_d < today or (due_d == today and not self.cal.is_open())
-            window = h[(h.index.date > entry_d) & (h.index.date <= due_d)]
-            if today in set(window.index.date) and self.cal.is_open():
-                window = window[window.index.date < today]  # today's bar is still forming
+            window = h[(h.index.date > entry_d) & (h.index.date <= min(due_d, over))]  # a day counts once it is over
             exit_ = None
             for ts, bar in window.iterrows():
                 if r["stop"] and bar["low"] <= r["stop"]:
@@ -517,8 +523,9 @@ class MarketDesk:
                     exit_ = (ts.date(), max(r["target"], bar["open"]), "target")
                 if exit_:
                     break
-            if exit_ is None and done and len(window) and window.index[-1].date() == due_d:
-                exit_ = (due_d, float(window["close"].iloc[-1]), "time")
+            # its last day's close, or the one before it if there was no trading that day
+            if exit_ is None and due_d <= over and len(window) and (window.index[-1].date() == due_d or h.index[-1].date() > due_d):
+                exit_ = (window.index[-1].date(), float(window["close"].iloc[-1]), "time")
             if exit_:
                 d, px, outcome = exit_
                 self.store.close_signal(r["id"], d.isoformat(), float(px), idx_close.get(d), outcome)
@@ -566,7 +573,6 @@ class MarketDesk:
 
     # options desk: paper-trade the top pick, settle at expiry
     OPTION_ENTRY_AFTER = dtime(10, 0)  # skip the noisy first 45 minutes of the session
-    CLOSE_IS_OUT = timedelta(minutes=45)         # after the session: the closing auction and the data source need their time
     NSE_FILE_BY = timedelta(hours=12)            # NSE's options file of the day is out long before that
 
     @staticmethod
@@ -661,7 +667,7 @@ class MarketDesk:
         now = self.cal.now()
         before = (now - timedelta(minutes=10)).isoformat()
         syms = [self.m.index_symbol] + [s for s in self.benchmarks.symbols() if s != self.m.index_symbol]
-        closed = now.date() - timedelta(days=now < self.cal.session_close(now.date()) + self.CLOSE_IS_OUT)  # the last day with an official close
+        closed = self._last_over(now)
         for sym in syms:
             pend = self.store.pending_predictions(before, sym)
             if not pend:
@@ -707,7 +713,7 @@ class MarketDesk:
             cands += rules.review_alerts(self.screener.last, self.s, self.m, now)
         cands += rules.outage_alerts(self.llm.outages(), self.m, now)
         if self.cal.is_trading_day(now.date()) and (active or now.time() >= self.cal.open):  # before the open too: that is when to sell
-            cands += followup.alerts(self.state.get("followup"), self.m, now)
+            cands += followup.alerts(self.state.get("followup"), self.m, now, told=lambda key: self.store.recent_alert(key, ""))
         cands += rules.brief_alerts(self.state, self.screener.last, news, self.s, self.m, now)
         since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
         day_start = datetime.combine(now.date(), dtime(0, 0), self.cal.tz).isoformat()

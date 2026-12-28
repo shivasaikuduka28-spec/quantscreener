@@ -30,7 +30,7 @@ from pathlib import Path
 import httpx
 import pandas as pd
 
-from .base import IST, RESULTS_WORDS, Quote, normalize_ohlcv
+from .base import IST, NSE, NYSE, RESULTS_WORDS, Quote, normalize_ohlcv
 from .cache import DiskCache, RateGate
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,17 @@ def period_days(period: str) -> int:
 
 def _intraday(interval: str) -> bool:
     return interval.endswith("m") or interval.endswith("h")
+
+
+def _since_open(symbol: str, index) -> tuple[date, float] | None:
+    """Today and the seconds since its session opened (negative before that), for
+    stocks and indices of the NSE and the New York exchanges. None on days without
+    a session and for futures and currencies, which trade around the clock."""
+    cal = {"Asia/Kolkata": NSE, "America/New_York": NYSE}.get(str(getattr(index, "tz", None)))
+    now = cal.now() if cal and "=" not in symbol else None
+    if now is None or not cal.is_trading_day(now.date()):
+        return None
+    return now.date(), (now - datetime.combine(now.date(), cal.open, cal.tz)).total_seconds()
 
 
 class _TTLCache:
@@ -165,6 +176,10 @@ class LiveProvider:
                 self._gate.penalize("returned no data 20 times in a row (unreachable?)")
         else:
             self._empty_streak = 0
+            # Yahoo has a bar for the day minutes before NSE opens, made from the morning's
+            # auction. It isn't a session yet: read as one, it closed trades before the bell.
+            if not _intraday(interval) and (at := _since_open(symbol, df.index)) and at[1] < 0:
+                df = df[df.index.date < at[0]]
         return df
 
     @staticmethod
@@ -185,13 +200,17 @@ class LiveProvider:
                 if got is not None:
                     df, meta = got
                     e = self._series[key] = {"df": df, **meta}
-            if e is not None and _time.time() - e["fetched"] < ttl and e["days"] >= want:
-                return self._slice(e["df"], want)
+            if e is not None and e["days"] >= want:
+                age = _time.time() - e["fetched"]
+                # daily prices from before the open are out of date once the session has begun
+                at = None if _intraday(interval) else _since_open(symbol, e["df"].index)
+                if age < ttl and (at is None or not 0 <= at[1] < age or _time.time() - e.get("tried", 0) < ttl / 2):
+                    return self._slice(e["df"], want)
             new = self._update(symbol, interval, period, want, e)
             if new is not None:
                 e = new
             elif e is not None:
-                e["fetched"] = max(e["fetched"], _time.time() - ttl / 2)  # retry soon, not on every call
+                e["fetched"], e["tried"] = max(e["fetched"], _time.time() - ttl / 2), _time.time()  # retry soon, not on every call
             return self._slice(e["df"], want) if e is not None else normalize_ohlcv(None)
 
     def _update(self, symbol: str, interval: str, period: str, want: int, e: dict | None) -> dict | None:

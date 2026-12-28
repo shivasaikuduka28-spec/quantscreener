@@ -74,6 +74,33 @@ def test_what_to_do(m):
     assert not fu.build([long_ago], {"rows": rows}, prices, index, m.cal, now)["signals"]
 
 
+def test_the_last_day_is_said_while_there_is_time_to_sell(m):
+    prices, rows, index, ix = world(m)
+    last = ix[-1].date()
+    at = lambda h, mi=0: datetime.combine(last, datetime.min.time(), m.cal.tz) + timedelta(hours=h, minutes=mi)
+
+    def one(s, now, told=(), **row):
+        rs = [{**r, "signal": "Hold", "score": 80.0, **row} if r["symbol"] == "BANK0" else r for r in rows]
+        rep = fu.build([s], {"rows": rs}, prices, index, m.cal, now)
+        return rep["signals"][0], [(a[0].split(":")[-1], a[2]) for a in fu.alerts(rep, m, now, told=lambda k: k.split(":")[-1] in told)]
+    due = sig(ix, due_date=last.isoformat())
+    said = ("time", "India BANK0: last day of its plan, sell by the close")
+    x, a = one(due, at(8, 20))
+    assert x["action"] == "exit" and "The plan says sell by then" in x["text"] and "rank 80 of 100 (Hold)" in x["text"] and a == [said]
+    assert one(sig(ix), at(8, 20))[1] == []                                   # three sessions left
+    assert one(due, at(15, 40))[1] == []                                      # too late to say so
+    # told once to go: a second reason to go is no news, a stop or a target is
+    assert one(due, at(8, 20), told=("gone",))[1] == []
+    assert one(due, at(11), told=("time",), signal="Avoid", score=10.0)[1] == []
+    assert one({**due, "stop": 930.0}, at(11), told=("time",))[1] == [("stop", "India BANK0: stop hit, sell")]
+    x, a = one({**due, "target": 915.0}, at(11), told=("time",))
+    assert "At or above its target" in x["text"] and a == [("target", "India BANK0: target reached, sell")]
+    # after the close: the same keys, so what was said in the session isn't repeated, and what no refresh saw is
+    over = lambda how: one({**due, "outcome": how, "exit_date": last.isoformat(), "exit": 920.0, "index_exit": 24500.0}, at(16, 30))[1]
+    assert over("time") == [("time", "India BANK0: time limit reached, close it")] and over("stop") == [("stop", "India BANK0: its stop was hit")]
+    assert over("target") == [("target", "India BANK0: target reached")]
+
+
 def test_the_ranking_s_signals_follow_the_weekly_rule(m):
     """Kept while in the top 30% at the weekly review: no stop, no target, no time limit."""
     prices, rows, index, ix = world(m)  # the last session is Tuesday 15 December

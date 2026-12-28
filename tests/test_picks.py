@@ -164,6 +164,18 @@ def test_lists_from_before_the_ranking_keep_their_own_plan(tmp_path):
     assert rep["old_stats"]["closed"] == 2 and rep["old_stats"]["avg_pct"] == 2.5 and rep["old_stats"]["not_entered"] == 1
 
 
+def test_an_old_pick_is_open_until_its_last_close(tmp_path):
+    st = Store(str(tmp_path / "t.db"))
+    dp = DailyPicks(st, M)
+    st.put("picks:IN:2026-12-08", {"date": "2026-12-08", "market": "IN", "before_open": True, "picks": [
+        {"symbol": "A", "name": "A", "signal": "Buy candidate", "score": 70, "price": 100.0, "target": 110.0, "stop": 95.0, "segment": "large"}]})
+    st.put("picks:IN:days", ["2026-12-08"])
+    px = _flat(date(2026, 12, 1), 30)
+    px = px[[ts.date() <= date(2026, 12, 21) for ts in px.index]]  # the tenth session
+    seen = lambda h, m=0: dp.report(lambda s: px, datetime(2026, 12, 21, h, m, tzinfo=NSE.tz))["latest"]["picks"][0]["status"]
+    assert (seen(9, 7), seen(12), seen(16)) == ("open", "open", "time")
+
+
 def test_one_bad_symbol_does_not_hide_the_rest(tmp_path):
     dp = DailyPicks(Store(str(tmp_path / "t.db")), M)
     dp.freeze({"rows": [_row("A", 95), _row("BAD", 96)], "rated": True}, None, datetime(2026, 12, 8, 8, 40, tzinfo=NSE.tz), True)

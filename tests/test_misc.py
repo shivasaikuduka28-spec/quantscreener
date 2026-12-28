@@ -225,6 +225,68 @@ def test_paper_trades_from_before_the_ranking(tmp_path, monkeypatch):
     assert rec["summary"] == {"closed": 0, "open": 0}  # the ranking's record is its own
 
 
+def test_a_signal_ends_with_the_close_of_its_last_day(tmp_path, monkeypatch):
+    """On 28 December 2026 eight signals were closed at 09:10, at the price of that morning's auction: the market
+    was shut, so the day passed for finished. Others had been closed at 15:30, before the closing auction."""
+    import sqlite3
+
+    import pandas as pd
+
+    from quantscreener.config import Settings
+    from quantscreener.data.base import IST
+    from quantscreener.engine import Engine
+    from quantscreener.storage import Store
+
+    day = lambda d: pd.Timestamp(f"2026-12-{d}", tz=IST)
+    days = pd.DatetimeIndex([day(d) for d in (22, 23, 24, 28)])
+    px = {"A.NS": [100.0, 101, 102, 104], "GONE.NS": [100.0, 101, 98, 99], "B.NS": [100.0, 106, 107, 108], "^NSEI": [200.0, 201, 202, 203]}
+    halted = {"GONE.NS": day(24)}  # no trading on the last day of its plan
+    seen = {}
+
+    class P:
+        name = "stub"
+
+        def history(self, sym, interval="1d", period="1y"):
+            c = pd.Series(px[sym], days)
+            c = c[(c.index <= seen["day"]) & (c.index != halted.get(sym))]
+            if "last" in seen and c.index[-1] == seen["day"]:
+                c.iloc[-1] = seen["last"]
+            return pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": 1.0})
+
+    path = str(tmp_path / "s.db")
+    d = Engine(settings=Settings(db_path=path), provider=P(), markets="IN").desks["IN"]
+    clock = {}
+    monkeypatch.setattr(d.cal, "now", lambda: clock["now"])
+
+    def at(dd, h, m, last=None):
+        clock["now"] = datetime(2026, 12, dd, h, m, tzinfo=IST)
+        seen.clear()
+        seen.update({"day": day(dd)} | ({"last": last} if last else {}))
+        d._score_signals()
+        return {r["symbol"]: (r["outcome"], r["exit_date"], r["exit"], r["index_exit"]) for r in d.store.signal_record("IN")["closed"]}
+    new = lambda sym, due: d.store.open_signal("IN", sym, "Buy candidate", 70, "2026-12-22T10:00", "2026-12-22", 100.0, 110.0, 90.0, due, "^NSEI", 200.0, 0.0)
+    new("A", "2026-12-28"), new("GONE", "2026-12-24")
+    assert at(24, 16, 30) == {}                       # GONE hasn't traded: its bar may still be on its way
+    assert at(28, 9, 7, last=103.0) == {"GONE": ("time", "2026-12-23", 101.0, 201.0)}  # no: the last price there was. A's auction is no session
+    assert set(at(28, 12, 0, last=105.0)) == {"GONE"}
+    assert set(at(28, 15, 35, last=105.0)) == {"GONE"}  # the closing auction is on
+    assert at(28, 16, 20)["A"] == ("time", "2026-12-28", 104.0, 203.0)
+
+    # what was closed too early is opened again, once, and ends where it should have
+    new("B", "2026-12-23")
+    d.store.open_signal("IN", "R", "Good results", 60, "2026-09-22T10:00", "2026-09-22", 100.0, None, None, "2026-12-23", "^NSEI", 200.0, 0.0)
+    by = {r["symbol"]: r["id"] for r in d.store.open_signals("IN")}
+    d.store.close_signal(by["B"], "2026-12-23", 105.5, 200.7, "time")
+    d.store.close_signal(by["R"], "2026-12-23", 120.0, 201.0, "time")
+    with sqlite3.connect(path) as con:
+        con.execute("PRAGMA user_version = 0")        # a database from before the fix
+    d.store = Store(path)
+    assert {r["symbol"] for r in d.store.open_signals("IN")} == {"A", "GONE", "B"}
+    got = at(28, 16, 30)
+    assert got["B"] == ("time", "2026-12-23", 106.0, 201.0) and got["A"][2] == 104.0 and got["R"][2] == 120.0
+    assert Store(path).open_signals("IN") == []
+
+
 def test_signals_of_the_ranking_are_bought_and_sold_as_tested(tmp_path, monkeypatch):
     """On the buy list at one close, bought at the next open; sold at the open
     after the weekly review that dropped it. A results trade ends after 63 sessions."""

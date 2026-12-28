@@ -52,6 +52,12 @@ class Store:
             for col, typ in cols.items():
                 if col not in have:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        if self._conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+            # Until 28 December 2026 a signal whose time had run out was closed at the last trade before the closing
+            # auction, that day even at the morning auction's price. Open again, it ends at the official close.
+            self._conn.execute(f"UPDATE signals SET exit_date=NULL, exit=NULL, index_exit=NULL, outcome=NULL "
+                               f"WHERE outcome='time' AND signal NOT IN ({','.join('?' * len(RANKED))})", RANKED)
+            self._conn.execute("PRAGMA user_version = 1")
         self._conn.commit()
 
     def _exec(self, sql, args=()):

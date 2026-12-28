@@ -6,7 +6,7 @@ import pytest
 
 from quantscreener import alerts
 from quantscreener.config import Settings
-from quantscreener.data.base import IST, NSE
+from quantscreener.data.base import IST, NSE, now_ist
 from quantscreener.equity.review import ValuationReviewer
 from quantscreener.llm.client import LLM
 from quantscreener.news.engine import NewsEngine
@@ -111,7 +111,7 @@ def test_an_outage_dates_from_the_first_refused_call(tmp_path):
 
 
 def _it(title, by="lexicon", syms=(), s=0.7, impact=1.0, **kw):
-    return {"id": title[:12], "title": title, "source": "x", "published": datetime.now(IST).isoformat(), "sentiment": s, "impact": impact,
+    return {"id": title[:12], "title": title, "source": "x", "published": now_ist().isoformat(), "sentiment": s, "impact": impact,
             "symbols": list(syms), "scored_by": by, **kw}
 
 

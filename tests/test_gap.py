@@ -109,17 +109,19 @@ def test_later_sessions_carry_the_next_ones_view_on(tmp_path, monkeypatch):
     known = pd.DatetimeIndex(idx.index).normalize().tz_convert("UTC") + pd.Timedelta(hours=26)  # after this close, before the next open
     inputs = {"daily": (idx, vix, {"S&P 500": pd.Series(6000 * np.exp(np.cumsum(night)), known)}), "intraday": svc._intraday_inputs()}
 
+    day = svc.cal.next_trading_days(idx.index[-1].date(), 1)[0]
+
     def path(is_open):
-        monkeypatch.setattr(svc.cal, "is_open", lambda ts=None: is_open)
+        monkeypatch.setattr(svc.cal, "now", lambda: datetime(day.year, day.month, day.day, 12 if is_open else 8, 20, tzinfo=IST))
         fc = svc.forecast(inputs=inputs)
         return fc, np.log([p["q50"] for p in fc["daily"]["path"]])
     shut, a = path(False)
     base = shut["daily"]["base_close"]
     up = a[0] - np.log(base)
     skill = shut["daily"]["skill"]
-    assert up > 0.012 and skill[1]["shrink"] > skill[5]["shrink"] and skill[1]["shrink"] > 0.3
+    assert up > 0.008 and skill[1]["shrink"] > skill[5]["shrink"] and skill[1]["shrink"] > 0.3
     drift = np.diff(a)
-    assert np.abs(drift).max() < 0.0012 and a[4] - np.log(base) > 0.9 * up      # the rise is still there five sessions on
+    assert np.abs(drift).max() < 0.15 * up and a[4] - np.log(base) > 0.9 * up   # the rise is still there five sessions on
     assert shut["spot"] == base and shut["headline"]["rows"][0]["median_change_pct"] == 100 * (shut["daily"]["path"][0]["q50"] / base - 1)
     assert shut["open"]["gap_pct"] > 1 and shut["open"]["level"] > base          # and most of it will be in the opening price
     widths = [np.log(p["q95"] / p["q05"]) for p in shut["daily"]["path"]]

@@ -1,5 +1,6 @@
 """Is what the hosted app has on record true? Its saved state against prices from outside.
 
+- the index: the opening each morning brief expected against the one that came;
 - the model portfolio: every fill against that day's opening price (NSE's own file
   once it is out; until then the day's first one-minute bar), and whether the cash
   and the holdings add up;
@@ -14,6 +15,7 @@ research.yml has fetched a copy of the state and never writes it back.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -79,6 +81,20 @@ def main():
         print(f"\nPaid {1e6 * paid:,.2f} + cash {1e6 * b['cash']:,.2f} = {1e6 * (paid + b['cash']):,.2f} (1,000,000 before the first sale). Costs so far: {1e6 * sum(h['paid'] * (1 - 1 / (1 + 0.00125)) for h in b['holdings'].values()):,.0f}.")
         print(f"\nValue by day: {b['nav'][-6:]}\n\nOrders: for {b['orders']['for']}, pending {b['orders']['pending']}, done {b['orders'].get('done')}, not filled "
               f"{[x['symbol'] for x in b['orders']['buy'] if not x.get('filled')]}\n")
+
+    # ------------------------------------------------------------ index: the open the morning brief expected
+    ix = to_tz(d.p.history(m.index_symbol, "1d", "3mo"), cal.tz)
+    ix.index = [t.date() for t in ix.index]
+    rows = []
+    for r in con.execute("SELECT created, title, body FROM alerts WHERE kind='brief' AND key LIKE 'IN:%' ORDER BY id"):
+        day, said = date.fromisoformat(r["created"][:10]), re.search(r"Likely open ([\d,]+) \(([^)]+)\)", r["body"] or "")
+        if day in ix.index:
+            before = ix["close"][ix.index < day].iloc[-1]
+            got = lambda k: f"{ix.at[day, k]:,.2f} ({100 * (ix.at[day, k] / before - 1):+.2f}%)"
+            rows.append({"day": day.isoformat(), "brief": r["title"].split(": ", 1)[-1], "open expected": f"{said[1]} ({said[2]})" if said else "-", "open": got("open"),
+                         "low": got("low"), "high": got("high"), "close, or last": got("close")})
+    print(f"\n## {m.index_name}: the morning briefs and what came\n")
+    block(pd.DataFrame(rows[-8:]))
 
     # ------------------------------------------------------------ closed signals
     sig = pd.read_sql("SELECT * FROM signals WHERE market='IN' AND outcome IS NOT NULL ORDER BY exit_date, symbol", con)

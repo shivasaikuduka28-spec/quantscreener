@@ -1,10 +1,15 @@
 """The live connectors can't reach the network in CI, so their parsing is
 tested against canned payloads shaped like the real Yahoo/NSE responses."""
+import time
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 import numpy as np
 import pandas as pd
 
+from quantscreener.data import base
 from quantscreener.data.base import IST
-from quantscreener.data.live import LiveProvider, NSEClient
+from quantscreener.data.live import LiveProvider, NSEClient, _since_open
 
 
 class _FakeTicker:
@@ -114,6 +119,48 @@ def test_one_series_serves_every_period(tmp_path):
     short = lp.history("^NSEI", "1d", "1mo")
     assert len(yf.calls) == 1  # the 1-month request is a slice of the 10-year series
     assert short.index[-1] == long.index[-1] and len(short) < 30 < len(long)
+
+
+def test_a_bar_from_before_the_open_is_not_a_session(tmp_path, monkeypatch):
+    """At 09:07 on 28 December 2026 Yahoo already had a bar for the day, made from the morning auction."""
+    yf, clock = _CountingYF(), {}
+    monkeypatch.setattr(base, "now_ist", lambda: clock["now"])
+    at = lambda h, m: clock.update(now=datetime(2026, 12, 3, h, m, tzinfo=IST))
+    lp = _lp(yf, tmp_path)
+    age = lambda sym, minutes: lp._series[(sym, "1d")].update(fetched=time.time() - 60 * minutes)
+    at(9, 7)
+    assert lp.history("TCS.NS", "1d", "5y").index[-1].date() == date(2026, 12, 2)
+    assert lp.history("^NSEI", "1d", "5y").index[-1].date() == date(2026, 12, 2)
+    # ten minutes later the market is open: young as they are, those prices are out of date
+    at(9, 17)
+    age("TCS.NS", 10)
+    n = len(yf.calls)
+    assert lp.history("TCS.NS", "1d", "5y").index[-1].date() == date(2026, 12, 3) and len(yf.calls) == n + 1
+    age("TCS.NS", 1)
+    lp.history("TCS.NS", "1d", "1y")
+    assert len(yf.calls) == n + 1  # fetched since the open
+    # Yahoo down at that moment: the old prices, and not a request for every caller
+    yf.mode = "fail"
+    age("^NSEI", 10)
+    for _ in range(4):
+        assert lp.history("^NSEI", "1d", "5y").index[-1].date() == date(2026, 12, 2)
+    assert len(yf.calls) == n + 2
+    # later in the day the usual fifteen minutes count again
+    yf.mode = "ok"
+    at(11, 0)
+    age("TCS.NS", 10)
+    lp.history("TCS.NS", "1d", "5y")
+    assert len(yf.calls) == n + 2
+
+
+def test_futures_and_holidays_keep_their_bars(monkeypatch):
+    monkeypatch.setattr(base, "now_ist", lambda: datetime(2026, 12, 3, 8, 30, tzinfo=ZoneInfo("America/New_York")).astimezone(IST))
+    ny, ist = (pd.DatetimeIndex(["2026-12-03"], tz=z) for z in ("America/New_York", "Asia/Kolkata"))
+    assert _since_open("AAPL", ny) == (date(2026, 12, 3), -3600.0) and _since_open("^GSPC", ny)[1] < 0
+    assert _since_open("ES=F", ny) is None and _since_open("INR=X", pd.DatetimeIndex(["2026-12-03"], tz="Europe/London")) is None
+    assert _since_open("TCS.NS", ist)[1] > 0
+    monkeypatch.setattr(base, "now_ist", lambda: datetime(2026, 12, 25, 8, 30, tzinfo=IST))
+    assert _since_open("TCS.NS", ist) is None  # Christmas: no session
 
 
 def test_failures_serve_the_last_good_data(tmp_path):

@@ -80,13 +80,13 @@ def test_the_last_day_is_said_while_there_is_time_to_sell(m):
     at = lambda h, mi=0: datetime.combine(last, datetime.min.time(), m.cal.tz) + timedelta(hours=h, minutes=mi)
 
     def one(s, now, told=(), **row):
-        rs = [{**r, "signal": "Hold", "score": 80.0, **row} if r["symbol"] == "BANK0" else r for r in rows]
+        rs = [{**r, **row} if r["symbol"] == "BANK0" else r for r in rows]  # rank 50, Neutral, unless said otherwise
         rep = fu.build([s], {"rows": rs}, prices, index, m.cal, now)
         return rep["signals"][0], [(a[0].split(":")[-1], a[2]) for a in fu.alerts(rep, m, now, told=lambda k: k.split(":")[-1] in told)]
     due = sig(ix, due_date=last.isoformat())
     said = ("time", "India BANK0: last day of its plan, sell by the close")
     x, a = one(due, at(8, 20))
-    assert x["action"] == "exit" and "The plan says sell by then" in x["text"] and "rank 80 of 100 (Hold)" in x["text"] and a == [said]
+    assert x["action"] == "exit" and "The plan says sell by then" in x["text"] and "rank 50 of 100 (Neutral)" in x["text"] and a == [said]
     assert one(sig(ix), at(8, 20))[1] == []                                   # three sessions left
     assert one(due, at(15, 40))[1] == []                                      # too late to say so
     # told once to go: a second reason to go is no news, a stop or a target is
@@ -99,6 +99,30 @@ def test_the_last_day_is_said_while_there_is_time_to_sell(m):
     over = lambda how: one({**due, "outcome": how, "exit_date": last.isoformat(), "exit": 920.0, "index_exit": 24500.0}, at(16, 30))[1]
     assert over("time") == [("time", "India BANK0: time limit reached, close it")] and over("stop") == [("stop", "India BANK0: its stop was hit")]
     assert over("target") == [("target", "India BANK0: target reached")]
+
+
+def test_a_stock_the_ranking_keeps_is_not_sold_because_an_old_plan_runs_out(m):
+    """On 28 December 2026 Aurobindo Pharma was one of the day's picks, and the last day of an older signal said to sell it."""
+    prices, rows, index, ix = world(m)
+    last = ix[-1].date()
+    now = datetime.combine(last, datetime.min.time(), m.cal.tz) + timedelta(hours=11)
+
+    def one(signal, score, when=now, **kw):
+        rs = [{**r, "signal": signal, "score": score} if r["symbol"] == "BANK0" else r for r in rows]
+        rep = fu.build([sig(ix, due_date=last.isoformat(), **kw)], {"rows": rs}, prices, index, m.cal, when)
+        return rep["signals"][0], fu.alerts(rep, m, when)
+    x, a = one("Buy list", 99.0)
+    assert x["action"] == "hold" and x["text"].startswith(f"Its plan ends with the close on {last.day} December, but the ranking would keep it: rank 99 of 100 (Buy list).") and not a
+    assert "under 70" in x["text"]
+    assert one("Hold", 75.0)[0]["action"] == "watch" and one("Hold", 75.0, target=915.0)[0]["text"].startswith("Its target of ₹915.00 has been reached")
+    assert one("Hold", 75.0, target=915.0)[1] == [] and one("Neutral", 69.0)[0]["action"] == "exit"
+    assert one("Hold", 75.0, stop=930.0)[1][0][0].endswith(":stop")          # a stop is a limit on the loss: that stands
+    done = dict(exit_date=last.isoformat(), exit=920.0, index_exit=24500.0)
+    x, a = one("Hold", 75.0, now + timedelta(hours=6), outcome="time", **done)
+    assert x["action"] == "closed" and "If you still hold it, the ranking would keep it: rank 75 of 100 (Hold)" in x["text"] and not a
+    assert one("Hold", 75.0, now + timedelta(hours=6), outcome="stop", **done)[1][0][2] == "India BANK0: its stop was hit"
+    # where no ranking passed the tests, the plan is all there is
+    assert one("Not rated", 99.0)[0]["action"] == "exit"
 
 
 def test_the_ranking_s_signals_follow_the_weekly_rule(m):

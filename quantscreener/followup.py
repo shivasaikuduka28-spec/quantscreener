@@ -123,11 +123,11 @@ def _look_twice(row: dict | None) -> str:
 
 
 def ranked_action(sig: dict, row: dict | None, reviews: dict | None, cal, now: datetime) -> tuple[str, str, str | None]:
-    """A signal of the ranking: (exit | watch | hold | closed, one plain sentence, why it says exit)."""
+    """A signal of the ranking: (exit | watch | hold | closed, one plain sentence, why it ends if that needs saying)."""
     line, sym = round(100 * SELL_UNDER), sig["symbol"]
     if sig.get("outcome"):
         why = {"rank": f"a weekly review found it outside the top {100 - line}%", "time": "63 sessions after its results were over"}.get(sig["outcome"], sig["outcome"])
-        return "closed", f"Sold on {_day(sig['exit_date'])}: {why}.", None
+        return "closed", f"Sold on {_day(sig['exit_date'])}: {why}.", sig["outcome"]
     if sig.get("due_date"):
         last = sig["due_date"] <= now.date().isoformat()
         return "exit" if last else "hold", f"Bought on its results; sold at the close on {_day(sig['due_date'])}.{_look_twice(row)}", "time" if last else None
@@ -144,29 +144,38 @@ def ranked_action(sig: dict, row: dict | None, reviews: dict | None, cal, now: d
 
 
 def action(sig: dict, row: dict | None, price: float | None, sessions_left: int, cur: str) -> tuple[str, str, str | None]:
-    """A signal from before the ranking, by the plan it was published with (as ranked_action)."""
+    """A signal from before the ranking, by the plan it was published with (as ranked_action).
+    Where that plan just runs out, the ranking has the last word: it passed the tests, the
+    plan didn't, and a stock can't be a sale here and one of the day's picks next to it."""
     now, place = (row or {}).get("signal"), _place(row)
     view = f" The ranking now has it at {place}." if place else ""
+    bad, line = (row or {}).get("valuation_flag") in BAD_FLAGS or now == "Avoid", round(100 * SELL_UNDER)
+    keep = f"the ranking would keep it: {place}. By its rule a stock is sold once a weekly review finds it under {line}.{_look_twice(row)}" if place and not bad and row["score"] >= line else ""
     how = {"stop": "its stop was hit", "target": "its target was reached", "time": "its time limit ran out",
            "withdrawn": "the screener dropped it"}
     if sig.get("outcome"):
-        still = " If you still hold it, the reason for the trade has ended" if sig["outcome"] != "target" else " If you still hold it, the planned gain has been made"
-        return "closed", f"Closed on {_day(sig['exit_date'])}: {how.get(sig['outcome'], sig['outcome'])}.{still}.{view}", None
+        end = sig["outcome"]
+        still = keep or ("the planned gain has been made." if end == "target" else "the reason for the trade has ended.") + view
+        return "closed", f"Closed on {_day(sig['exit_date'])}: {how.get(end, end)}. If you still hold it, {still}", None if keep and end != "stop" else end
     stop, target = _n(sig.get("stop")), _n(sig.get("target"))
     if price is not None and stop is not None and price <= stop:
-        return "exit", f"At or below its stop of {_money(stop, cur)}. The plan says sell.", "stop"
-    if price is not None and target is not None and price >= target:
-        return "exit", f"At or above its target of {_money(target, cur)}. The plan says sell.", "target"
-    if (row or {}).get("valuation_flag") in BAD_FLAGS or now == "Avoid":
+        return "exit", f"At or below its stop of {_money(stop, cur)}. The plan says sell.{view}", "stop"
+    hit = price is not None and target is not None and price >= target
+    if keep and (hit or not sessions_left):
+        ends = f"Its target of {_money(target, cur)} has been reached and its plan ends there" if hit else f"Its plan ends with the close on {_day(sig['due_date'])}"
+        return "hold" if now == "Buy list" else "watch", f"{ends}, but {keep}", None
+    if hit:
+        return "exit", f"At or above its target of {_money(target, cur)}. The plan says sell.{view}", "target"
+    if bad:
         why = f"the ranking has it at {place}, the group that did worst in the tests" if now == "Avoid" else (row or {}).get("valuation_note") or "the news check found lasting damage"
         return "exit", f"The reason to own it has gone: {why}. Don't wait for the stop.", "gone"
     if not sessions_left:
         return "exit", f"Its time limit ends with the close on {_day(sig['due_date'])}. The plan says sell by then.{view}", "time"
     left = f"{sessions_left} session{'' if sessions_left == 1 else 's'} left after today"
-    keep = f"Keep the stop at {_money(stop, cur)}" if stop is not None else "Follow the plan"
+    plan = f"Keep the stop at {_money(stop, cur)}" if stop is not None else "Follow the plan"
     if now in ("Neutral", "Wait", "Hold"):
-        return "watch", f"The ranking has it at {place}, so it would not be bought today: don't add to it. {keep}; {left}.{_look_twice(row)}", None
-    return "hold", f"Plan still on. {keep}; {left}.{view}{_look_twice(row)}", None
+        return "watch", f"The ranking has it at {place}, so it would not be bought today: don't add to it. {plan}; {left}.{_look_twice(row)}", None
+    return "hold", f"Plan still on. {plan}; {left}.{view}{_look_twice(row)}", None
 
 
 def entry_now(sig: dict, df: pd.DataFrame | None) -> float | None:
@@ -238,7 +247,7 @@ def alerts(report: dict | None, m, now: datetime, told=lambda key: False) -> lis
     today = now.date().isoformat()
     for x in (report or {}).get("signals", []):
         selling = x["action"] == "exit"
-        why = x["why"] if selling else x["status"] if x["action"] == "closed" and x["exit_date"] == today else None
+        why = x["why"] if selling or x["exit_date"] == today else None
         if why not in (SELL if selling else SOLD) or selling and why == "time" and now >= m.cal.session_close(date.fromisoformat(x["due_date"])):
             continue
         key = lambda k: f"{m.id}:exit:{x['id']}:{k}"

@@ -14,6 +14,7 @@ research.yml has fetched a copy of the state and never writes it back.
 """
 from __future__ import annotations
 
+import io
 import json
 import re
 import sqlite3
@@ -22,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 
+import httpx
 import numpy as np
 import pandas as pd
 
@@ -85,14 +87,27 @@ def main():
     # ------------------------------------------------------------ index: the open the morning brief expected
     ix = to_tz(d.p.history(m.index_symbol, "1d", "3mo"), cal.tz)
     ix.index = [t.date() for t in ix.index]
+    first = to_tz(d.p.history(m.index_symbol, "1m", "5d"), cal.tz)
     rows = []
+
+    def nse_index(day: date) -> str:
+        """Open and close in NSE's index file of that day."""
+        try:
+            r = httpx.get(f"https://nsearchives.nseindia.com/content/indices/ind_close_all_{day:%d%m%Y}.csv", headers=ne.HEADERS, timeout=30, follow_redirects=True)
+            t = pd.read_csv(io.BytesIO(r.content))
+            t.columns = [c.strip() for c in t.columns]
+            x = t.loc[t["Index Name"].str.strip() == "Nifty 50"].iloc[0]
+            return f"{float(x['Open Index Value']):,.2f} / {float(x['Closing Index Value']):,.2f}"
+        except Exception as e:  # noqa: BLE001 - not out yet, or a holiday
+            return type(e).__name__
     for r in con.execute("SELECT created, title, body FROM alerts WHERE kind='brief' AND key LIKE 'IN:%' ORDER BY id"):
         day, said = date.fromisoformat(r["created"][:10]), re.search(r"Likely open ([\d,]+) \(([^)]+)\)", r["body"] or "")
         if day in ix.index:
             before = ix["close"][ix.index < day].iloc[-1]
             got = lambda k: f"{ix.at[day, k]:,.2f} ({100 * (ix.at[day, k] / before - 1):+.2f}%)"
             rows.append({"day": day.isoformat(), "brief": r["title"].split(": ", 1)[-1], "open expected": f"{said[1]} ({said[2]})" if said else "-", "open": got("open"),
-                         "low": got("low"), "high": got("high"), "close, or last": got("close")})
+                         "low": got("low"), "high": got("high"), "close, or last": got("close"), "NSE's open / close": nse_index(day),
+                         "first minute's open": next((f"{o:,.2f}" for t, o in first["open"].items() if t.date() == day), "-")})
     print(f"\n## {m.index_name}: the morning briefs and what came\n")
     block(pd.DataFrame(rows[-8:]))
 

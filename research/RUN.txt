@@ -1,5 +1,5 @@
 # the new closing rule on the hosted app's own record: signals closed before the open on 28 December 2026 are open
-# again, and no alert is sent twice; then the record against prices from outside the app
+# again, and a stock the ranking keeps isn't called a sale; then the record against prices from outside the app
 rehearse.py now
 
 record.py 1

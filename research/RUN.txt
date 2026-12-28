@@ -1,5 +1,2 @@
-# the new closing rule on the hosted app's own record: signals closed before the open on 28 December 2026 are open
-# again, and a stock the ranking keeps isn't called a sale; then the record against prices from outside the app
-rehearse.py now
-
-record.py 1
+# which stored headlines count as news of a company: a year-end review must not count as the day's
+flags.py 3

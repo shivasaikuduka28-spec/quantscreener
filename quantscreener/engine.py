@@ -32,7 +32,7 @@ from .benchmarks import IndexBenchmarks
 from .book import Book, log_review, sold_on
 from .equity.review import ValuationReviewer
 from .equity import swing
-from .equity.ranking import RESULTS_HOLD, STALE, Ranker
+from .equity.ranking import RESULTS_HOLD, STALE, Ranker, shown
 from .equity.screener import Screener
 from .features import daily_features
 from .llm.client import LLM
@@ -540,7 +540,8 @@ class MarketDesk:
         since = (now.date() - timedelta(days=followup.KEEP_DAYS)).isoformat()
         idx = to_tz(self.p.history(self.m.index_symbol, "1d", "2y"), self.cal.tz)["close"]
         signals = self.store.signals_since(self.m.id, since)
-        rep = followup.build(signals, self.screener.last, self.screener._prices, idx, self.cal, now, self.m.currency_symbol, self._reviews)
+        rep = followup.build(signals, self.screener.last, self.screener._prices, idx, self.cal, now, self.m.currency_symbol, self._reviews,
+                             told=lambda key: self.store.recent_alert(key, ""))
         first = {}
         for x in rep["signals"]:  # what happened since each was bought
             first[x["symbol"]] = min(first.get(x["symbol"], "9999"), x["entry_date"])
@@ -813,7 +814,7 @@ class MarketDesk:
     @staticmethod
     def _rule_report(d: dict, cur: str = "") -> str:
         r, f, fc = d.get("screen") or {}, d["fundamentals"], d.get("forecast") or {}
-        place = "" if r.get("score") is None or r.get("signal") == "Not rated" else f" (rank {r['score']:.0f} of 100)"
+        place = "" if r.get("score") is None or r.get("signal") == "Not rated" else f" (rank {shown(r['score'])} of 100)"
         lines = [f"# {d['symbol']}: {r.get('signal', 'n/a')}{place}", ""]
 
         def pct(x):

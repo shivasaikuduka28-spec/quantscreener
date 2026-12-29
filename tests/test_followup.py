@@ -8,6 +8,7 @@ import pytest
 from quantscreener import followup as fu
 from quantscreener.markets import get_markets
 from quantscreener.config import Settings
+from quantscreener.equity.ranking import shown
 
 
 @pytest.fixture(scope="module")
@@ -123,6 +124,35 @@ def test_a_stock_the_ranking_keeps_is_not_sold_because_an_old_plan_runs_out(m):
     assert one("Hold", 75.0, now + timedelta(hours=6), outcome="stop", **done)[1][0][2] == "India BANK0: its stop was hit"
     # where no ranking passed the tests, the plan is all there is
     assert one("Not rated", 99.0)[0]["action"] == "exit"
+
+
+def test_a_sell_call_is_not_taken_back_over_a_point(m):
+    """Bandhan Bank ranked 29 on 28 December 2026 ("reason gone, sell") and 30 the day after ("keep the stop")."""
+    prices, rows, index, ix = world(m)
+    now = datetime.combine(ix[-1].date(), datetime.min.time(), m.cal.tz) + timedelta(hours=11)
+
+    def one(signal, score, said=("IN:exit:1:gone",), **kw):
+        told = lambda key: key in said
+        rs = [{**r, "signal": signal, "score": score} if r["symbol"] == "BANK0" else r for r in rows]
+        rep = fu.build([sig(ix, market="IN", **kw)], {"rows": rs}, prices, index, m.cal, now, told=told)
+        return rep["signals"][0], [a[0] for a in fu.alerts(rep, m, now, told)]
+    x, a = one("Neutral", 30.4)
+    assert (x["action"], x["why"]) == ("exit", "gone") and "now at rank 30 of 100 (Neutral), still under the 70" in x["text"]
+    assert a == ["IN:exit:1:gone"]                                            # the same key: it isn't sent again
+    assert one("Neutral", 30.4, said=())[0]["action"] == "watch"              # nobody was told to sell
+    assert one("Hold", 74.0)[0]["action"] == "watch" and "Keep the stop" in one("Hold", 74.0)[0]["text"]  # the ranking would keep it now
+    assert one("Neutral", 30.4, stop=930.0)[0]["why"] == "stop"
+    done = dict(outcome="time", exit_date=ix[-1].date().isoformat(), exit=920.0, index_exit=24500.0)
+    assert one("Neutral", 30.4, **done)[0]["action"] == "closed"
+
+
+def test_a_rank_is_shown_on_the_right_side_of_the_line(m):
+    """On 29 December 2026 LIC, a little under 70, was shown as "rank 70 of 100 (Neutral)", with 70 the rank a stock must keep."""
+    prices, rows, index, ix = world(m)
+    now = datetime.combine(ix[-1].date(), datetime.min.time(), m.cal.tz) + timedelta(hours=11)
+    rs = [{**r, "signal": "Neutral", "score": 69.6} if r["symbol"] == "BANK0" else r for r in rows]
+    assert "rank 69 of 100 (Neutral)" in fu.build([sig(ix)], {"rows": rs}, prices, index, m.cal, now)["signals"][0]["text"]
+    assert [shown(x) for x in (100.0, 99.9, 70.0, 69.9, 29.7)] == [100, 99, 70, 69, 29]
 
 
 def test_the_ranking_s_signals_follow_the_weekly_rule(m):

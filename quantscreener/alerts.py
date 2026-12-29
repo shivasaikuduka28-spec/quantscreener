@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 
 from .data import events
 from .data.base import now_ist
+from .equity.ranking import shown
 
 SHORT = {"IN": "India", "US": "US"}
 
@@ -82,7 +83,7 @@ def picks_alerts(rec: dict | None, m) -> list[tuple]:
     lines = []
     for p in new:
         odds = "" if p.get("win_63") is None else f", {p['win_63']:.0f} of 100 like it were up after 3 months"
-        lines.append(f"{(seg.get(p.get('segment')) + ' · ') if p.get('segment') else ''}{p['symbol']}: rank {p['score']:.0f}, about {_money(p['price'], cur)}"
+        lines.append(f"{(seg.get(p.get('segment')) + ' · ') if p.get('segment') else ''}{p['symbol']}: rank {shown(p['score'])}, about {_money(p['price'], cur)}"
                      f"{' (good results)' if p.get('kind') == 'Good results' else ''}{odds}")
     kept = [p["symbol"] for p in picks if p.get("since")]
     if kept:
@@ -259,7 +260,7 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
                          f"1-{desk.get('max_sessions')} sessions away).")
     top = [x for x in (screen or {}).get("rows", []) if x.get("signal") == "Buy list"]
     if top:
-        lines.append("Top of the ranking: " + ", ".join(f"{x['symbol']} {x['score']:.0f}" for x in top[:4]) + ".")
+        lines.append("Top of the ranking: " + ", ".join(f"{x['symbol']} {shown(x['score'])}" for x in top[:4]) + ".")
     sent = (news or {}).get("sentiment") or {}
     if sent.get("n"):
         sc = sent.get("score", 0.0)

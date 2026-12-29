@@ -150,6 +150,7 @@ def _command(args):
 
 def print_ranking(d, st: dict):
     """What the stock side of the app says now (the `once` command)."""
+    from .equity.ranking import shown
     scr = d.screener.last or {}
     rows, rec = scr.get("rows", []), scr.get("ranking")
     if not rec:
@@ -159,20 +160,20 @@ def print_ranking(d, st: dict):
     for r in rows:
         n[r["signal"]] = n.get(r["signal"], 0) + 1
     print(f"Ranking on the close of {rec['as_of']} from {rec['source']}: " + ", ".join(f"{k} {v}" for k, v in n.items()))
-    print("  Buy list: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in rows if r["signal"] == "Buy list"))
+    print("  Buy list: " + ", ".join(f"{r['symbol']} {shown(r['score'])}" for r in rows if r["signal"] == "Buy list"))
     for r in rows:
         if r["signal"] == "Wait" or r.get("cautions"):
-            print(f"  {r['symbol']} {r['score'] or 0:.0f} {r['signal']}: " + "; ".join([r["gate_note"]] * bool(r.get("gate_note")) + [c["text"] for c in r.get("cautions") or []]))
+            print(f"  {r['symbol']} {shown(r['score'] or 0)} {r['signal']}: " + "; ".join([r["gate_note"]] * bool(r.get("gate_note")) + [c["text"] for c in r.get("cautions") or []]))
     pf = st.get("portfolio") or {}
     o = pf.get("orders")
     if o:
         what = f"for the open of {o['for']}" if o["pending"] else f"done on {o.get('done')}"
         print(f"Model portfolio, week to {o['week']}, trades {what}: sell " + (", ".join(x["symbol"] for x in o["sell"]) or "nothing") +
-              "; buy " + (", ".join(f"{x['symbol']} {x['rank']:.0f} ({x['group']})" for x in o["buy"]) or "nothing"))
+              "; buy " + (", ".join(f"{x['symbol']} {shown(x['rank'])} ({x['group']})" for x in o["buy"]) or "nothing"))
         for x in o["passed_over"][:6]:
-            print(f"  passed over {x['symbol']} {x['rank']:.0f}: {x['why']}")
+            print(f"  passed over {x['symbol']} {shown(x['rank'])}: {x['why']}")
     print(f"  {len(pf.get('holdings') or [])} holdings; next review after the close of {pf.get('next_review')}")
-    print("  Every stock: " + ", ".join(f"{r['symbol']} {r['score']:.0f}" for r in rows if r["score"] is not None))
+    print("  Every stock: " + ", ".join(f"{r['symbol']} {shown(r['score'])}" for r in rows if r["score"] is not None))
     results = [f"{r['symbol']} {r['results']['day']} ({r['results']['move']:+.1f})" for r in rows if r.get("results") and r["results"].get("sessions_ago", 99) <= 5]
     print(f"  Results of the last week and the market's verdict (in usual two-day moves): {', '.join(results) or 'none'}")
     ex, fl = d._exchange or {}, d.context.filings()
@@ -182,7 +183,7 @@ def print_ranking(d, st: dict):
         print(f"    {sym}: " + " | ".join(f"{e['when'][:16]} [{e['source']}] {e['title'][:110]}" for e in evs))
     dips = st.get("swing") or {}
     print(f"Dips in strong stocks: {len(dips.get('setups', []))} of {dips.get('considered', 0)}: " +
-          ", ".join(f"{x['symbol']} (rank {x['score']:.0f}, RSI2 {x['rsi2']:.0f})" for x in dips.get("setups", [])[:10]))
+          ", ".join(f"{x['symbol']} (rank {shown(x['score'])}, RSI2 {x['rsi2']:.0f})" for x in dips.get("setups", [])[:10]))
 
 
 if __name__ == "__main__":

@@ -62,6 +62,11 @@ def label(rank: float | None, wait: bool = False) -> str:
     return "Hold" if rank > KEEP else "Neutral" if rank > WEAK else "Avoid"
 
 
+def shown(rank: float) -> int:
+    """A rank (0 to 100) as it is printed. Rounded down: 69.6 is under the 70 a stock must keep."""
+    return int(rank)
+
+
 def waiting(row: dict | None) -> str | None:
     """Why a stock that ranks high enough is not bought yet (None = nothing against it).
     `row` is one of `describe`'s."""

@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from .book import SELL_UNDER, next_review, sold_on
-from .equity.ranking import _day
+from .equity.ranking import _day, shown
 from .news.context import PRIVATE_BANKS, PSU_BANKS, SMALL_FINANCE
 from .storage import RANKED
 
@@ -114,7 +114,7 @@ def _place(row: dict | None) -> str:
     """"rank 43 of 100 (Neutral)". Nothing where no ranking passed the tests."""
     if not row or row.get("score") is None or row.get("signal") in (None, "Not rated"):
         return ""
-    return f"rank {row['score']:.0f} of 100 ({row['signal']})"
+    return f"rank {shown(row['score'])} of 100 ({row['signal']})"
 
 
 def _look_twice(row: dict | None) -> str:
@@ -133,7 +133,7 @@ def ranked_action(sig: dict, row: dict | None, reviews: dict | None, cal, now: d
         return "exit" if last else "hold", f"Bought on its results; sold at the close on {_day(sig['due_date'])}.{_look_twice(row)}", "time" if last else None
     s = sold_on(reviews, sym, date.fromisoformat(sig["entry_date"]))
     if s:
-        place = "it is no longer on the list" if s[1] is None else f"it ranks {s[1]:.0f} of 100, under {line}"
+        place = "it is no longer on the list" if s[1] is None else f"it ranks {shown(s[1])} of 100, under {line}"
         return "exit", f"The weekly review says sell at the open on {_day(s[0].isoformat())}: {place}.", "rank"
     look = _day(next_review(cal, now).isoformat())
     if not row or row.get("score") is None:
@@ -143,10 +143,12 @@ def ranked_action(sig: dict, row: dict | None, reviews: dict | None, cal, now: d
     return "hold", f"Keep: {_place(row)}. It is sold only once a weekly review finds it under {line}; the next one is after the close on {look}.{_look_twice(row)}", None
 
 
-def action(sig: dict, row: dict | None, price: float | None, sessions_left: int, cur: str) -> tuple[str, str, str | None]:
+def action(sig: dict, row: dict | None, price: float | None, sessions_left: int, cur: str, told_to_go: bool = False) -> tuple[str, str, str | None]:
     """A signal from before the ranking, by the plan it was published with (as ranked_action).
     Where that plan just runs out, the ranking has the last word: it passed the tests, the
-    plan didn't, and a stock can't be a sale here and one of the day's picks next to it."""
+    plan didn't, and a stock can't be a sale here and one of the day's picks next to it.
+    `told_to_go`: an alert has said that the reason to own it is gone. A point more in the
+    next day's ranking doesn't take that back; a place the ranking would keep does."""
     now, place = (row or {}).get("signal"), _place(row)
     view = f" The ranking now has it at {place}." if place else ""
     bad, line = (row or {}).get("valuation_flag") in BAD_FLAGS or now == "Avoid", round(100 * SELL_UNDER)
@@ -169,6 +171,9 @@ def action(sig: dict, row: dict | None, price: float | None, sessions_left: int,
     if bad:
         why = f"the ranking has it at {place}, the group that did worst in the tests" if now == "Avoid" else (row or {}).get("valuation_note") or "the news check found lasting damage"
         return "exit", f"The reason to own it has gone: {why}. Don't wait for the stop.", "gone"
+    if told_to_go and not keep:
+        still = f" It is now at {place}, still under the {line} it needs to be kept." if place else ""
+        return "exit", f"The app has already said to sell this: the reason to own it had gone.{still}", "gone"
     if not sessions_left:
         return "exit", f"Its time limit ends with the close on {_day(sig['due_date'])}. The plan says sell by then.{view}", "time"
     left = f"{sessions_left} session{'' if sessions_left == 1 else 's'} left after today"
@@ -190,8 +195,8 @@ def entry_now(sig: dict, df: pd.DataFrame | None) -> float | None:
 
 
 def build(signals: list[dict], screen: dict | None, prices: dict[str, pd.DataFrame], index: pd.Series, cal, now: datetime,
-          currency: str = "₹", reviews: dict | None = None) -> dict:
-    """Every open signal, and those closed in the last KEEP_DAYS days."""
+          currency: str = "₹", reviews: dict | None = None, told=lambda key: False) -> dict:
+    """Every open signal, and those closed in the last KEEP_DAYS days. `told` as in alerts()."""
     rows = {r["symbol"]: r for r in (screen or {}).get("rows") or []}
     closes, groups = closes_frame(prices), groups_of(list(rows.values()))
     idx = index.copy()
@@ -215,7 +220,7 @@ def build(signals: list[dict], screen: dict | None, prices: dict[str, pd.DataFra
         group = None if gm is None or im is None else gm - im
         due = date.fromisoformat(s["due_date"]) if s.get("due_date") else None
         left = None if due is None else 0 if due <= today else sum(1 for d in cal.next_trading_days(today, 90) if d <= due)
-        act, text, why = ranked_action(s, row, reviews, cal, now) if ranked else action(s, row, last, left or 0, currency)
+        act, text, why = ranked_action(s, row, reviews, cal, now) if ranked else action(s, row, last, left or 0, currency, told(exit_key(s.get("market"), s.get("id"), "gone")))
         pc = lambda x: None if x is None else round(100 * x, 2)
         out.append({
             "id": s.get("id"), "symbol": sym, "name": (row or {}).get("name"), "segment": (row or {}).get("segment"), "group": groups.get(sym),
@@ -237,6 +242,11 @@ SOLD = {"stop": "its stop was hit", "target": "target reached", "rank": "out of 
         "withdrawn": "no longer a buy, close it"}
 
 
+def exit_key(market: str | None, signal_id, why: str) -> str:
+    """What an alert to sell is remembered by."""
+    return f"{market}:exit:{signal_id}:{why}"
+
+
 def alerts(report: dict | None, m, now: datetime, told=lambda key: False) -> list[tuple]:
     """One push per signal when its plan says exit or has just ended (today's events only).
     `told(key)`: whether that alert has already gone out. The keys of "sell" and "sold"
@@ -250,7 +260,7 @@ def alerts(report: dict | None, m, now: datetime, told=lambda key: False) -> lis
         why = x["why"] if selling or x["exit_date"] == today else None
         if why not in (SELL if selling else SOLD) or selling and why == "time" and now >= m.cal.session_close(date.fromisoformat(x["due_date"])):
             continue
-        key = lambda k: f"{m.id}:exit:{x['id']}:{k}"
+        key = lambda k: exit_key(m.id, x["id"], k)
         if (other := {"time": "gone", "gone": "time"}.get(why)) and told(key(other)):
             continue  # it has been told to go already; only a stop or a target is news after that
         ret = "" if x["return_pct"] is None else f" ({x['return_pct']:+.1f}% since the signal of {_day(x['entry_date'])})"

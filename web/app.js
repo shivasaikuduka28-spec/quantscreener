@@ -18,6 +18,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const num = (x) => (x === null || x === undefined || Number.isNaN(Number(x))) ? null : Number(x);
 const fmt = (x, d) => { x = num(x); if (x === null) return "–"; if (d === undefined) d = Math.abs(x) < 1000 ? 2 : 0;
   return x.toLocaleString(MK.locale, { minimumFractionDigits: d, maximumFractionDigits: d }); };
+const rankNo = (x) => { x = num(x); return fmt(x === null ? null : Math.floor(x), 0); }; // a rank, rounded down: 69.6 is under the 70 a stock must keep
 const pct = (x, d = 2) => { x = num(x); if (x === null) return "–"; const s = x.toFixed(d); return Number(s) === 0 ? `${s.replace("-", "")}%` : `${x > 0 ? "+" : ""}${s}%`; };
 const pp = (x) => { x = num(x); return x === null ? "–" : `${Math.round(100 * x)}%`; };
 const tnum = (t) => { t = num(t); return t === null ? "–" : `${t > 0 ? "+" : t < 0 ? "−" : ""}${Math.abs(t).toFixed(1)}`; }; // a t-statistic
@@ -326,7 +327,7 @@ function renderPicks(p) {
   $("tbl-picks").innerHTML = !p.rated ? emptyRow("The screener still shows every US stock with its valuation, results date and likely range.") :
     !list.length ? emptyRow(ranked ? "No stock passed on this day. Sitting out is a decision too." : `The first list made by the new ranking is written in the hour before the next ${esc(MK.exchange)} open.`) :
     `<thead><tr><th class="l">Stock</th><th>Rank</th><th>Price</th><th class="l">On the list</th><th>Made money in the tests<br>1 month / 3 months</th><th>Likely range<br>in 1 month</th><th>Likely range<br>in 3 months</th><th class="l">Why</th><th>So far</th></tr></thead><tbody>` +
-    inSegments(list, 9, (x) => `${openRow(x)}${stockCell(x)}<td><b>${fmt(x.score, 0)}</b></td><td>${fmt(x.price)}</td>
+    inSegments(list, 9, (x) => `${openRow(x)}${stockCell(x)}<td><b>${rankNo(x.score)}</b></td><td>${fmt(x.price)}</td>
       <td class="l">${x.since ? `since ${dayOf(x.since)}` : dotTag(["good", "New"])}${x.kind === "Good results" ? small("good results: sold after 63 sessions") : ""}</td>
       <td>${share(x.win_21)} / ${share(x.win_63)}${x.giant ? small("one of the 100 most traded") : ""}</td><td>${range(x.low_21, x.high_21)}</td><td>${range(x.low_63, x.high_63)}</td>
       <td class="l wrap small" style="min-width:220px">${esc(x.why)}</td><td>${x.return_pct == null ? '<span class="muted">–</span>' : `<span class="${cls(x.return_pct)}">${pct(x.return_pct, 1)}</span>`}</td></tr>`) + "</tbody>";
@@ -334,9 +335,9 @@ function renderPicks(p) {
     const av = screen?.labels?.all?.Avoid?.["63"];
     $("picks-avoid-sub").textContent = `The bottom of each segment. In the tests the lowest 30% lagged the average stock by ${fmt(Math.abs(av?.excess_pct ?? 1.8), 1)}% over three months, the most reliable thing the ranking says. If you own one, look at it again.`;
     $("tbl-avoid").innerHTML = (L.avoid || []).length ? `<thead><tr><th class="l">Stock</th><th>Rank</th><th>Price</th><th>Past year</th><th>From 52-week high</th></tr></thead><tbody>` +
-      inSegments(L.avoid, 5, (x) => `${openRow(x)}${stockCell(x)}<td>${fmt(x.score, 0)}</td><td>${fmt(x.price)}</td><td class="${cls(x.year_pct)}">${pct(x.year_pct, 0)}</td><td>${pct(x.from_high_pct, 0)}</td></tr>`) + "</tbody>" : emptyRow("None.");
+      inSegments(L.avoid, 5, (x) => `${openRow(x)}${stockCell(x)}<td>${rankNo(x.score)}</td><td>${fmt(x.price)}</td><td class="${cls(x.year_pct)}">${pct(x.year_pct, 0)}</td><td>${pct(x.from_high_pct, 0)}</td></tr>`) + "</tbody>" : emptyRow("None.");
     $("tbl-left").innerHTML = (L.left_out || []).length ? `<thead><tr><th class="l">Stock</th><th>Rank</th><th class="l">Why not</th></tr></thead><tbody>` +
-      L.left_out.map((x) => `${openRow(x)}<td class="l"><b>${esc(x.symbol)}</b></td><td>${fmt(x.score, 0)}</td><td class="l wrap small">${esc(x.why)}</td></tr>`).join("") + "</tbody>" : emptyRow("Nothing was left out.");
+      L.left_out.map((x) => `${openRow(x)}<td class="l"><b>${esc(x.symbol)}</b></td><td>${rankNo(x.score)}</td><td class="l wrap small">${esc(x.why)}</td></tr>`).join("") + "</tbody>" : emptyRow("Nothing was left out.");
   }
   const P = p.positions || [];
   $("picks-pos-sub").textContent = `Each stock counts once, from the first list it was on until the rule sells it, after ${fmt(0.25, 2)}% costs. Next to it: the ${MK.index_name} over the same days. The next weekly review is after the close on ${longDay(p.next_review)}.` +
@@ -378,21 +379,21 @@ function renderPortfolio(p) {
   $("pf-orders-sub").innerHTML = `The rule: once a week, after the last close, sell what ranks under ${R.sell_under} and refill to ${R.names} stocks from the top of the ranking, equal money in each, at most ${R.per_industry} from one industry. That limit is why it also buys some stocks ranked just below the buy list. ` +
     (O ? `Decided on the close of ${dayOf(O.as_of)} (prices from ${esc(O.source || "our feed")}) and written down ${when(O.made_at)} ${MK.tz_label}, before the trades: ${plural(O.buy.length, "stock")} to buy, ${O.sell.length} to sell.` : "The first review comes with the next refresh.") +
     ` <span class="muted">Paper money: no real orders are placed.</span>`;
-  const line = (x, what) => { const r = rowOf(x.symbol) || {}, n = what === "Buy" ? shares(x.symbol, r.price) : ""; return `${openRow(x)}<td class="l">${dotTag([what === "Buy" ? "good" : "crit", what])}</td>${stockCell({ ...x, name: r.name })}<td>${fmt(x.rank, 0)}</td>
+  const line = (x, what) => { const r = rowOf(x.symbol) || {}, n = what === "Buy" ? shares(x.symbol, r.price) : ""; return `${openRow(x)}<td class="l">${dotTag([what === "Buy" ? "good" : "crit", what])}</td>${stockCell({ ...x, name: r.name })}<td>${rankNo(x.rank)}</td>
     <td class="l wrap">${groupOf(x)}</td><td>${fmt(r.price)}</td><td>${what === "Buy" ? share(100 / R.names) : "all of it"}</td><td>${n === "" ? "–" : n ? `<b>${fmt(n, 0)}</b> ${small(money(n * r.price))}` : `<span class="muted">one costs more than ${money(room)}</span>`}</td>
     <td class="l">${pending.has(x.symbol) ? "at the open" : x.filled || what === "Sell" ? "done" : "not filled"}</td></tr>`; };
   $("tbl-pf-orders").innerHTML = O && (O.buy.length || O.sell.length) ? `<thead><tr><th class="l">Do</th><th class="l">Stock</th><th>Rank</th><th class="l">Industry</th><th>Last price</th><th>Part of the money</th><th>${amount ? `Shares for ${money(amount)}` : "Shares"}</th><th class="l">State</th></tr></thead><tbody>` +
     O.sell.map((x) => line(x, "Sell")).join("") + O.buy.map((x) => line(x, "Buy")).join("") + "</tbody>" : emptyRow(O ? "Nothing to trade: everything it holds still ranks high enough." : "No review yet.");
   const spent = amount && O ? O.buy.reduce((a, x) => { const r = rowOf(x.symbol); return a + (r?.price ? Math.floor(room / r.price) * r.price : 0); }, 0) : 0;
   $("pf-amount-note").textContent = amount && O?.buy.length ? `${money(room)} a stock. Whole shares of this week's purchases come to ${money(spent)}.${amount < 200000 && MK.id === "IN" ? " With a small amount, brokers' fixed charges take a bigger bite than the 0.25% counted here." : ""}` : "Stays in your browser: it is not sent, saved or published.";
-  $("pf-passed").innerHTML = O?.passed_over?.length ? `<b>Ranked high enough but passed over:</b> ${O.passed_over.slice(0, 8).map((x) => `${esc(x.symbol)} (${fmt(x.rank, 0)}): ${why0(x.why)}`).join(" · ")}` : "";
+  $("pf-passed").innerHTML = O?.passed_over?.length ? `<b>Ranked high enough but passed over:</b> ${O.passed_over.slice(0, 8).map((x) => `${esc(x.symbol)} (${rankNo(x.rank)}): ${why0(x.why)}`).join(" · ")}` : "";
   $("pf-held").hidden = !H.length;
   $("pf-held-sub").textContent = `A stock is kept however it moves until a weekly review finds it under rank ${R.sell_under}. Losing positions are part of it: in the tests ${fmt(100 - B.profitable_pct, 0)}% of the trades lost money, ${fmt(Math.abs(B.avg_loss_pct), 0)}% on average, against ${fmt(B.avg_win_pct, 0)}% gained on the winners.`;
   $("tbl-pf").innerHTML = `<thead><tr><th class="l">Stock</th><th class="l">Industry</th><th class="l">Bought</th><th>At</th><th>Now</th><th>Return</th><th>Rank now</th><th>Weight</th><th class="l">Plan</th></tr></thead><tbody>` +
     H.map((h) => `${openRow(h)}${stockCell(h)}<td class="l wrap">${groupOf(h)}</td><td class="l">${dayOf(h.entry_date)}</td><td>${fmt(h.entry)}</td><td>${fmt(h.price)}</td><td class="${cls(h.return_pct)}"><b>${pct(h.return_pct, 1)}</b></td>
-      <td>${fmt(h.rank, 0)}</td><td>${share(h.weight_pct, 1)}</td><td class="l wrap">${esc(h.plan)}</td></tr>`).join("") + "</tbody>";
+      <td>${rankNo(h.rank)}</td><td>${share(h.weight_pct, 1)}</td><td class="l wrap">${esc(h.plan)}</td></tr>`).join("") + "</tbody>";
   $("tbl-pf-trades").innerHTML = (pf.trades || []).length ? `<thead><tr><th class="l">Stock</th><th class="l">Bought</th><th class="l">Sold</th><th>Sessions</th><th>Return</th></tr></thead><tbody>` +
-    pf.trades.map((t) => `${openRow(t)}<td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${dayOf(t.entry_date)}</td><td class="l">${dayOf(t.exit_date)}${t.rank != null ? small(`rank ${fmt(t.rank, 0)}`) : ""}</td><td>${fmt(t.sessions, 0)}</td><td class="${cls(t.return_pct)}">${pct(t.return_pct, 1)}</td></tr>`).join("") + "</tbody>"
+    pf.trades.map((t) => `${openRow(t)}<td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${dayOf(t.entry_date)}</td><td class="l">${dayOf(t.exit_date)}${t.rank != null ? small(`rank ${rankNo(t.rank)}`) : ""}</td><td>${fmt(t.sessions, 0)}</td><td class="${cls(t.return_pct)}">${pct(t.return_pct, 1)}</td></tr>`).join("") + "</tbody>"
     : emptyRow("Nothing has been sold yet.");
   if (B.curve) renderTested(T, B);
 }
@@ -432,7 +433,7 @@ function renderSwing(s) {
   $("swing-sub").innerHTML = `Stocks that rank above ${R.min_rank} and have just had a few sharp down days (RSI(2) under ${R.max_rsi2}). The rule: buy at the next open, sell at the first close above the ${R.average}-day average, after ${R.hold_sessions} sessions at the latest. ` +
     `${rows.length ? `${plural(rows.length, "stock")} of ${fmt(s.considered, 0)} qualify` : `None of the ${fmt(s.considered, 0)} stocks ranked that high is in a dip`} on the close of ${dayOf(s.as_of)}. <span class="muted">Model output, not investment advice.</span>`;
   $("tbl-swing").innerHTML = rows.length ? `<thead><tr><th class="l">Stock</th><th>Rank</th><th class="l">Label</th><th>Price</th><th>Last 5 sessions</th><th>Sell on a close above</th><th>To get there</th><th>RSI(2)</th><th>Past year</th><th class="l">Results</th></tr></thead><tbody>` +
-    rows.map((x) => `${openRow(x)}${stockCell(x, x.segment ? ` <span class="muted small">${SEG_LABEL[x.segment]}</span>` : "")}<td><b>${fmt(x.score, 0)}</b></td><td class="l">${sigTag(x.signal)}${x.gate_note ? small(why0(x.gate_note)) : ""}${cautionTags(x)}</td>
+    rows.map((x) => `${openRow(x)}${stockCell(x, x.segment ? ` <span class="muted small">${SEG_LABEL[x.segment]}</span>` : "")}<td><b>${rankNo(x.score)}</b></td><td class="l">${sigTag(x.signal)}${x.gate_note ? small(why0(x.gate_note)) : ""}${cautionTags(x)}</td>
       <td>${fmt(x.price)}</td><td class="${cls(x.ret_5)}">${pct(100 * x.ret_5, 1)}</td><td><b>${fmt(x.exit_above)}</b></td><td>${pct(x.to_exit_pct, 1)}</td><td>${fmt(x.rsi2, 0)}</td><td class="${cls(x.year_pct)}">${pct(x.year_pct, 0)}</td><td class="l">${results(x, R.hold_sessions)}</td></tr>`).join("") + "</tbody>"
     : emptyRow("Nothing qualifies today. That is normal: dips come in clusters, when the whole market falls.");
   $("swing-method").innerHTML = `<p><b>It wins often and earns little.</b> In ${fmt(T.trades, 0)} such trades from 2016 to 2026, ${share(T.won_pct)} made money, but the average was only ${pct(T.avg_net_pct, 2)} after costs: gains of ${fmt(T.avg_win_pct, 1)}% against losses of ${fmt(Math.abs(T.avg_loss_pct), 1)}%. ` +
@@ -586,7 +587,7 @@ function ownText(m, row, sig) {
   if (sig) out.push(`<b>Our signal of ${dayOf(sig.entry_date)}:</b> ${esc(sig.text)}`);
   if (!row) return out;
   if (row.win_21 != null) {
-    out.push(`<b>Where it stands:</b> rank ${fmt(row.score, 0)} of 100, ${sigTag(row.signal)} (momentum ${fmt(row.score_momentum, 0)}, steadiness ${fmt(row.score_steady, 0)}).`);
+    out.push(`<b>Where it stands:</b> rank ${rankNo(row.score)} of 100, ${sigTag(row.signal)} (momentum ${rankNo(row.score_momentum)}, steadiness ${rankNo(row.score_steady)}).`);
     out.push(`<b>What the tested rule would do:</b> ${esc(ruleText(row))}`);
     out.push(`<b>The odds from here:</b> of the stocks that stood here, ${share(row.win_21)} made money over the next month and ${share(row.win_63)} over three, after costs. In three months it will most likely be between ${range(row.low_63, row.high_63)} (8 cases in 10). ` +
       `What you paid doesn't change these odds, so getting back to your price is not a reason to hold.`);
@@ -767,11 +768,11 @@ function renderScreener(data) {
   rows = rows.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; if (x === y) return 0; if (x === null || x === undefined) return 1; if (y === null || y === undefined) return -1; return (x > y ? 1 : -1) * sortDir; });
   $("tbl-screener").innerHTML = `<thead><tr>${COLS.filter((c) => rated || !c[3]).map(([k, n, a]) => `<th class="sortable ${a || ""}" data-k="${k}">${n}${k === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr></thead><tbody>` +
     rows.map((r) => `<tr tabindex="0" data-sym="${esc(r.symbol)}">
-      <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td><b>${fmt(r.score, 0)}</b></td>
+      <td><b>${esc(r.symbol)}</b><span class="name muted" title="${esc(r.name)}">${esc(r.name)}</span></td><td><b>${rankNo(r.score)}</b></td>
       ${rated ? `<td class="l">${sigTag(r.signal)}${r.good_results ? `<br>${sigTag("Good results")}` : ""}${r.gate_note ? small(why0(r.gate_note)) : ""}${cautionTags(r)}${valTag(r)}</td>` : ""}<td>${fmt(r.price)}</td>
       <td class="l wrap">${r.segment ? `<span class="muted small">${SEG_LABEL[r.segment] || ""}</span><br>` : ""}${esc(r.sector)}</td>${rated ? `<td>${r.win_21 == null ? "–" : `${share(r.win_21)} / ${share(r.win_63)}`}</td>` : ""}
       <td class="cmp">${moveCell(r, 21)}</td><td class="cmp">${moveCell(r, 63)}</td><td class="${cls(r.year_pct)}">${pct(r.year_pct, 0)}</td><td>${pct(r.from_high_pct, 0)}</td><td class="l">${results(r)}</td>
-      <td>${fmt(r.score_momentum, 0)}</td>${rated ? `<td>${fmt(r.score_steady, 0)}</td>` : ""}<td>${fmt(r.score_value, 0)}</td><td>${fmt(r.score_quality, 0)}</td>
+      <td>${rankNo(r.score_momentum)}</td>${rated ? `<td>${rankNo(r.score_steady)}</td>` : ""}<td>${rankNo(r.score_value)}</td><td>${rankNo(r.score_quality)}</td>
       <td>${fmt(r.fair_value)}${rated ? "" : valTag(r)}</td><td class="${cls(r.upside_pct)}">${r.fv_confidence === "unreliable" ? '<span class="muted" title="Its inputs contradict each other">unreliable</span>' : pct(r.upside_pct, 1)}</td><td>${fmt(r.pe, 1)}</td>
       <td class="sep cmp">${r.low_10d ? `${range(r.low_10d, r.high_10d)}<br><span class="muted">±${fmt(100 * (r.high_10d / r.low_10d - 1) / 2, 1)}%</span>` : "–"}</td>
       <td class="cmp" title="${r.opt_iv ? `At-the-money implied vol ${fmt(100 * r.opt_iv, 1)}% a year, ${esc(r.opt_iv_date || "")}` : "No option prices for this stock"}">${r.opt_low_10d ? `${range(r.opt_low_10d, r.opt_high_10d)}<br><span class="muted">±${fmt(1.645 * r.opt_move_10d_pct, 1)}%</span>` : '<span class="muted">–</span>'}</td>
@@ -839,7 +840,7 @@ async function openStock(sym) {
     (d ? "" : ". The published site keeps full pages (forecast, fundamentals, scored headlines) for about 40 stocks: the top of each segment, the picks and the model portfolio. For the others this is what the screener knows.");
   const fc10 = d?.forecast?.["10"], K = screen?.ranking;
   $("d-tiles").innerHTML = (rated ?
-      statTile("Rank", `${fmt(r.score, 0)} <span class="muted" style="font-size:14px">of 100</span>`, `${sigTag(r.signal)}<br>momentum ${fmt(r.score_momentum, 0)} · steadiness ${fmt(r.score_steady, 0)}${K ? ` · close of ${dayOf(K.as_of)}` : ""}`) +
+      statTile("Rank", `${rankNo(r.score)} <span class="muted" style="font-size:14px">of 100</span>`, `${sigTag(r.signal)}<br>momentum ${rankNo(r.score_momentum)} · steadiness ${rankNo(r.score_steady)}${K ? ` · close of ${dayOf(K.as_of)}` : ""}`) +
       statTile("Made money in the tests", `${share(r.win_21)} / ${share(r.win_63)}`, `after 1 / 3 months, stocks labelled ${esc(r.signal)}; average ${pct(r.avg_21, 1)} / ${pct(r.avg_63, 1)} after costs${r.giant ? "<br>figures for the 100 most traded companies, where only the bottom of the list told anything" : ""}`)
     : statTile("Label", "Not rated", screen?.rated ? "too short a price history to rank" : "no ranking we tested worked on US stocks") +
       statTile("In 10 sessions", fc10 ? range(fc10.q05, fc10.q95) : "–", fc10 ? `90% range from this stock's own model · P(up) ${pp(fc10.p_up)}${fc10.shrink === 0 ? ", no proven edge" : ""}` : "")) +

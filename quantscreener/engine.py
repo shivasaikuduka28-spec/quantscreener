@@ -81,6 +81,7 @@ class MarketDesk:
         self.book = Book(store, m) if self.ranker else None
         if self.ranker:
             self.screener.rank_source = self.ranker.last
+            self.screener.day_source = self.ranker.official
         self._reviews: dict = {}   # the weekly reviews everything bought on the ranking is sold by
         self._exchange: dict = {}  # results dates and surveillance list
         self.screener.events_source = lambda: self._exchange
@@ -509,11 +510,14 @@ class MarketDesk:
             if r["signal"] in RANKED:
                 self._safe(self._close_ranked, r, idx, now)
                 continue
-            h = to_tz(self.p.history(self.m.ysym(r["symbol"]), "1d", "1y"), self.cal.tz)
+            h = self._bars(r["symbol"])
             if h.empty:
                 continue
             entry_d = date.fromisoformat(r["entry_date"])
             due_d = date.fromisoformat(r["due_date"])
+            have = set(h.index.date)
+            if any(entry_d < d <= min(due_d, over) and d not in have for d in idx_close if (now.date() - d).days <= 3):
+                continue  # a recent session's prices are missing, not in the exchange's file yet: the stop may have been hit on it
             window = h[(h.index.date > entry_d) & (h.index.date <= min(due_d, over))]  # a day counts once it is over
             exit_ = None
             for ts, bar in window.iterrows():
@@ -704,8 +708,11 @@ class MarketDesk:
             cands += rules.index_alerts(fc, self.s, self.m)
         if self.m.has_options and self.cal.is_open():
             cands += rules.options_alerts(opt, self.s, self.m)
-        cands += rules.news_alerts(news, self.s, self.m, self._safe(self._followed) or set(), self._safe(self.screener.moves))
         now = self.cal.now()
+        day_start = datetime.combine(now.date(), dtime(0, 0), self.cal.tz).isoformat()
+        said = {x for a in self.store.alerts(300, self.m.id) if a["kind"] == "news" and a["created"] >= day_start for x in a["payload"].get("said", [])}
+        cands += rules.news_alerts(news, self.s, self.m, self._safe(self._followed) or set(), self._safe(self.screener.moves),
+                                   lambda sym, it: self.context.own(sym, it, self.screener.universe), said)
         orders = (self.state.get("portfolio") or {}).get("orders")
         if orders and orders.get("pending") is not None and orders["for"] >= now.date().isoformat() and not orders.get("done"):
             cands += rules.portfolio_alerts(orders, self.m, now)
@@ -716,7 +723,6 @@ class MarketDesk:
             cands += followup.alerts(self.state.get("followup"), self.m, now, told=lambda key: self.store.recent_alert(key, ""))
         cands += rules.brief_alerts(self.state, self.screener.last, news, self.s, self.m, now)
         since = (now - timedelta(minutes=self.s.alert_cooldown_minutes)).isoformat()
-        day_start = datetime.combine(now.date(), dtime(0, 0), self.cal.tz).isoformat()
         for key, kind, title, body, prio, payload in cands:
             # an exit and a week's portfolio trades are said once; one brief and one list a day
             if self.store.recent_alert(key, "" if kind in ("exit", "portfolio") else day_start if kind in ("brief", "system", "picks") else since):

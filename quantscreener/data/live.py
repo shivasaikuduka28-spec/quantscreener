@@ -63,15 +63,35 @@ def _intraday(interval: str) -> bool:
     return interval.endswith("m") or interval.endswith("h")
 
 
+def _calendar(symbol: str, index):
+    """The calendar a stock or an index of the NSE or the New York exchanges trades by;
+    None for futures and currencies, which trade around the clock."""
+    return None if "=" in symbol else {"Asia/Kolkata": NSE, "America/New_York": NYSE}.get(str(getattr(index, "tz", None)))
+
+
 def _since_open(symbol: str, index) -> tuple[date, float] | None:
-    """Today and the seconds since its session opened (negative before that), for
-    stocks and indices of the NSE and the New York exchanges. None on days without
-    a session and for futures and currencies, which trade around the clock."""
-    cal = {"Asia/Kolkata": NSE, "America/New_York": NYSE}.get(str(getattr(index, "tz", None)))
-    now = cal.now() if cal and "=" not in symbol else None
+    """Today and the seconds since its session opened (negative before that). None on
+    days without a session and where there is no such calendar."""
+    cal = _calendar(symbol, index)
+    now = cal.now() if cal else None
     if now is None or not cal.is_trading_day(now.date()):
         return None
     return now.date(), (now - datetime.combine(now.date(), cal.open, cal.tz)).total_seconds()
+
+
+def _keep_sessions(symbol: str, had: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """A newly downloaded history plus our own bars for sessions of the last month it
+    lacks. Yahoo can blank a stock's latest bar for a day (102 of 301 on 29 December
+    2026), and a whole history downloaded just then would lose that session for good."""
+    cal = _calendar(symbol, new.index)
+    lost = had[~had.index.isin(new.index) & (had.index >= new.index[-1] - pd.Timedelta(days=31))]
+    lost = lost[[cal is not None and cal.is_trading_day(d) for d in lost.index.date]]
+    shared = had.index.intersection(new.index)
+    shared = shared[shared < lost.index[0]][-5:] if len(lost) else shared[:0]
+    if not len(shared):
+        return new
+    scale = float((new.loc[shared, "close"] / had.loc[shared, "close"]).median())  # a split or dividend since
+    return pd.concat([new, lost.assign(**{c: lost[c] * scale for c in ("open", "high", "low", "close")})]).sort_index()
 
 
 class _TTLCache:
@@ -239,7 +259,7 @@ class LiveProvider:
             full = self._fetch(symbol, interval, per)
             if full is None or full.empty:
                 return None
-            merged, full_at = full, now
+            merged, full_at = full if e is None or intraday else _keep_sessions(symbol, e["df"], full), now
         merged = self._slice(merged, days + 7)
         entry = {"df": merged, "fetched": now, "full": full_at, "period": per, "days": days}
         self._series[(symbol, interval)] = entry

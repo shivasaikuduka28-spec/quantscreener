@@ -278,6 +278,13 @@ class Ranker:
             log.warning("ranking from NSE's files failed: %s", e)
             return None
 
+    def official(self, days: list[date]) -> dict[date, pd.DataFrame]:
+        """NSE's own prices of these days, as traded, where the ranking has downloaded them."""
+        if self.dir is None:
+            return {}
+        from ..data.nse_equity import EquityArchive
+        return EquityArchive(self.dir).cached(days)
+
     def _own(self, prices: dict[str, pd.DataFrame], want: date) -> dict | None:
         try:
             p = panels_of(prices, want)

@@ -322,6 +322,11 @@ class EquityArchive:
         out = pd.DataFrame({"date": pd.to_datetime(df["bm_date"], format="%d-%b-%Y", errors="coerce"), "symbol": df["bm_symbol"]})
         return out.dropna().drop_duplicates().sort_values(["date", "symbol"]).reset_index(drop=True)
 
+    def cached(self, days: list[date]) -> dict[date, pd.DataFrame]:
+        """Those of these days that are on file, by symbol."""
+        have = {y: self._load(y)["days"] for y in {d.year for d in days}}
+        return {d: have[d.year][d].sort_values("value").drop_duplicates("symbol", keep="last").set_index("symbol") for d in days if d in have[d.year]}
+
     def long(self, start: date, end: date | None = None) -> pd.DataFrame:
         """Every cached row between two dates: one line per stock and day."""
         end = end or self._today()

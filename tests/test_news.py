@@ -9,6 +9,7 @@ from quantscreener.config import Settings
 from quantscreener.data.base import IST, NSE, now_ist
 from quantscreener.equity.review import ValuationReviewer
 from quantscreener.llm.client import LLM
+from quantscreener.news.context import Context
 from quantscreener.news.engine import NewsEngine
 from quantscreener.storage import Store
 
@@ -138,6 +139,28 @@ def test_alerts_without_an_ai_are_about_followed_stocks_only():
     assert send(_it("SBI shares down 13% YTD; what does 2027 hold?", syms=["SBIN"], s=-.8)) == []
     (_, _, title, *_), = send(_it("RBI cuts repo rate by 50 bps", by="grok", s=.9))                 # an AI says it matters to the market
     assert "high-impact positive" in title
+
+
+def test_one_story_is_one_alert_a_day():
+    """On 28 December 2026 three versions of one report on a bank's data breach were three alerts."""
+    a, b = (_it(t, syms=["SBIN"], s=-.6) for t in ("SBI shares fall 5% after cyber incident; bank flags data breach", "Data breach: SBI shares fall 5% after cyber incident"))
+    send = lambda items, **kw: alerts.news_alerts({"items": items}, Settings(_env_file=None), M, {"SBIN", "TCS"}, **kw)
+    (*_, payload), = send([a, b])
+    assert payload["said"] == ["SBIN-1"] and send([b], said=payload["said"]) == []
+    assert [x[2] for x in send([_it("SBI shares surge 5% on record profit", syms=["SBIN"])], said=payload["said"])] == ["India: good news for SBIN"]  # the other way
+    assert [x[2] for x in send([_it("SBI, TCS shares fall 5%", syms=["SBIN", "TCS"], s=-.8)], said=payload["said"])] == ["India: bad news for TCS"]
+    ai = [_it(f"SBI hit by breach {k}", by="grok", syms=["SBIN"], s=-.9) for k in (1, 2)]
+    assert len(send(ai)) == 1 and send(ai, said=payload["said"]) == [] and len(send([_it(f"RBI cuts rates {k}", by="grok", s=.9) for k in (1, 2)])) == 2
+
+
+def test_a_sector_s_day_is_no_company_s_news(tmp_path):
+    """Sent on 28 December 2026 as good news for two of the banks it names."""
+    ctx = Context(engine(Store(str(tmp_path / "t.db")), None, at(28, 12)), None, M, None)
+    about = lambda sym, it: ctx.own(sym, it, {"SBIN": "Financial Services", "PNB": "Financial Services", "TITAN": "Consumer Durables"})
+    send = lambda title, *syms: [x[2] for x in alerts.news_alerts({"items": [_it(title, syms=syms)]}, Settings(_env_file=None), M, set(syms), None, about)]
+    assert send("PNB, SBI, IndusInd: Banking stocks remain under pressure – How did NIFTY Bank briefly recover on Dec 28?", "PNB", "SBIN") == []
+    assert send("SBI shares jump 4% as PSU bank stocks rally", "SBIN") == ["India: good news for SBIN"]
+    assert send("Punjab National Bank shares jump 4%", "PNB") == ["India: good news for PNB"]  # "bank" in a name is no sector
 
 
 def test_only_news_an_ai_has_read_moves_the_forecast(tmp_path):

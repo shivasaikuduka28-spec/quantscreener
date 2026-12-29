@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from quantscreener.data import base
 from quantscreener.data.base import IST
@@ -219,6 +220,38 @@ def test_readjusted_history_triggers_a_full_download(tmp_path):
     d = lp.history("ITC.NS", "1d", "5y")
     assert yf.calls[-2:] == [("ITC.NS", "1d", "1mo"), ("ITC.NS", "1d", "5y")]
     assert abs(d["close"].iloc[0] - 0.97 * first["close"].iloc[0]) < 1e-9  # old bars replaced, not mixed
+
+
+def test_a_session_yahoo_blanks_is_kept(tmp_path):
+    """On 29 December 2026 Yahoo had an empty bar for the day before for 102 of 301 stocks. 17 of
+    them lost the session: their weekly download of the whole history came just then."""
+    yf = _CountingYF()
+    lp = _lp(yf, tmp_path)
+    day = lambda d: pd.Timestamp(f"2026-12-{d:02d}", tz=IST)
+    had = lp.history("TITAN.NS", "1d", "5y")
+    ask, blank = yf.Ticker.history, {day(3)}
+
+    def history(self, **kw):
+        df = ask(self, **kw)
+        df.loc[df.index.isin(blank), ["Open", "High", "Low", "Close"]] = np.nan
+        return df
+    yf.Ticker.history = history
+
+    def again(whole=False):
+        lp._series[("TITAN.NS", "1d")].update(fetched=time.time() - 10_000, **({"full": 0.0} if whole else {}))
+        return lp.history("TITAN.NS", "1d", "5y")
+    assert again().index[-1] == day(3)                    # the few last bars, merged
+    got = again(whole=True)                               # the whole history
+    assert yf.calls[-1][2] == "5y" and got.index[-1] == day(3) and got["close"].iloc[-1] == had["close"].iloc[-1]
+    # still blank the next day, and a 1:2 split has re-adjusted the past: our bar joins the new prices
+    yf.end, yf.scale = day(4), 0.5
+    got = again()
+    assert yf.calls[-1][2] == "5y" and list(got.index[-3:]) == [day(2), day(3), day(4)] and got.index.is_unique
+    assert got["close"].iloc[-2] == pytest.approx(had["close"].iloc[-1] / 2) and got["high"].iloc[-2] == pytest.approx(had["high"].iloc[-1] / 2)
+    # a bar for a day without a session (here a Saturday) is nothing to keep
+    e = lp._series[("TITAN.NS", "1d")]
+    e["df"] = pd.concat([e["df"], e["df"].iloc[[-1]].set_axis(pd.DatetimeIndex([day(5)]))])
+    assert again(whole=True).index[-1] == day(4)
 
 
 def test_disk_cache_survives_a_restart(tmp_path):

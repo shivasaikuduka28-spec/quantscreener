@@ -71,16 +71,19 @@ def main():
             e = date.fromisoformat(h["entry_date"])
             one = bars[s][[t.date() == e for t in bars[s].index]] if len(bars[s]) else bars[s]
             whole = day1[s][[t.date() == e for t in day1[s].index]] if len(day1[s]) else day1[s]
-            f = official(e)
+            f, z = official(e), official(date.fromisoformat(b["marked"]))
+            close = z.at[s, "close"] if z is not None and s in z.index else np.nan
             rows.append({"stock": s, "day": h["entry_date"], "filled": h["entry"], "Yahoo's open now": whole["open"].iloc[0] if len(whole) else np.nan,
                          "first minute": one.index[0].strftime("%H:%M") if len(one) else "-", "its open": one["open"].iloc[0] if len(one) else np.nan,
-                         "NSE's open": f.at[s, "open"] if f is not None and s in f.index else np.nan, "paid": 1e6 * h["paid"], "value": 1e6 * h["value"], "at": "/".join(h["at"])})
+                         "NSE's open": f.at[s, "open"] if f is not None and s in f.index else np.nan, "paid": 1e6 * h["paid"], "value": 1e6 * h["value"], "at": "/".join(h["at"]),
+                         "NSE's close": close, "worth at it": 1e6 * h["paid"] / 1.00125 * close / h["entry"]})
         t = pd.DataFrame(rows)
         t["off %"] = 100 * (t["filled"] / t["NSE's open"].fillna(t["its open"]) - 1)
         print(f"## Model portfolio: {len(syms)} held, cash {1e6 * b['cash']:,.0f} of 1,000,000, marked {b['marked']}, started {b['started']}\n")
         block(t)
         paid = sum(h["paid"] for h in b["holdings"].values())
         print(f"\nPaid {1e6 * paid:,.2f} + cash {1e6 * b['cash']:,.2f} = {1e6 * (paid + b['cash']):,.2f} (1,000,000 before the first sale). Costs so far: {1e6 * sum(h['paid'] * (1 - 1 / (1 + 0.00125)) for h in b['holdings'].values()):,.0f}.")
+        print(f"\nWorth {1e6 * sum(h['value'] for h in b['holdings'].values()):,.2f} by the app's prices, {t['worth at it'].sum():,.2f} by NSE's closes of {b['marked']} (no split or dividend since the purchase).")
         print(f"\nValue by day: {b['nav'][-6:]}\n\nOrders: for {b['orders']['for']}, pending {b['orders']['pending']}, done {b['orders'].get('done')}, not filled "
               f"{[x['symbol'] for x in b['orders']['buy'] if not x.get('filled')]}\n")
 

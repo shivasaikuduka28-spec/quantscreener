@@ -46,6 +46,15 @@ def snapshot(df: pd.DataFrame, mkt: pd.Series) -> dict:
             "hi52_dist": last / float(c.tail(250).max()) - 1}
 
 
+def with_day(h: pd.DataFrame, d: date, row) -> pd.DataFrame:
+    """A price history with one more day from the exchange's file, unless the two don't join up:
+    the file has prices as traded, a history is adjusted for splits and dividends since."""
+    before = h["close"][h.index.date < d]
+    if not len(before) or not row["close"] > 0 or not abs(before.iloc[-1] / row["prev"] - 1) < 0.002:
+        return h
+    return pd.concat([h, pd.DataFrame({c: [float(row[c])] for c in h.columns}, index=[pd.Timestamp(d, tz=h.index.tz)])]).sort_index()
+
+
 def _pct_rank(s: pd.Series, higher_better: bool = True) -> pd.Series:
     r = s.rank(pct=True, ascending=higher_better)
     return r.fillna(0.5)
@@ -66,6 +75,7 @@ class Screener:
         self.implied_source = None  # callable(symbols) -> {symbol: {"iv", "date", "source"}}
         self.events_source = None   # callable() -> {"results": {symbol: date}, "surveillance": {symbol: measure}}
         self.news_source = None     # callable(symbols, sectors) -> {symbol: {"title", "date", ...}}: clearly bad news
+        self.day_source = None      # callable(days) -> {day: DataFrame by symbol}: the exchange's own prices
         self._reviews: dict = {}
         self._events: dict = {}
         self._prices: dict = {}
@@ -99,7 +109,30 @@ class Screener:
         mkt = to_tz(self.p.history(self.m.index_symbol, "1d", "5y"), tz)["close"]
         prices = {s: h for s, h, _ in res if h is not None and len(h) > 300}
         funds = {s: f for s, _, f in res}
+        if self.day_source:
+            try:
+                self._fill(prices, mkt)
+            except Exception as e:
+                log.warning("days missing from the prices were not filled: %s", e)
         return prices, funds, mkt
+
+    def _fill(self, prices: dict[str, pd.DataFrame], mkt: pd.Series):
+        """Add recent sessions a stock's history lacks from the exchange's own file. Yahoo can
+        leave one out for a day or longer; the next day's change would then span two sessions,
+        and a stop hit on the missing one would go unseen."""
+        days = [d for d in mkt.index.date[-11:] if d < self.m.cal.now().date()]
+        gaps = {s: [d for d in days if d > h.index[0].date() and d not in have] for s, h in prices.items() for have in [set(h.index.date[-15:])]}
+        want = sorted({d for g in gaps.values() for d in g})
+        if not want:
+            return
+        files, n = self.day_source(want), 0
+        for s, g in gaps.items():
+            for d in g:
+                if d in files and s in files[d].index:
+                    h = with_day(prices[s], d, files[d].loc[s])
+                    n, prices[s] = n + (len(h) > len(prices[s])), h
+        log.info("%s: %d stocks lacked a recent session (%s), %d of %d bars filled from the exchange's file", self.m.id, sum(map(bool, gaps.values())),
+                 ", ".join(f"{d:%d %b}" for d in want), n, sum(map(len, gaps.values())))
 
     def run(self, data=None) -> dict:
         prices, funds, mkt = data or self.load()

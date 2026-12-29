@@ -287,6 +287,59 @@ def test_a_signal_ends_with_the_close_of_its_last_day(tmp_path, monkeypatch):
     assert Store(path).open_signals("IN") == []
 
 
+def test_a_missing_session_is_filled_from_the_exchange_s_file(tmp_path, monkeypatch):
+    """Without yesterday's bar a day's change spans two days, and a stop hit yesterday goes unseen."""
+    import numpy as np
+    import pandas as pd
+
+    from quantscreener.config import Settings
+    from quantscreener.data.base import IST, NSE
+    from quantscreener.data.nse_equity import EquityArchive
+    from quantscreener.engine import Engine
+    from quantscreener.equity.screener import snapshot
+
+    days = pd.DatetimeIndex([pd.Timestamp(d, tz=IST) for d in NSE.next_trading_days(date(2025, 9, 1), 400) if d <= date(2026, 12, 29)])
+    lost, whole = pd.Timestamp("2026-12-28", tz=IST), pd.Series(100.0, days)
+    whole.iloc[-1] = 97.0
+    path = lambda c: pd.DataFrame({"open": c, "high": c + 1, "low": c - 1, "close": c, "volume": 1.0})
+    full = {"SBIN.NS": path(whole), "PNB.NS": path(whole).drop(lost), "TCS.NS": path(whole / 2).drop(lost), "ITC.NS": path(whole).drop(lost), "^NSEI": path(whole * 200)}
+    clock = {}
+
+    class P:
+        name = "stub"
+
+        def history(self, sym, interval="1d", period="1y"):
+            return full[sym][full[sym].index <= clock["now"]]
+
+        def fundamentals(self, sym):
+            return {}
+
+    d = Engine(settings=Settings(db_path=str(tmp_path / "s.db"), cache_dir=str(tmp_path), nse_history_dir=str(tmp_path / "nse"), universe="SBIN,PNB,TCS,ITC"),
+               provider=P(), markets="IN").desks["IN"]
+    monkeypatch.setattr(d.cal, "now", lambda ts=None: clock["now"])
+    for sym in ("PNB", "SBIN"):
+        d.store.open_signal("IN", sym, "Buy candidate", 70, "2026-12-22T10:00", "2026-12-22", 100.0, 110.0, 95.0, "2027-01-06", "^NSEI", 20000.0, 0.0)
+
+    def at(dd, h):
+        clock["now"] = datetime(2026, 12, dd, h, 45, tzinfo=IST)
+        prices = d.screener.load()[0]
+        d.screener._prices = prices
+        d._score_signals()
+        return prices, {r["symbol"]: (r["outcome"], r["exit_date"], r["exit"]) for r in d.store.signal_record("IN")["closed"]}
+    prices, closed = at(29, 9)
+    assert all(lost not in prices[s].index for s in ("PNB", "TCS", "ITC")) and closed == {}  # no file yet
+
+    # as traded: PNB fell through its stop and came back; TCS has been split 1:2 since; ITC did not trade
+    row = lambda sym, prev, o, hi, lo, c: {"symbol": sym, "series": "EQ", "prev": prev, "open": o, "high": hi, "low": lo, "close": c, "volume": 10.0, "value": 1e3, "trades": 5.0, "delivery": 50.0}
+    EquityArchive(tmp_path / "nse")._save(2026, {"days": {lost.date(): pd.DataFrame([row("PNB", 100.0, 98.0, 99.0, 92.0, 96.0), row("TCS", 100.0, 100.0, 101.0, 99.0, 100.0)])}, "closed": set()})
+    prices, closed = at(29, 9)
+    bar = prices["PNB"].loc[lost]
+    assert [bar[c] for c in ("open", "high", "low", "close", "volume")] == [98.0, 99.0, 92.0, 96.0, 10.0] and prices["PNB"].index.is_monotonic_increasing
+    assert np.isclose(snapshot(prices["PNB"], prices["SBIN"]["close"])["day_ret"], 97 / 96 - 1)  # not 97 / 100
+    assert lost not in prices["TCS"].index and lost not in prices["ITC"].index                    # its prices don't join up; no trading
+    assert closed == {"PNB": ("stop", "2026-12-28", 95.0)}
+
+
 def test_signals_of_the_ranking_are_bought_and_sold_as_tested(tmp_path, monkeypatch):
     """On the buy list at one close, bought at the next open; sold at the open
     after the weekly review that dropped it. A results trade ends after 63 sessions."""

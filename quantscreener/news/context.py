@@ -342,6 +342,10 @@ class Context:
         t = names.blank(title) if names else title
         return about_groups(SAID.split(t, maxsplit=1)[0] if len(syms) == 1 else t)
 
+    def own(self, sym: str, it: dict, sectors: dict[str, str]) -> bool:
+        """Whether a headline of the feed is about this company, not its sector or the market."""
+        return self._about(sym, {**it, "groups": self._groups(it["title"], it.get("symbols") or [])}, sectors)
+
     @staticmethod
     def _about(sym: str, it: dict, sectors: dict[str, str]) -> bool:
         return not it["groups"] and own_news(it["title"], "financ" in (sectors.get(sym) or "").lower())

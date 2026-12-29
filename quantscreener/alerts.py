@@ -271,33 +271,47 @@ def brief_alerts(state: dict, screen: dict | None, news: dict | None, s, m, now,
              {"market": m.id, "date": now.date().isoformat(), "session": day.isoformat()})]
 
 
-def news_alerts(news: dict, s, m=None, followed=(), moves: dict[str, float] | None = None) -> list[tuple]:
+def news_alerts(news: dict, s, m=None, followed=(), moves: dict[str, float] | None = None, about=None, said=()) -> list[tuple]:
     """Headlines worth interrupting someone for. An AI's reading says which
     matter to the market. The word lists can't: every market-wide alert they
     sent in December was noise ("Toyota car sales fall", "best PSU stocks to
     buy"). Without an AI only plain good or bad news about a stock the app
-    follows (its signals, picks and model portfolio) is sent."""
+    follows (its signals, picks and model portfolio) is sent.
+
+    `about(stock, headline)`: whether it is about that company, not its sector.
+    `said`: what went out today. A story comes in several versions, so a stock's
+    good or bad news is told once a day."""
     from .news.context import news_of_the_day, own_news
     mid = m.id if m is not None else "IN"
     tz = m.cal.tz if m is not None else None
-    out = []
+    about = about or (lambda x, it: own_news(it["title"]))
+    out, said = [], set(said)
+
+    def new(signs: dict[str, int]) -> list[str]:
+        syms = [x for x, sign in signs.items() if sign and f"{x}{sign:+d}" not in said]
+        said.update(f"{x}{signs[x]:+d}" for x in syms)
+        return syms
+
     now = now_ist().astimezone(tz) if tz else now_ist()
     cutoff = (now - timedelta(minutes=45)).isoformat()
     for it in news.get("items", []):
         if it["published"] < cutoff:
             continue
         if it.get("scored_by") != "grok":
-            said = {x: news_of_the_day(it, (moves or {}).get(x)) for x in it.get("symbols") or [] if x in followed}
-            syms = [x for x, sign in said.items() if sign]
-            if syms and own_news(it["title"]):
-                sign = said[syms[0]]
+            signs = {x: news_of_the_day(it, (moves or {}).get(x)) for x in it.get("symbols") or [] if x in followed and about(x, it)}
+            syms = new(signs)
+            if syms:
+                sign = signs[syms[0]]
                 out.append((f"{mid}:news:{it['id']}", "news", f"{SHORT.get(mid, mid)}: {'good' if sign > 0 else 'bad'} news for {', '.join(syms)}",
-                            f"{it['title']} [{it['source']}]", "default", {"link": it.get("link"), "market": mid, **({"symbol": syms[0]} if len(syms) == 1 else {})}))
+                            f"{it['title']} [{it['source']}]", "default", {"link": it.get("link"), "market": mid, "said": [f"{x}{sign:+d}" for x in syms],
+                                                                           **({"symbol": syms[0]} if len(syms) == 1 else {})}))
             continue
         if it["impact"] >= 0.7 and abs(it["sentiment"]) >= s.alert_news_sentiment:
-            tone = "positive" if it["sentiment"] > 0 else "negative"
-            syms = ", ".join(it.get("symbols") or []) or "market-wide"
-            out.append((f"{mid}:news:{it['id']}", "news", f"{SHORT.get(mid, mid)} high-impact {tone} news ({syms})",
+            sign = 1 if it["sentiment"] > 0 else -1
+            syms = new(dict.fromkeys(it.get("symbols") or [], sign))
+            if it.get("symbols") and not syms:
+                continue
+            out.append((f"{mid}:news:{it['id']}", "news", f"{SHORT.get(mid, mid)} high-impact {'positive' if sign > 0 else 'negative'} news ({', '.join(syms) or 'market-wide'})",
                         f"{it['title']} [{it['source']}]", "high" if abs(it["sentiment"]) > 0.8 else "default",
-                        {"link": it.get("link"), "market": mid}))
+                        {"link": it.get("link"), "market": mid, "said": [f"{x}{sign:+d}" for x in syms]}))
     return out

@@ -1,4 +1,6 @@
-# the news rules that count only the day's own moves, and the new closing rule, on the hosted app's own record
-rehearse.py now
+# recent sessions missing from the stored prices, before and after the screener fills them; then the hosted app's record, rehearsed with the new code
+gaps.py 12
 
-flags.py 2
+record.py 1
+
+rehearse.py now
